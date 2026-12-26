@@ -16,12 +16,43 @@ persistent IDs, playlist membership/order and library ID on serialization.
 Appending one existing track to an ordinary A–B–A playlist retained the
 ordered duplicate and all unrelated projected records. A real empty ITL
 (14 built-in lists) also round-tripped. Source bytes were unchanged.
-Independent verification then **failed**: genuine iTunes 12.10.11.2 in a
-fresh offline Wine clone rejected the edited output as damaged, renamed
-its copy to a damaged-library file, and displayed an empty library.
-The damaged-file SHA-256 exactly matched the written test output. All
-original reference files remained unchanged. This disproves acceptance
-of that serialization; full fidelity and clean creation remain unproven.
+Independent verification of the **first generic writer** failed:
+genuine iTunes 12.10.11.2 in a fresh offline Wine clone renamed its copied
+output as damaged and displayed an empty library. The damaged file hash
+matched the generated test output. The unchanged source bytes remained
+intact. A no-op recompression of identical metadata then opened correctly,
+so the mismatch was in edited record structure rather than compression.
+
+Observed genuine ordinary playlist records in 12.10.11.2 use a 3500-byte
+miph header, total record length at offset 8, occurrence count at offset 16
+and 84-byte mtph references with unique numeric and persistent occurrence
+identities. The generic writer used a different count slot and 28-byte
+reference format. The corrected experimental Rust example is version-
+and shape-gated, rejects collisions and unrecognized layouts, and writes
+only a new file. It does not expose the operation in the application.
+
+**Independent success, limited to one playlist append:** the corrected
+Rust-generated ITL opened in genuine iTunes 12.10.11.2, showing the
+four-track A–B–A–C playlist with its repeated member. Native iTunes
+File → Library → Export Library produced a new XML file. Comparison with
+the original genuine iTunes XML confirmed:
+
+- 19/19 track entries and track persistent IDs, exact library persistent ID;
+- 12/12 exported playlist persistent IDs (the ITL itself contained 16,
+  including additional system lists);
+- explicit edited playlist membership in exact numeric order [73,75,73,77];
+  all unrelated exported playlist membership unchanged;
+- the two ordinary numeric playlist IDs in iTunes' export were recomputed
+  (persistent IDs remain stable); exported Normalization values differed
+  for 19 tracks. Exact preservation of every field is therefore not claimed.
+
+The original ITL and the corrected laboratory-generated copy's projected metadata were identical outside
+the explicit append according to our own parser's projection. An isolated
+synthetic regression independently checks record lengths, occurrence IDs,
+count, order, duplicates, unknown format rejection, collision rejection and
+source-byte preservation. This is not production ITL creation, broad
+format support or a device-sync test. Do not open experimental output in
+a real library. Keep the original and backups.
 
 ## Design and release gates
 

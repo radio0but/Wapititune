@@ -10,9 +10,9 @@ fixtures, examples or recordings included.
 RockDock patch: bound compressed input externally in the adapter, and bound
 the parser's decompressed output to 512 MiB, use bounded initial allocation,
 reject a mismatching 144-byte envelope length/declared total file size in the
-adapter. The upstream serialization API remains unused by RockDock; the
-adapter only reads copied ITL inputs. No claim of binary ITL generation or
-round-trip fidelity. Upstream format research was primarily based on iTunes
+adapter. The production adapter only reads copied ITL inputs. An isolated Rust
+example probes serialization; no production write or general round-trip
+fidelity claim. Upstream format research was primarily based on iTunes
 12.13; RockDock's actual validation must identify the tested exact version.
 
 Further hardening: cursor bounds use remaining lengths; strict containing
@@ -29,3 +29,11 @@ The three upstream synthetic tests that formerly *expected* permissive
 truncated data now assert rejection: truncated raw metadata and short
 playlist track references (2 assertions/tests). All other vendor unit tests
 remain unchanged; these modifications test the intended fail-closed policy.
+
+Experimental compatibility patch: a version-gated 12.10.11.2 append path
+validates the observed 3500-byte miph header and 84-byte mtph occurrences,
+requires globally unique identities and unchanged metadata, updates exact
+record length/count, and is used solely by the copy-only lab example. The
+original generic mutation remains unvalidated. Genuine iTunes accepted the
+corrected copy and independently re-exported the appended membership; see
+../../ROADMAP/ITL_MASTER.md for the precise evidence and limitations.

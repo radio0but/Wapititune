@@ -53,7 +53,10 @@ fn execute()->Result<(),String>{
         if lib.playlists().iter().filter(|p|p.persistent_id()==pid).count()!=1{return Err("Ambiguous playlist persistent ID".into())}
         let added=lib.tracks().iter().map(|t|t.id()).find(|id|!expected.contains(id)).ok_or("No distinct item to add")?;
         expected.push(added);
-        lib.playlists_mut()[index].add_track(added);
+        let mut pid_bytes=[0u8;8];
+        fs::File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut pid_bytes)).map_err(|e|e.to_string())?;
+        let occurrence_pid=u64::from_le_bytes(pid_bytes);
+        lib.append_1210_occurrence_experimental(pid,added,occurrence_pid).map_err(|e|e.to_string())?;
         let edited=out.join("edited.itl");
         write_new(&edited,&lib.to_bytes().map_err(|e|e.to_string())?)?;
         let edited_value=projection(&edited)?;

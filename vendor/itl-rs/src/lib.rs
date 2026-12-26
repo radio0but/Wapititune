@@ -99,6 +99,77 @@ impl ItlFile {
         Ok(out)
     }
 
+    /// Laboratory-only append for the independently observed iTunes
+    /// 12.10.11.2 3500-byte playlist header and 84-byte occurrence format.
+    /// No production writer: caller must supply a fresh nonzero PID and
+    /// restrict the target to an identified ordinary playlist in a COPY.
+    /// Unknown shapes and duplicate IDs fail closed.
+    pub fn append_1210_occurrence_experimental(
+        &mut self, playlist_pid: u64, track_id: u32, occurrence_pid: u64,
+    ) -> Result<()> {
+        use std::collections::HashSet;
+        let reject = |message: &str| ItlError::Parse { offset: 0, message: message.into() };
+        if self.version() != "12.10.11.2" || self.dirty || playlist_pid == 0 || occurrence_pid == 0 {
+            return Err(reject("Experimental occurrence write requires unmodified 12.10.11.2 with nonzero IDs"));
+        }
+        if self.library.tracks.iter().filter(|t| t.id() == track_id).count() != 1 {
+            return Err(reject("Unknown or ambiguous referenced track"));
+        }
+        let mut targets = self.library.playlists.iter().enumerate()
+            .filter(|(_, p)| p.persistent_id() == playlist_pid);
+        let index = targets.next().ok_or_else(|| reject("Unknown playlist"))?.0;
+        if targets.next().is_some() { return Err(reject("Ambiguous playlist")); }
+        let p = &self.library.playlists[index];
+        let u32_at = |r: &[u8], n: usize| u32::from_le_bytes(r[n..n+4].try_into().unwrap());
+        let u64_at = |r: &[u8], n: usize| u64::from_le_bytes(r[n..n+8].try_into().unwrap());
+        if p.is_folder() || p.is_smart() || p.raw_header.len() != 3492 ||
+            p.entries.is_empty() || u32_at(&p.raw_header, 8) as usize != p.entries.len() ||
+            u32_at(&p.raw_header, 4) as usize != p.data_fields.len() ||
+            u32_at(&p.raw_header, 12) != 0 {
+            return Err(reject("Unsupported ordinary playlist header/entry shape"));
+        }
+        let mut ids = HashSet::new();
+        let mut pids = HashSet::new();
+        for (i, list) in self.library.playlists.iter().enumerate() {
+            for e in &list.entries {
+                let raw = e.raw.as_deref().ok_or_else(|| reject("Non-original occurrence"))?;
+                if raw.len() != 84 || &raw[..4] != b"mtph" ||
+                    u32_at(raw, 4) != 84 || u32_at(raw, 8) != 84 ||
+                    u32_at(raw, 24) != e.track_id ||
+                    (i == index && u32_at(raw,16) != u32_at(raw,32)) {
+                    return Err(reject("Unsupported occurrence structure"));
+                }
+                let id = u32_at(raw,16);
+                let pid = u64_at(raw,68);
+                if id == 0 || pid == 0 || !ids.insert(id) || !pids.insert(pid) {
+                    return Err(reject("Duplicate or zero occurrence identity"));
+                }
+            }
+        }
+        if pids.contains(&occurrence_pid) ||
+           self.library.playlists.iter().any(|p| p.persistent_id() == occurrence_pid) ||
+           self.library.tracks.iter().any(|t| t.persistent_id() == occurrence_pid) {
+            return Err(reject("Occurrence PID collision"));
+        }
+        let occurrence_id = ids.iter().max().copied().unwrap_or(0).checked_add(1)
+            .ok_or_else(|| reject("Occurrence ID exhausted"))?;
+        let new_len = u32_at(&p.raw_header,0).checked_add(84).ok_or_else(|| reject("Playlist exceeds length limit"))?;
+        let new_count = u32_at(&p.raw_header,8).checked_add(1).ok_or_else(|| reject("Playlist exceeds count limit"))?;
+        let mut raw = vec![0u8;84];
+        raw[..4].copy_from_slice(b"mtph");
+        for (offset,value) in [(4,84),(8,84),(16,occurrence_id),(24,track_id),(32,occurrence_id)] {
+            raw[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+        }
+        raw[68..76].copy_from_slice(&occurrence_pid.to_le_bytes());
+        let p = &mut self.library.playlists[index];
+        p.raw_header[0..4].copy_from_slice(&new_len.to_le_bytes());
+        p.raw_header[8..12].copy_from_slice(&new_count.to_le_bytes());
+        p.entries.push(types::PlaylistEntry { track_id, raw: Some(raw) });
+        // Only one existing item changed, so section ranges stay intact.
+        // serialize_inner recomputes the containing msdh length.
+        Ok(())
+    }
+
     /// iTunes version string from the envelope header (e.g. "12.13.9.1").
     pub fn version(&self) -> &str {
         self.header.version()

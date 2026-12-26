@@ -330,3 +330,74 @@ fn xml_cache_cli_explicit_mapping_retains_authoritative_date(){
     assert_eq!(fs::read(&source).unwrap(),xml);
     fs::remove_dir_all(d).unwrap();
 }
+
+/// Synthetic 12.10.11.2 record layout; no Apple file or private media data.
+fn playlist_1210(pid:u64,title:&str,ids:&[u32],first_occurrence:u32)->Vec<u8>{
+    let field=mhoh(0x64,title);
+    let mut raw=vec![0u8;3492];
+    raw[0..4].copy_from_slice(&(3500u32+field.len() as u32+84*ids.len() as u32).to_le_bytes());
+    raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+    raw[8..12].copy_from_slice(&(ids.len() as u32).to_le_bytes());
+    raw[432..440].copy_from_slice(&pid.to_le_bytes());
+    let mut out=b"miph".to_vec();
+    out.extend(3500u32.to_le_bytes());out.extend(raw);out.extend(field);
+    for (i,id) in ids.iter().enumerate(){
+        let occurrence=first_occurrence+i as u32;
+        let mut item=vec![0u8;84];item[..4].copy_from_slice(b"mtph");
+        for (offset,value) in [(4,84),(8,84),(16,occurrence),(24,*id),(32,occurrence)]{
+            item[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+        }
+        item[68..76].copy_from_slice(&(0x1000u64+occurrence as u64).to_le_bytes());
+        out.extend(item);
+    }
+    out
+}
+fn fixture_1210()->Vec<u8>{
+    let mut tracks=master(b"mlth",3);
+    tracks.extend(track(42,"A",0xABC));tracks.extend(track(43,"B",0xDEF));tracks.extend(track(44,"C",0xFED));
+    let mut lists=master(b"mlph",2);
+    lists.extend(playlist_1210(0x222,"Road",&[42,43,42],100));
+    lists.extend(playlist_1210(0x333,"Unrelated",&[44],200));
+    let mut encoder=ZlibEncoder::new(Vec::new(),Compression::default());
+    encoder.write_all(&[msdh(1,tracks),msdh(2,lists)].concat()).unwrap();
+    let payload=encoder.finish().unwrap();
+    let mut header=vec![0u8;144];header[..4].copy_from_slice(b"hdfm");
+    header[4..8].copy_from_slice(&144u32.to_be_bytes());
+    header[8..12].copy_from_slice(&(144+payload.len() as u32).to_be_bytes());
+    header[16]=10;header[17..27].copy_from_slice(b"12.10.11.2");header[48..52].copy_from_slice(&2u32.to_be_bytes());
+    header[52..60].copy_from_slice(&0x123456789u64.to_be_bytes());header.extend(payload);header
+}
+#[test]
+fn experimental_1210_append_preserves_raw_shape_and_ids(){
+    use std::io::Read;
+    let raw=fixture_1210();
+    let mut lib=itl_rs::ItlFile::from_bytes(&raw).unwrap();
+    assert!(lib.append_1210_occurrence_experimental(0x222,999,0x9999).is_err());
+    assert!(lib.append_1210_occurrence_experimental(0x222,44,0x1064).is_err());
+    assert!(lib.append_1210_occurrence_experimental(0x222,44,0xDEF).is_err());
+    lib.append_1210_occurrence_experimental(0x222,44,0x9999).unwrap();
+    let edited=lib.to_bytes().unwrap();
+    let parsed=itl_rs::ItlFile::from_bytes(&edited).unwrap();
+    assert_eq!(parsed.playlists()[0].track_ids(),vec![42,43,42,44]);
+    assert_eq!(parsed.playlists()[1].track_ids(),vec![44]);
+    assert_eq!(parsed.playlists()[0].persistent_id(),0x222);
+    assert_eq!(parsed.playlists()[1].persistent_id(),0x333);
+    assert_eq!(parsed.tracks().len(),3);
+    let mut data=Vec::new();
+    flate2::read::ZlibDecoder::new(&edited[144..]).read_to_end(&mut data).unwrap();
+    let start=data.windows(4).position(|w|w==b"miph").unwrap();
+    let length=u32::from_le_bytes(data[start+8..start+12].try_into().unwrap()) as usize;
+    assert_eq!(&data[start+length..start+length+4],b"miph");
+    assert_eq!(u32::from_le_bytes(data[start+16..start+20].try_into().unwrap()),4);
+    assert_eq!(u32::from_le_bytes(data[start+20..start+24].try_into().unwrap()),0);
+    let end=start+length;let member=&data[end-84..end];
+    assert_eq!(&member[..4],b"mtph");
+    assert_eq!(u32::from_le_bytes(member[4..8].try_into().unwrap()),84);
+    assert_eq!(u32::from_le_bytes(member[16..20].try_into().unwrap()),201);
+    assert_eq!(u32::from_le_bytes(member[24..28].try_into().unwrap()),44);
+    assert_eq!(&member[16..20],&member[32..36]);
+    assert_eq!(u64::from_le_bytes(member[68..76].try_into().unwrap()),0x9999);
+    assert_eq!(itl_rs::ItlFile::from_bytes(&raw).unwrap().playlists()[0].track_ids(),vec![42,43,42]);
+    let mut old=itl_rs::ItlFile::from_bytes(&fixture()).unwrap();
+    assert!(old.append_1210_occurrence_experimental(0x222,42,0x7777).is_err());
+}

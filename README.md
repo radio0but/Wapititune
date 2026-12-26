@@ -22,7 +22,7 @@ lists the working scope and the evidence/remaining gate.
 | Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop | Synthetic nested folders, deduplication, cancellation and byte-preservation; large actual read-only collection, 31,996 imported, 781 rejected in initial scan |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
 | Binary ITL read | Experimental, version-gated, read-only | Genuine empty and populated 19-track ITLs, comparison with exported XML; Date Added discrepancy remains; historic 40k library unverified |
-| Binary ITL write / new ITL master | No production implementation; isolated serializer experiment only | **Failed independent iTunes test:** iTunes renamed output as damaged. Do not open generated test output in a real library. Clean constructor and migration not verified. |
+| Binary ITL write / new ITL master | Laboratory-only version-gated append to an existing ordinary playlist; no production writer or clean constructor | Genuine iTunes 12.10.11.2 accepted corrected Rust-generated ITL and independently re-exported A–B–A–C in XML, 19/19 track and 12/12 playlist persistent IDs preserved. Earlier generic writer failed; numeric playlist IDs recomputed and Normalization values differed. Other versions, clean creation, migration and recovery not verified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
 | Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
 | KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
@@ -34,7 +34,7 @@ No stable release is available. Wapititune is the project formerly developed
 under the working name RockDock. Internal crate, CLI (`rockdock`),
 catalog data fields and existing paths are transitional compatibility names;
 they are intentionally retained so existing test catalogs keep working. Keep original libraries, devices and backups
-intact. See [ITL master storage design and failed writer test](ROADMAP/ITL_MASTER.md)
+intact. See [ITL master storage design and independent writer experiments](ROADMAP/ITL_MASTER.md)
 and [device compatibility gates](DEVICE_SYNC.md).
 
 ## Native Rust engine (new)
