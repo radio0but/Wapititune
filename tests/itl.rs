@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Synthetic, unencrypted payload built from upstream MIT format test
+//! structures. No Apple-generated binary or music data is included in git.
+use flate2::{Compression, write::ZlibEncoder};
+use serde_json::json;
+use std::{fs, io::Write};
+fn mhoh(kind: u32, text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut v = b"mhoh".to_vec();
+    v.extend(24u32.to_le_bytes());
+    v.extend((40 + b.len() as u32).to_le_bytes());
+    v.extend(kind.to_le_bytes());
+    v.extend([0; 8]);
+    v.extend((itl_rs::StringEncoding::Utf8 as u32).to_le_bytes());
+    v.extend((b.len() as u32).to_le_bytes());
+    v.extend([0; 8]);
+    v.extend(b);
+    v
+}
+fn track(id: u32, title: &str, pid: u64) -> Vec<u8> {
+    let fields = [
+        mhoh(2, title),
+        mhoh(3, "Fictional album"),
+        mhoh(4, "Fictional artist"),
+        mhoh(8, "Fictional comment"),
+        mhoh(0xB, &format!("C:\\Music\\test{id}.wav")),
+    ]
+    .concat();
+    let mut extra = vec![0; 184];
+    extra[0..4].copy_from_slice(&id.to_le_bytes());
+    extra[24..28].copy_from_slice(&3000u32.to_le_bytes());
+    extra[112..120].copy_from_slice(&pid.to_le_bytes());
+    extra[60..64].copy_from_slice(&12u32.to_le_bytes());
+    extra[92] = 80;
+    let mut v = b"mith".to_vec();
+    v.extend(200u32.to_le_bytes());
+    v.extend((200 + fields.len() as u32).to_le_bytes());
+    v.extend(5u32.to_le_bytes());
+    v.extend(extra);
+    v.extend(fields);
+    v
+}
+fn master(tag: &[u8; 4], count: u32) -> Vec<u8> {
+    let mut v = tag.to_vec();
+    v.extend(92u32.to_le_bytes());
+    v.extend(count.to_le_bytes());
+    v.extend([0; 80]);
+    v
+}
+fn msdh(subtype: u32, content: Vec<u8>) -> Vec<u8> {
+    let mut v = b"msdh".to_vec();
+    v.extend(96u32.to_le_bytes());
+    v.extend((96 + content.len() as u32).to_le_bytes());
+    v.extend(subtype.to_le_bytes());
+    v.extend([0; 80]);
+    v.extend(content);
+    v
+}
+fn playlist(pid: u64, parent: u64, folder: bool, title: &str, ids: &[u32]) -> Vec<u8> {
+    let mut raw = vec![0u8; 536];
+    raw[432..440].copy_from_slice(&pid.to_le_bytes());
+    raw[457] = folder as u8;
+    raw[520..528].copy_from_slice(&parent.to_le_bytes());
+    let mut v = b"miph".to_vec();
+    v.extend((8 + raw.len() as u32).to_le_bytes());
+    v.extend(raw);
+    v.extend(mhoh(0x64, title));
+    for id in ids {
+        v.extend(b"mtph");
+        v.extend(36u32.to_le_bytes());
+        v.extend([0; 16]);
+        v.extend(id.to_le_bytes());
+        v.extend([0; 8]);
+    }
+    v
+}
+fn fixture() -> Vec<u8> {
+    let mut tracks = master(b"mlth", 2);
+    tracks.extend(track(42, "Fictional A", 0xABC));
+    tracks.extend(track(43, "Fictional B", 0xDEF));
+    let mut lists = master(b"mlph", 2);
+    lists.extend(playlist(0x111, 0, true, "Folder", &[]));
+    lists.extend(playlist(0x222, 0x111, false, "Road", &[43, 42, 43]));
+    let payload = [msdh(1, tracks), msdh(2, lists)].concat();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&payload).unwrap();
+    let payload = encoder.finish().unwrap();
+    let mut header = vec![0u8; 144];
+    header[..4].copy_from_slice(b"hdfm");
+    header[4..8].copy_from_slice(&144u32.to_be_bytes());
+    header[8..12].copy_from_slice(&(144 + payload.len() as u32).to_be_bytes());
+    let version = b"12.10.11.2";
+    header[16] = version.len() as u8;
+    header[17..17 + version.len()].copy_from_slice(version);
+    header[48..52].copy_from_slice(&2u32.to_be_bytes());
+    header[52..60].copy_from_slice(&0x123456789u64.to_be_bytes());
+    header.extend(payload);
+    header
+}
+#[test]
+fn synthetic_populated_itl_projection() {
+    let d = std::env::temp_dir().join(format!("rockdock-itl-test-{}", std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let p = d.join("synthetic.itl");
+    let raw = fixture();
+    fs::write(&p, &raw).unwrap();
+    let info = rockdock::itl::probe(&p).unwrap();
+    assert_eq!(info["tracks"], 2);
+    assert_eq!(info["playlists"], 2);
+    assert_eq!(info["production_compatibility_verified"], false);
+    let lib = rockdock::itl::import_experimental(&p).unwrap();
+    assert_eq!(lib["Tracks"]["42"]["Name"], "Fictional A");
+    assert_eq!(lib["Tracks"]["42"]["Persistent ID"], "0000000000000ABC");
+    assert_eq!(lib["Tracks"]["42"]["Rating"], 80);
+    assert_eq!(lib["Tracks"]["42"]["Play Count"], 12);
+    assert_eq!(lib["Tracks"]["42"]["Total Time"], 3000);
+    assert_eq!(lib["Playlists"][0]["Folder"], true);
+    assert_eq!(
+        lib["Playlists"][1]["Parent Persistent ID"],
+        "0000000000000111"
+    );
+    assert_eq!(
+        lib["Playlists"][1]["Playlist Items"],
+        json!([{"Track ID":43},{"Track ID":42},{"Track ID":43}])
+    );
+    assert_eq!(fs::read(&p).unwrap(), raw);
+    let db = d.join("new.sqlite");
+    rockdock::catalog::build_catalog(&lib, &db).unwrap();
+    assert_eq!(
+        rockdock::catalog::page(&db, 100, 0, "").unwrap()["library_count"],
+        2
+    );
+    assert!(rockdock::catalog::media_uri(&db, "42").is_err());
+    let truncated = d.join("broken.itl");
+    fs::write(&truncated, &raw[..80]).unwrap();
+    assert!(rockdock::itl::probe(&truncated).is_err());
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn genuine_empty_fixture_if_provided() {
+    if let Ok(path) = std::env::var("ROCKDOCK_REAL_EMPTY_ITL") {
+        let p = std::path::Path::new(&path);
+        let before = rockdock::bridge::sha256(p).unwrap();
+        let info = rockdock::itl::probe(p).unwrap();
+        assert_eq!(info["version"], "12.10.11.2");
+        assert_eq!(info["tracks"], 0);
+        assert_eq!(info["playlists"], 14);
+        assert_eq!(rockdock::bridge::sha256(p).unwrap(), before);
+    }
+}
+
+#[test]
+fn explicit_windows_mapping_component_boundary() {
+    let mut lib = json!({"Tracks":{
+        "1":{"Track ID":1,"Location":"file://localhost/C:/Music/Album/A%20B.wav"},
+        "2":{"Track ID":2,"RockDock Original Location":"c:\\MUSIC\\B.wav","Location":"unknown"},
+        "3":{"Track ID":3,"Location":"file:///C:/Music2/C.wav"},
+        "4":{"Track ID":4,"Location":"file://server/share/A.wav"}
+    }});
+    let maps = [
+        rockdock::media_map::PathMap::new(
+            "C:\\Music",
+            std::path::Path::new("/home/example/Musique"),
+        )
+        .unwrap(),
+        rockdock::media_map::PathMap::new("//server/share", std::path::Path::new("/mnt/library"))
+            .unwrap(),
+    ];
+    assert_eq!(rockdock::media_map::apply(&mut lib, &maps).unwrap(), 3);
+    assert_eq!(
+        lib["Tracks"]["1"]["Location"],
+        "file:///home/example/Musique/Album/A%20B.wav"
+    );
+    assert_eq!(
+        lib["Tracks"]["2"]["Location"],
+        "file:///home/example/Musique/B.wav"
+    );
+    assert_eq!(lib["Tracks"]["3"]["Location"], "file:///C:/Music2/C.wav");
+    assert_eq!(lib["Tracks"]["4"]["Location"], "file:///mnt/library/A.wav");
+}
+
+#[test]
+fn malformed_declarations_fail_closed() {
+    use flate2::read::ZlibDecoder;
+    use std::io::Read;
+    let d = std::env::temp_dir().join(format!("rockdock-itl-malformed-{}", std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let raw = fixture();
+    let mut payload = Vec::new();
+    ZlibDecoder::new(&raw[144..])
+        .read_to_end(&mut payload)
+        .unwrap();
+    for (name, offset) in [
+        ("record-count", 104usize),
+        ("metadata-length", 396usize),
+        ("item-length", 196usize),
+    ] {
+        let mut bad = payload.clone();
+        bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(&bad).unwrap();
+        let z = z.finish().unwrap();
+        let mut file = raw[..144].to_vec();
+        file[8..12].copy_from_slice(&(144 + z.len() as u32).to_be_bytes());
+        file.extend(z);
+        let p = d.join(format!("{name}.itl"));
+        fs::write(&p, file).unwrap();
+        assert!(
+            rockdock::itl::probe(&p).is_err(),
+            "{name} should fail closed"
+        );
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// Private real reference is supplied locally by explicit environment vars;
+/// no personal track metadata, Apple binary fixture, or XML committed.
+#[test]
+fn genuine_populated_fixture_if_provided() {
+    let (Ok(itl), Ok(xml)) = (
+        std::env::var("ROCKDOCK_REAL_POPULATED_ITL"),
+        std::env::var("ROCKDOCK_REAL_POPULATED_XML"),
+    ) else {
+        return;
+    };
+    let p = std::path::Path::new(&itl);
+    let q = std::path::Path::new(&xml);
+    let before = (fs::read(p).unwrap(), fs::read(q).unwrap());
+    let a = rockdock::itl::import_experimental(p).unwrap();
+    let b = rockdock::import_xml(q).unwrap();
+    let at = a["Tracks"].as_object().unwrap();
+    let bt = b["Tracks"].as_object().unwrap();
+    assert_eq!(at.len(), bt.len());
+    assert!(!at.is_empty());
+    for (id, track) in bt {
+        let peer = &at[id];
+        for field in [
+            "Persistent ID",
+            "Name",
+            "Artist",
+            "Album",
+            "Genre",
+            "Year",
+            "Track Number",
+            "Track Count",
+            "Disc Number",
+            "Disc Count",
+            "Total Time",
+            "Bit Rate",
+            "Sample Rate",
+            "Size",
+            "Comments",
+            "Album Artist",
+        ] {
+            assert_eq!(peer[field], track[field], "field {field}, track ID {id}");
+        }
+    }
+    let ap = a["Playlists"].as_array().unwrap();
+    let bp = b["Playlists"].as_array().unwrap();
+    for list in bp {
+        let matching = ap
+            .iter()
+            .find(|p| p["Playlist Persistent ID"] == list["Playlist Persistent ID"])
+            .unwrap();
+        assert_eq!(matching["Name"], list["Name"]);
+        assert_eq!(
+            matching["Playlist Items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+            list["Playlist Items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        );
+    }
+    let report=rockdock::itl::compare_copies(p,q).unwrap();
+    assert_eq!(report["tracks"]["shared_track_ids"],bt.len());
+    assert_eq!(report["playlists"]["matched_by_pid"],bp.len());
+    assert_eq!(report["physical_device_compatibility_verified"],false);
+    assert_eq!(report["sync_authorized"],false);
+    assert_eq!((fs::read(p).unwrap(), fs::read(q).unwrap()), before);
+    assert_eq!(a["RockDock ITL Metadata Fidelity Verified"], false);
+}
+
+#[test]
+fn comparison_preserves_duplicates_detects_bad_ids_and_date_offset(){
+    let a=json!({"Library Persistent ID":"0011223344556677","Tracks":{
+        "1":{"Track ID":1,"Persistent ID":"1111111111111111","Rating":0,"Location":"C:/Music/Hello World.wav","Date Added":{"$type":"date","value":"2026-12-25T15:52:28Z"}},
+        "2":{"Track ID":2,"Persistent ID":"2222222222222222","Name":"Fictional"}
+        },"Playlists":[{"Name":"Mix","Playlist Persistent ID":"AAAAAAAAAAAAAAAA","Playlist Items":[{"Track ID":2},{"Track ID":1},{"Track ID":2}]}]});
+    let mut b=a.clone();
+    b["Tracks"]["1"].as_object_mut().unwrap().remove("Rating");
+    b["Tracks"]["1"]["Location"]=json!("file://localhost/C:/music/Hello%20World.wav");
+    b["Tracks"]["1"]["Date Added"]["value"]=json!("2026-12-25T20:52:28Z");
+    let r=rockdock::itl::compare_library_values(&a,&b).unwrap();
+    assert_eq!(r["track_identity_candidate"],true);assert_eq!(r["playlist_identity_order_candidate"],true);
+    assert_eq!(r["metadata_fields"]["Location"]["mismatched"],0);
+    assert_eq!(r["metadata_fields"]["Rating"]["mismatched"],0);
+    assert_eq!(r["metadata_fields"]["Date Added"]["mismatched"],1);
+    assert_eq!(r["date_added_itl_minus_xml_seconds"]["-18000"],1);
+    b["Playlists"][0]["Playlist Items"]=json!([{"Track ID":2},{"Track ID":2},{"Track ID":1}]);
+    b["Tracks"]["2"]["Persistent ID"]=json!("1111111111111111");
+    let r=rockdock::itl::compare_library_values(&a,&b).unwrap();
+    assert_eq!(r["tracks"]["duplicate_xml_pid"],1);assert_eq!(r["track_identity_candidate"],false);
+    assert_eq!(r["playlists"]["membership_order_mismatch"],1);assert_eq!(r["playlist_identity_order_candidate"],false);
+    assert_eq!(r["sync_authorized"],false);
+}
+
+#[test]
+fn xml_cache_cli_explicit_mapping_retains_authoritative_date(){
+    let d=std::env::temp_dir().join(format!("rockdock-xml-authority-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();let source=d.join("source.xml");let dest=d.join("new.sqlite");
+    let xml=br#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+      <key>Library Persistent ID</key><string>0011223344556677</string>
+      <key>Tracks</key><dict><key>42</key><dict><key>Track ID</key><integer>42</integer>
+      <key>Persistent ID</key><string>0123456789ABCDEF</string><key>Name</key><string>Fictional</string>
+      <key>Location</key><string>file://localhost/C:/Music/Album/A%20B.wav</string>
+      <key>Date Added</key><date>2010-07-01T12:30:00Z</date></dict></dict>
+      <key>Playlists</key><array/></dict></plist>"#;
+    fs::write(&source,xml).unwrap();
+    let response=std::process::Command::new(env!("CARGO_BIN_EXE_rockdock"))
+        .arg("cache-build").arg(&source).arg(&dest).args(["--map","C:/Music=/home/example/Music"]).output().unwrap();
+    assert!(response.status.success(),"{}",String::from_utf8_lossy(&response.stderr));
+    let t=rockdock::catalog::track_metadata(&dest,"42").unwrap();
+    assert_eq!(t["Location"],"file:///home/example/Music/Album/A%20B.wav");
+    assert_eq!(t["RockDock Original Location"],"file://localhost/C:/Music/Album/A%20B.wav");
+    assert_eq!(t["Persistent ID"],"0123456789ABCDEF");
+    assert_eq!(t["Date Added"]["value"],"2010-07-01T12:30:00Z");
+    assert_eq!(fs::read(&source).unwrap(),xml);
+    fs::remove_dir_all(d).unwrap();
+}

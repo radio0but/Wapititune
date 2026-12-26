@@ -1,0 +1,4195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import QtQuick
+import QtQuick.Window
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import QtMultimedia
+import life.rockdock.desktop
+
+ApplicationWindow {
+    id: root
+    width: 1360; height: 790; visible: true
+    flags:Qt.Window|Qt.FramelessWindowHint
+    readonly property bool windowMaximized:visibility===Window.Maximized||visibility===Window.FullScreen
+    readonly property bool windowResizeEnabled:visibility===Window.Windowed
+    function toggleMaximized(){if(windowMaximized)showNormal();else showMaximized()}
+    // The compositor performs movement/resizing (especially Wayland); no
+    // manual global coordinates or X11-only window positioning.
+    component ResizeGrip:MouseArea{
+        required property int resizeEdges
+        visible:root.windowResizeEnabled;enabled:visible;z:20
+        hoverEnabled:true;acceptedButtons:Qt.LeftButton
+        onPressed:root.startSystemResize(resizeEdges)
+    }
+    property int smokeTransportDrags:0
+    property bool startupModifierProbe:true
+    property int startupModifierTicks:0
+    function probeStartupLibraryModifier(){
+        if(!startupModifierProbe)return
+        if(backend.libraryChooserRequested||libraryChooser.visible){startupModifierProbe=false;return}
+        if(!root.active)return
+        if(backend.startupLibraryModifier()){
+            startupModifierProbe=false;libraryChooser.open()
+        }else if(++startupModifierTicks>=12)startupModifierProbe=false
+    }
+    Timer{interval:80;repeat:true;running:root.startupModifierProbe&&backend.smokeCapture.length===0;onTriggered:root.probeStartupLibraryModifier()}
+    minimumWidth: 840; minimumHeight: 540
+    title: "Wapititune · "+(backend.libraryName||"Bibliothèque musicale")
+    color: root.palette.window
+    onClosing:root.rememberCurrentPosition()
+    // Auto only suppresses the local menu after Qt has actually exported it.
+    property string menuPreference:"auto"
+    property bool menuHostAvailable:false
+    property bool nativeMenuReady:false
+    readonly property bool localMenuVisible:menuPreference==="window"||(menuPreference==="auto"&&!nativeMenuReady)
+    function toggleLocalMenu(){menuPreference=localMenuVisible?"hidden":"window"}
+    function updateGlobalMenu(){
+        menuHostAvailable=backend.nativeMenuHost()
+        const exported=menuHostAvailable&&globalMenuLoader.status===Loader.Ready&&backend.nativeMenuExported()
+        if(exported&&!globalMenuLoader.item.mirrored)globalMenuLoader.item.initialize()
+        nativeMenuReady=exported&&globalMenuLoader.item.mirrored
+    }
+    Timer{interval:1500;running:true;repeat:true;triggeredOnStart:true;onTriggered:root.updateGlobalMenu()}
+    Loader{
+        id:globalMenuLoader;active:root.menuHostAvailable;visible:false;source:"GlobalMenuBridge.qml"
+        onLoaded:{item.localBar=mainMenus;item.hostWindow=root;Qt.callLater(root.updateGlobalMenu)}
+    }
+    Shortcut{sequence:"Ctrl+M";context:Qt.ApplicationShortcut;onActivated:root.toggleLocalMenu()}
+    property var recommendations:backend.recommendationReport.length?JSON.parse(backend.recommendationReport):({})
+    property string recommendationSeed:""
+    property bool recommendationSmokeStarted:false
+    property var recordingCandidates:backend.recordingCandidates.length?JSON.parse(backend.recordingCandidates):[]
+    readonly property var currentRecommendation: {
+        if(!backend.selectedPlaylist)return null
+        const row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal)
+        return row&&row.recommendation?row.recommendation:null
+    }
+    function directRecommendations(){
+        if(root.currentRow&&!backend.busy)backend.generateRecommendationPlaylist(root.currentRow.track_id)
+    }
+    function openRecommendations(){
+        if(!root.currentRow||backend.busy)return
+        root.recommendationSeed=root.currentRow.track_id
+        recommendationName.text="À partir de "+root.currentRow.title
+        recommendationDialog.open()
+        backend.previewRecommendations(root.recommendationSeed,false)
+    }
+    Dialog{
+        id:refreshRecommendationConfirm;anchors.centerIn:parent;modal:true
+        title:"Actualiser cette liste similaire"
+        ColumnLayout{
+            width:refreshRecommendationConfirm.availableWidth
+            Label{text:"Remplacer les morceaux de cette liste par les suggestions actuelles ? Les fichiers ne sont pas modifiés, et la modification reste annulable.";wrapMode:Text.WordWrap;Layout.preferredWidth:440}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:refreshRecommendationConfirm.close()} Button{text:"Actualiser";onClicked:{
+                if(root.currentRecommendation)backend.refreshRecommendationPlaylist(backend.selectedOrdinal,root.currentRecommendation.seed_id,recommendationSize.currentValue)
+                refreshRecommendationConfirm.close()
+            }}}
+        }
+    }
+    Dialog{
+        id:recommendationDialog;anchors.centerIn:parent;modal:true
+        title:"Créer une liste de morceaux similaires"
+        width:Math.min(710,root.width-34);height:Math.min(610,root.height-45)
+        onClosed:if(backend.busy)backend.cancel()
+        ColumnLayout{
+            anchors.fill:parent;spacing:8
+            Label{font.bold:true;font.pixelSize:17;text:root.recommendations.seed_title||"Morceau sélectionné";elide:Text.ElideRight;Layout.fillWidth:true}
+            Label{text:root.recommendations.seed_artist||"";Layout.fillWidth:true;elide:Text.ElideRight}
+            Label{
+                text:root.recommendations.source==="listenbrainz"?"ListenBrainz · similitudes de la communauté":
+                    root.recommendations.source==="cache"?"ListenBrainz · cache du "+new Date(root.recommendations.cached_at*1000).toLocaleDateString():
+                    "Suggestions par genre, artiste et époque · hors ligne"
+                font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap
+            }
+            Label{
+                text:root.recommendations.note||(backend.busy?"Aucune donnée envoyée automatiquement.":backend.status)
+                Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.87
+            }
+            Label{
+                text:(root.recommendations.tagged_tracks!==undefined?root.recommendations.tagged_tracks+" pistes identifiées par MBID. ":"")+
+                    (root.recommendations.ambiguous?"Versions ambiguës ignorées : "+root.recommendations.ambiguous+". ":"")+
+                    (root.recommendations.unmatched?"Pistes non disponibles localement : "+root.recommendations.unmatched+".":"")
+                Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
+            }
+            RowLayout{
+                Layout.fillWidth:true
+                Button{text:"Utiliser ListenBrainz…";enabled:!backend.busy&&!!root.recommendations.seed_mbid;onClicked:confirmRecommendationsOnline.open()}
+                Button{text:"Associer un MBID…";enabled:!backend.busy&&root.recommendationSeed.length>0;onClicked:{recordingMbid.text=root.recommendations.seed_mbid||"";verifiedMbid.checked=false;mbidDialog.open()}}
+                Item{Layout.fillWidth:true}
+                BusyIndicator{running:backend.busy;visible:running;Layout.preferredWidth:30;Layout.preferredHeight:30}
+            }
+            Frame{
+                Layout.fillWidth:true;Layout.fillHeight:true;padding:0
+                ListView{
+                    anchors.fill:parent;clip:true;model:root.recommendations.items||[]
+                    delegate:ItemDelegate{
+                        required property var modelData
+                        required property int index
+                        width:ListView.view.width;height:48
+                        enabled:false
+                        contentItem:RowLayout{
+                            Label{text:String(index+1);Layout.preferredWidth:24;color:root.palette.text}
+                            ColumnLayout{
+                                Layout.fillWidth:true;spacing:1
+                                Label{text:modelData.title;font.bold:index===0;elide:Text.ElideRight;Layout.fillWidth:true;color:root.palette.text}
+                                Label{text:[modelData.artist,modelData.album].filter(Boolean).join(" · ");elide:Text.ElideRight;Layout.fillWidth:true;color:root.palette.text;opacity:.7;font.pixelSize:11}
+                            }
+                            Label{text:modelData.reason;elide:Text.ElideRight;Layout.maximumWidth:190;font.pixelSize:11;color:root.palette.text;opacity:.75}
+                        }
+                    }
+                    ScrollBar.vertical:ScrollBar{}
+                }
+            }
+            Label{text:"Nom de la nouvelle liste";Layout.fillWidth:true}
+            TextField{id:recommendationName;Layout.fillWidth:true;maximumLength:250}
+            Label{visible:!backend.busy&&(root.recommendations.items||[]).length<2;text:"Aucune autre piste locale ne correspond pour l’instant.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Fermer";onClicked:recommendationDialog.close()}
+                Button{text:"Créer la liste";enabled:!backend.busy&&(root.recommendations.items||[]).length>1&&recommendationName.text.trim().length>0;onClicked:{
+                    if(backend.createRecommendationPlaylist(recommendationName.text.trim()))recommendationDialog.close()
+                }}
+            }
+        }
+    }
+    Dialog{
+        id:confirmRecommendationsOnline;anchors.centerIn:parent;modal:true
+        title:"Consulter ListenBrainz";width:Math.min(550,root.width-30)
+        ColumnLayout{
+            width:confirmRecommendationsOnline.availableWidth
+            Label{text:"Wapititune envoie uniquement l’identifiant public de cet enregistrement à ListenBrainz Labs. Aucun fichier audio, historique d’écoute, nom de bibliothèque ou autre morceau ne sera envoyé.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:root.recommendations.seed_mbid||"";font.family:"monospace";wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:confirmRecommendationsOnline.close()} Button{text:"Consulter";onClicked:{confirmRecommendationsOnline.close();backend.previewRecommendations(root.recommendationSeed,true)}}}
+        }
+    }
+    Dialog{
+        id:mbidDialog;anchors.centerIn:parent;modal:true
+        title:"Associer un enregistrement MusicBrainz";width:Math.min(620,root.width-30);height:Math.min(535,root.height-55)
+        ColumnLayout{
+            anchors.fill:parent
+            Label{text:"Identifiant de l’enregistrement exact (pas celui de l’album ni de la piste d’une édition). Vérifiez la version dans MusicBrainz ou Picard. Cette association reste dans le catalogue Wapititune.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Button{
+                text:"Rechercher cet enregistrement sur MusicBrainz…"
+                enabled:!backend.busy&&!!root.recommendations.seed_title&&!!root.recommendations.seed_artist
+                onClicked:confirmMbSearch.open()
+            }
+            Label{text:backend.busy?"Recherche en cours…":(backend.recordingCandidates.length?root.recordingCandidates.length+" candidat(s) à vérifier":backend.status);Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11}
+            Frame{
+                Layout.fillWidth:true;Layout.fillHeight:true;padding:0
+                ListView{
+                    anchors.fill:parent;clip:true;model:root.recordingCandidates
+                    delegate:ItemDelegate{
+                        required property var modelData
+                        width:ListView.view.width;height:65
+                        highlighted:recordingMbid.text===modelData.mbid
+                        onClicked:{recordingMbid.text=modelData.mbid;verifiedMbid.checked=false}
+                        contentItem:ColumnLayout{
+                            spacing:2
+                            Label{text:modelData.title+" · "+modelData.artist;Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight}
+                            Label{text:(modelData.duration_ms?Math.round(modelData.duration_ms/1000)+" s · ":"")+(modelData.disambiguation||"");Layout.fillWidth:true;elide:Text.ElideRight}
+                            Label{text:modelData.releases.join(" / ");Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:10}
+                        }
+                    }
+                    ScrollBar.vertical:ScrollBar{}
+                }
+            }
+            TextField{id:recordingMbid;placeholderText:"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";Layout.fillWidth:true;maximumLength:36}
+            CheckBox{id:verifiedMbid;text:"J’ai vérifié l’identité de cet enregistrement.";Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:mbidDialog.close()} Button{text:"Associer";enabled:!backend.busy&&verifiedMbid.checked&&recordingMbid.text.length===36;onClicked:{
+                if(backend.associateRecordingMbid(root.recommendationSeed,recordingMbid.text)){mbidDialog.close();backend.previewRecommendations(root.recommendationSeed,false)}
+            }}}
+        }
+    }
+    Dialog{
+        id:confirmMbSearch;anchors.centerIn:parent;modal:true;width:Math.min(550,root.width-30)
+        title:"Rechercher dans MusicBrainz"
+        ColumnLayout{
+            width:confirmMbSearch.availableWidth
+            Label{text:"Une seule recherche envoie les trois champs ci-dessous. Aucun fichier, historique, chemin ni autre morceau n’est envoyé. Il faudra confirmer manuellement la bonne version.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Titre : "+(root.recommendations.seed_title||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            Label{text:"Artiste : "+(root.recommendations.seed_artist||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            Label{text:"Album : "+(root.recommendations.seed_album||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:confirmMbSearch.close()}
+                Button{text:"Rechercher";onClicked:{confirmMbSearch.close();backend.searchRecordingCandidates(root.recommendationSeed)}}
+            }
+        }
+    }
+    property string operation: ""
+    property string chosenSource: ""
+    property string browsedSource: ""
+    property string folderSourceError:""
+    property string appendBrowsedSource:""
+    property string appendSourceError:""
+    property bool folderChoiceSmokeStarted:false
+    property bool externalDropSmokeStarted:false
+    property string bridgeSource: ""
+    property string bridgeSnapshot: ""
+    property string iosDbPath:""
+    property string iosWalPath:""
+    property var iosReport:backend.iosSnapshotReport.length?JSON.parse(backend.iosSnapshotReport):({})
+    property int iosSmokePhase:0
+    property var iosReview:backend.iosReviewReport.length?JSON.parse(backend.iosReviewReport):({})
+    property bool iosReviewCurrent:false
+    Dialog{
+        id:confirmIosImport;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-30);title:"Créer une copie locale de la liste"
+        ColumnLayout{
+            width:confirmIosImport.availableWidth
+            Label{text:"Je compare la liste originale dans l’application Music de l’iPad à la bibliothèque iTunes d’origine. Ceci ne synchronise aucun appareil.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextField{id:importIosName;Layout.fillWidth:true;text:(root.iosReview.native_playlist||{}).name||""}
+            CheckBox{id:confirmIosChecked;text:"J’ai vérifié indépendamment les identités et l’ordre.";Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:confirmIosImport.close()}
+                Button{text:"Créer la copie locale";enabled:confirmIosChecked.checked&&importIosName.text.length>0;onClicked:{
+                    backend.importReviewedIos(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReview.native_playlist.native_container_pid,root.iosReview.review_token,importIosName.text,true)
+                    confirmIosImport.close();root.deviceView=false
+                }}
+            }
+        }
+        onOpened:{confirmIosChecked.checked=false}
+    }
+    FileDialog {id:iosDbPicker;title:"Choisir une copie de MediaLibrary.sqlitedb";onAccepted:{root.iosDbPath=selectedFile.toString();root.iosWalPath="";iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
+    FileDialog {id:iosWalPicker;title:"Choisir la copie WAL correspondante";onAccepted:{root.iosWalPath=selectedFile.toString();iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
+    property bool deviceView: false
+    property string deviceSection: "summary"
+    property var labReport: backend.labReport.length ? JSON.parse(backend.labReport) : ({})
+    property var usbReport:backend.usbReport.length?JSON.parse(backend.usbReport):({})
+    property var usbModel:backend.usbModel.length?JSON.parse(backend.usbModel):({})
+    property string usbStatus:usbReport.status==="detected"?usbReport.count+" appareil(s) USB repéré(s)":usbReport.status==="none"?"Aucun appareil USB détecté":usbReport.status==="unavailable"?"Service USB inaccessible":"Détection USB non lancée"
+    property bool labCapturePending: false
+    property var selectedSyncPlaylists: ({})
+    property bool syncAll: true
+    property var selectedSyncFacets: ({})
+    property var syncPreview:backend.selectionReport.length?JSON.parse(backend.selectionReport):({})
+    property bool syncDirty:true
+    function previewSyncSelection(){
+        root.syncDirty=false
+        backend.previewMusic(JSON.stringify({all:root.syncAll,playlists:Object.keys(root.selectedSyncPlaylists).map(Number),facets:Object.values(root.selectedSyncFacets)}))
+    }
+    Connections {
+        target:backend
+        function onCatalogChanged(){
+            root.columnBrowser=false;root.columnFilters={};root.selectedSyncPlaylists={};root.selectedSyncFacets={};root.syncDirty=true
+            root.resetPlayback();root.navBack=[];root.navForward=[];root.collapsedPlaylistFolders={}
+        }
+    }
+    property bool locationReviewAfterOpen:false
+    property bool locationDirty:true
+    property int locationRuleIndex:-1
+    property int locationRulesVersion:0
+    property var locationPreview:backend.locationReport.length?JSON.parse(backend.locationReport):({})
+    property var locationResult:backend.locationResult.length?JSON.parse(backend.locationResult):({})
+    property var locationUndo:backend.locationUndo.length?(JSON.parse(backend.locationUndo)||{}):({})
+    property string locationUndoBatch:""
+    ListModel{id:locationRulesModel}
+    function locationRulesJson(){
+        let rules=[];for(let i=0;i<locationRulesModel.count;i++){const r=locationRulesModel.get(i);rules.push({source:r.sourcePrefix,destination:r.destinationPath})}
+        return JSON.stringify(rules)
+    }
+    function locationRulesValid(){
+        if(root.locationRulesVersion<0)return false
+        for(let i=0;i<locationRulesModel.count;i++){const r=locationRulesModel.get(i);if(!r.sourcePrefix.trim()||!r.destinationPath.trim())return false}
+        return true
+    }
+    function openLocationReview(rules){
+        locationRulesModel.clear()
+        if(rules)for(const r of rules)locationRulesModel.append({sourcePrefix:r.source,destinationPath:r.destination})
+        root.locationRulesVersion++;root.locationDirty=true;locationDialog.open();root.previewLocations()
+    }
+    function previewLocations(){
+        root.locationDirty=true;locationConfirmed.checked=false;replaceLocationConfirmed.checked=false;backend.previewLocations(root.locationRulesJson())
+    }
+    function locationStatus(status){
+        const labels={mapped_exists:"Proposé · fichier présent",already_associated:"Déjà associé",local_exists:"Référence locale valide",local_missing:"Référence locale absente",
+            mapped_missing:"Fichier proposé absent",unmapped_legacy:"Ancien chemin non associé",ambiguous_rule:"Règles ambiguës",target_collision:"Collision de chemins",
+            mapped_not_regular:"Lien ou fichier non régulier",mapped_size_mismatch:"Taille différente · association exclue",already_associated_size_mismatch:"Déjà associé · taille différente",mapped_symlink_or_noncanonical:"Chemin lié/non canonique",mapped_inaccessible:"Accès impossible",
+            local_not_regular:"Référence non régulière",local_symlink_or_noncanonical:"Chemin local lié/non canonique",local_inaccessible:"Accès local impossible",
+            protected_managed_copy:"Copie organisée protégée",protected_removed_track:"Morceau retiré · référence réservée",invalid_or_remote:"Chemin non local ou invalide",no_location:"Aucun emplacement"}
+        return labels[status]||status
+    }
+    function openSelectedMediaDirectory(){
+        const rows=root.selectedRows()
+        if(rows.length!==1)return
+        if(!backend.revealMedia(rows[0].track_id)){playbackError.text=backend.status;playbackError.open()}
+    }
+    Connections{
+        target:backend
+        function onLocationReportChanged(){
+            root.locationDirty=!backend.locationReport.length
+            locationConfirmed.checked=false;replaceLocationConfirmed.checked=false
+        }
+        function onLocationResultChanged(){
+            if(backend.locationResult.length){root.locationDirty=true;locationConfirmed.checked=false;replaceLocationConfirmed.checked=false}
+        }
+        function onCatalogChanged(){
+            if(root.locationReviewAfterOpen){
+                root.locationReviewAfterOpen=false
+                Qt.callLater(function(){if(!backend.busy&&backend.catalog.length)root.openLocationReview([])})
+            }
+        }
+        function onBusyChanged(){
+            if(!backend.busy&&root.locationReviewAfterOpen)Qt.callLater(function(){if(root.locationReviewAfterOpen)root.locationReviewAfterOpen=false})
+        }
+    }
+    FolderDialog{
+        id:locationDestinationPicker;title:"Choisir le dossier Linux correspondant"
+        onAccepted:{
+            if(root.locationRuleIndex>=0&&root.locationRuleIndex<locationRulesModel.count){
+                locationRulesModel.setProperty(root.locationRuleIndex,"destinationPath",selectedFolder.toString());root.locationRulesVersion++;root.locationDirty=true
+            }
+        }
+    }
+    FileDialog{
+        id:locationReportPicker;title:"Enregistrer un nouveau rapport local des emplacements"
+        fileMode:FileDialog.SaveFile;defaultSuffix:"json";nameFilters:["Rapport JSON (*.json)"]
+        onAccepted:backend.exportLocationReport(root.locationRulesJson(),root.locationPreview.token,selectedFile.toString())
+    }
+    Dialog{
+        id:undoLocationDialog;title:"Annuler la dernière association";anchors.centerIn:parent;modal:true;popupType:Popup.Item
+        width:Math.min(535,root.width-30);standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{standardButton(Dialog.Ok).text="Restaurer les références";standardButton(Dialog.Cancel).text="Annuler"}
+        Label{width:undoLocationDialog.availableWidth;wrapMode:Text.WordWrap;text:"Restaurer les "+(root.locationUndo.count||0)+" anciens emplacements de la dernière association, même s’ils sont absents. Les titres, notes, listes et médias ne seront pas modifiés. Toute référence modifiée après cette association bloque l’annulation."}
+        onAccepted:{root.rememberCurrentPosition();root.resetPlayback();root.locationDirty=true;backend.undoLocations(root.locationUndoBatch)}
+    }
+    Dialog{
+        id:locationDialog;anchors.centerIn:parent;popupType:Popup.Item
+        modal:true;closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape;width:Math.min(root.width-30,900);height:Math.min(root.height-85,650)
+        title:"Associer les emplacements des morceaux"
+        ColumnLayout{
+            anchors.fill:parent;spacing:6
+            Label{text:"Indiquez les anciens préfixes (C:/…, D:/…, //serveur/partage) et les dossiers Linux correspondants. Aucune recherche récursive ni lecture audio.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:"Origines détectées : "+Object.keys(root.locationPreview.groups||{}).map(k=>k+" ("+root.locationPreview.groups[k]+")").join(" · ")+((root.locationPreview.group_count||0)>64?" · autres dans le rapport":"");visible:Object.keys(root.locationPreview.groups||{}).length>0;Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true}
+            RowLayout{Layout.fillWidth:true
+                Label{text:"Ancien préfixe";font.bold:true;Layout.preferredWidth:235}
+                Label{text:"Dossier Linux";font.bold:true;Layout.fillWidth:true}
+                Button{text:"+ Ajouter une règle";enabled:!backend.busy&&locationRulesModel.count<32;onClicked:{
+                    const known=Object.keys(root.locationPreview.groups||{}),used=[];for(let i=0;i<locationRulesModel.count;i++)used.push(locationRulesModel.get(i).sourcePrefix)
+                    locationRulesModel.append({sourcePrefix:known.find(g=>!used.includes(g))||"",destinationPath:""});root.locationRulesVersion++;root.locationDirty=true
+                }}
+            }
+            ListView{
+                id:locationRuleList;Layout.fillWidth:true;Layout.preferredHeight:Math.min(root.height<620?86:126,locationRulesModel.count*36);visible:locationRulesModel.count>0;clip:true;model:locationRulesModel
+                delegate:RowLayout{
+                    required property int index;required property string sourcePrefix;required property string destinationPath
+                    property alias sourceInput:sourcePrefixField;property alias destinationInput:destinationPathField
+                    width:ListView.view.width;height:34;enabled:!backend.busy
+                    TextField{id:sourcePrefixField;Accessible.name:"Ancien préfixe, règle "+(index+1);Layout.preferredWidth:235;text:sourcePrefix;placeholderText:"C:/Users/…/Music";onTextEdited:{locationRulesModel.setProperty(index,"sourcePrefix",text);root.locationRulesVersion++;root.locationDirty=true}}
+                    TextField{id:destinationPathField;Accessible.name:"Dossier ou fichier Linux, règle "+(index+1);Layout.fillWidth:true;text:destinationPath;placeholderText:"/home/…/Musique";onTextEdited:{locationRulesModel.setProperty(index,"destinationPath",text);root.locationRulesVersion++;root.locationDirty=true}}
+                    Button{text:"Choisir…";Accessible.name:"Choisir le dossier Linux pour la règle "+(index+1);onClicked:{root.locationRuleIndex=index;locationDestinationPicker.open()}}
+                    ToolButton{text:"×";Accessible.name:"Supprimer la règle "+(index+1);ToolTip.text:Accessible.name;onClicked:{locationRulesModel.remove(index);root.locationRulesVersion++;root.locationDirty=true}}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            RowLayout{
+                Layout.fillWidth:true
+                Button{id:previewLocationButton;text:"Prévisualiser";enabled:!backend.busy&&root.locationRulesValid();onClicked:root.previewLocations()}
+                Label{id:locationStatusLabel;text:backend.busy?backend.status:root.locationDirty?("Aperçu à actualiser · "+backend.status):(root.locationPreview.track_count||0)+" références examinées · "+backend.status;Layout.fillWidth:true;elide:Text.ElideRight;ToolTip.visible:locationStatusHover.hovered;ToolTip.text:text
+                    HoverHandler{id:locationStatusHover}}
+                Button{text:"Annuler le travail";visible:backend.busy;onClicked:backend.cancel()}
+            }
+            Label{visible:root.locationResult.updated!==undefined||root.locationResult.restored!==undefined;text:root.locationResult.restored!==undefined?(root.locationResult.restored+" ancienne(s) référence(s) restaurée(s)."):(root.locationResult.updated||0)+" référence(s) associée(s), "+(root.locationResult.untouched||0)+" inchangée(s).";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            GridLayout{
+                columns:2;Layout.fillWidth:true;visible:!!root.locationPreview.token
+                Label{text:(root.locationPreview.eligible||0)+" association(s) prête(s)";font.bold:true;Layout.fillWidth:true}
+                Label{text:(root.locationPreview.blocked||0)+" ambiguïté(s)/collision(s) bloquante(s)";font.bold:true;color:(root.locationPreview.blocked||0)>0?"#b24040":root.palette.text;Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).mapped_missing||0)+" fichier(s) proposé(s) absent(s)";Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).unmapped_legacy||0)+" ancien(s) chemin(s) non associé(s)";Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).already_associated||0)+" déjà associé(s)";Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).local_exists||0)+" référence(s) locale(s) valide(s)";Layout.fillWidth:true}
+            }
+            Label{visible:!!root.locationPreview.token;text:((root.locationPreview.counts||{}).mapped_size_mismatch||0)+" taille(s) divergente(s) · "+((root.locationPreview.counts||{}).protected_managed_copy||0)+" copie(s) organisée(s) protégée(s)";Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.85}
+            ListView{
+                id:locationRowsView;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:root.height<620?45:85;clip:true;activeFocusOnTab:true;keyNavigationEnabled:true;Accessible.name:"Résultats de l’association";opacity:root.locationDirty?0.6:1;model:root.locationPreview.samples||[]
+                delegate:ColumnLayout{
+                    required property var modelData;required property int index;width:ListView.view.width;spacing:1
+                    property alias sourceCopy:copySourceButton
+                    Accessible.role:Accessible.ListItem;Accessible.name:root.locationStatus(modelData.status)+" "+(modelData.source_display||modelData.source||"")
+                    RowLayout{Layout.fillWidth:true;spacing:2
+                        Label{text:root.locationStatus(modelData.status)+" · ID "+modelData.id+(modelData.current_exists?" · référence actuelle présente":"");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        ToolButton{id:copySourceButton;text:"Copier source";font.pixelSize:11;Accessible.name:"Copier le chemin d’origine du morceau "+modelData.id;enabled:!!modelData.source;onClicked:backend.copyLocationText(modelData.source_display||modelData.source)}
+                        ToolButton{text:"Copier cible";font.pixelSize:11;Accessible.name:"Copier le chemin proposé du morceau "+modelData.id;visible:!!modelData.target_display;enabled:!!modelData.target_display;onClicked:backend.copyLocationText(modelData.target_display)}
+                    }
+                    Label{text:modelData.source_display||modelData.source||"—";Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.85}
+                    Label{visible:!!modelData.proposed||modelData.candidates.length>0;text:modelData.proposed?("→ "+(modelData.target_display||modelData.proposed)):modelData.candidates.join("  /  ");Layout.fillWidth:true;elide:Text.ElideMiddle}
+                    Label{visible:modelData.status.includes("size_mismatch");text:"Taille catalogue : "+modelData.expected_size+" octets · fichier : "+modelData.candidate_size+" octets";Layout.fillWidth:true;elide:Text.ElideRight}
+                    Rectangle{Layout.fillWidth:true;Layout.preferredHeight:1;color:root.palette.mid;opacity:0.35}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{visible:(root.locationPreview.track_count||0)>200;text:"Aperçu limité à 200 lignes (problèmes en premier) · le rapport JSON contient toutes les références.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.75}
+            CheckBox{id:locationConfirmed;text:"J’ai vérifié les dossiers proposés. La présence ne garantit pas le contenu.";checked:false;enabled:!backend.busy&&!root.locationDirty&&root.locationPreview.can_apply===true;Layout.fillWidth:true}
+            CheckBox{id:replaceLocationConfirmed;visible:(root.locationPreview.replacing_existing||0)>0;text:"Autoriser le changement de "+(root.locationPreview.replacing_existing||0)+" référence(s) déjà accessible(s).";checked:false;enabled:locationConfirmed.enabled;Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true
+                Button{id:exportLocationsButton;text:"Exporter le rapport…";enabled:!backend.busy&&!root.locationDirty&&!!root.locationPreview.token;onClicked:locationReportPicker.open()}
+                Button{id:undoLocationsButton;text:"Annuler dernière association…";enabled:!backend.busy&&!!root.locationUndo.batch;onClicked:{root.locationUndoBatch=root.locationUndo.batch;undoLocationDialog.open()}}
+                Item{Layout.fillWidth:true}
+                Button{text:"Fermer";enabled:!backend.busy;onClicked:locationDialog.close()}
+                Button{id:applyLocationsButton;text:"Associer les fichiers présents";enabled:locationConfirmed.enabled&&locationConfirmed.checked&&(!replaceLocationConfirmed.visible||replaceLocationConfirmed.checked);onClicked:{
+                    root.rememberCurrentPosition();root.resetPlayback()
+                    const rules=root.locationRulesJson(),token=root.locationPreview.token,replace=replaceLocationConfirmed.checked
+                    root.locationDirty=true;backend.applyLocations(rules,token,replace)
+                }}
+            }
+        }
+    }
+    property var appendSummary:backend.appendReport.length?JSON.parse(backend.appendReport):({})
+    property int appendSmokePhase:0
+    Connections{
+        target:backend
+        function onAppendReportChanged(){
+            const r=root.appendSummary
+            if(r.mode==="copy-organized"||(r.changed||0)>0||(r.unverified||0)>0||(r.warning_count||0)>0)appendReportDialog.open()
+        }
+    }
+    Dialog{
+        id:appendReportDialog;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(490,root.height-35)
+        title:"Résultat de l’ajout à la bibliothèque"
+        standardButtons:Dialog.Ok
+        ColumnLayout{
+            anchors.fill:parent
+            Label{text:(root.appendSummary.added||0)+(root.appendSummary.mode==="copy-organized"?" copie(s) vérifiée(s)":" nouvelle(s) référence(s)");font.bold:true;font.pixelSize:20}
+            Label{visible:!!root.appendSummary.batch;text:"Lot : "+(root.appendSummary.batch||"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
+            Label{visible:root.appendSummary.mode==="copy-organized";text:(root.appendSummary.copied_bytes||0).toLocaleString(Qt.locale("fr_CA"),"f",0)+" octets copiés · originaux conservés";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.unchanged||0)+" fichier(s) déjà référencé(s) dont taille, identité et dates concordent";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.changed||0)+" fichier(s) référencé(s) modifié(s) · métadonnées locales conservées";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendSummary.changed>0}
+            Label{text:(root.appendSummary.unverified||0)+" ancienne(s) référence(s) sans empreinte suffisante · non certifiées inchangées";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:"L’ajout ne réécrit jamais les tags ni les fichiers audio existants. Il ne remplace pas une référence déjà présente.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.8}
+            Label{text:(root.appendSummary.warning_count||0)+" avertissement(s) · jusqu’à 100 affichés";font.bold:true}
+            ListView{
+                Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.appendSummary.warnings||[]
+                delegate:ColumnLayout{required property var modelData;width:ListView.view.width
+                    Label{text:modelData.path||"";Layout.fillWidth:true;elide:Text.ElideMiddle;font.bold:true}
+                    Label{text:modelData.reason||"";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}}
+                ScrollBar.vertical:ScrollBar{}
+            }
+        }
+    }
+    property bool importCopy: false
+    property string importMediaParent: ""
+    property string importMediaName: "RockDock Media"
+    property bool prefCopy: false
+    property string prefParent: ""
+    property string prefName: "RockDock Media"
+    property string prefLibraryName:"Bibliothèque musicale"
+    property real prefVolume:0.65
+    property bool prefRememberPlayback:false
+    property var prefTableLayout:({})
+    property string prefError:""
+
+    property string mediaPickerContext: "import"
+    property string itlOldPrefix: ""
+    property string itlNewRoot: ""
+    property var trackRows: backend.rows.length ? JSON.parse(backend.rows) : []
+    property var playlistRows: backend.playlists.length ? JSON.parse(backend.playlists) : []
+    property var localPlaylists: playlistRows.filter(p=>p.local)
+    property bool playlistArtworkMode:backend.selectedPlaylist&&backend.playlistArtworkMode
+    property var playlistTotals:backend.playlistSummary.length?JSON.parse(backend.playlistSummary):({})
+    property var playlistCoverIds:playlistTotals.cover_ids||[]
+    property var playlistRealCovers:playlistCoverIds.map(id=>root.albumThumbs[id]||"").filter(src=>src.length>0)
+    function choosePlaylistPresentation(mode){
+        backend.savePlaylistPresentation(mode==="songs")
+    }
+    function requestPlaylistCovers(){
+        if(root.playlistArtworkMode)for(const id of root.playlistCoverIds)backend.requestThumbnail(id)
+    }
+    onPlaylistTotalsChanged:root.requestPlaylistCovers()
+    onPlaylistArtworkModeChanged:root.requestPlaylistCovers()
+    Connections{target:backend;function onThumbEpochChanged(){root.requestPlaylistCovers()}}
+    function playlistDurationText(ms){
+        let sec=Math.round(Number(ms||0)/1000);let h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60
+        if(h>0)return h+" h "+m+" min"
+        if(m>0)return m+" min "+s+" s"
+        return s+" s"
+    }
+    function playlistSubtitle(){
+        const t=root.playlistTotals
+        if(t.error)return "Résumé indisponible"
+        if(t.member_count===undefined)return "Calcul du nombre et de la durée…"
+        return t.member_count+" morceau"+(t.member_count===1?"":"x")+" · "+(t.unknown_duration_count?"durée connue ":"")+root.playlistDurationText(t.known_duration_ms)+(t.unknown_duration_count?" · "+t.unknown_duration_count+" durée(s) inconnue(s)":"")+(t.missing_count?" · "+t.missing_count+" absent(s)":"")
+    }
+
+    property var editablePlaylists:playlistRows.filter(p=>p.editable&&!p.folder&&!p.smart)
+    property bool showSystemLists:false
+    property var collapsedPlaylistFolders:({})
+    function playlistTree(source,collapsed,showSystem){
+        const rows=source.filter(p=>showSystem||p.visible!==false)
+        let folderCounts={},folderByPid={},children={},roots=[],visits={},flat=[]
+        for(const p of rows)if(p.folder&&p.persistent_id){
+            const key="p:"+p.persistent_id
+            folderCounts[key]=(folderCounts[key]||0)+1;folderByPid[key]=p
+        }
+        for(const p of rows){
+            const key="p:"+p.parent_id
+            if(p.parent_id&&folderCounts[key]===1&&folderByPid[key].ordinal!==p.ordinal){
+                const id="o:"+folderByPid[key].ordinal
+                if(!children[id])children[id]=[]
+                children[id].push(p)
+            }else roots.push(p)
+        }
+        function walk(start){
+            let stack=[{row:start,depth:0,hidden:false}]
+            while(stack.length){
+                const item=stack.pop(),p=item.row,id="o:"+p.ordinal
+                if(visits[id])continue
+                visits[id]=true
+                if(!item.hidden)flat.push(Object.assign({},p,{depth:item.depth}))
+                const next=children[id]||[]
+                const hidden=item.hidden||!!collapsed[id]
+                for(let i=next.length-1;i>=0;i--)stack.push({row:next[i],depth:Math.min(64,item.depth+1),hidden:hidden})
+            }
+        }
+        for(const r of roots)walk(r)
+        // Cyclic or malformed imported parent links stay visible, never recurse forever.
+        for(const row of rows)if(!visits["o:"+row.ordinal])walk(row)
+        return flat
+    }
+    function togglePlaylistFolder(ordinal){
+        const key="o:"+ordinal;let collapsed=Object.assign({},root.collapsedPlaylistFolders)
+        if(collapsed[key])delete collapsed[key];else collapsed[key]=true
+        root.collapsedPlaylistFolders=collapsed
+    }
+    property var sidebarPlaylistRows:playlistTree(root.playlistRows,root.collapsedPlaylistFolders,root.showSystemLists)
+    property var folderTargets:[{pid:"",label:"Racine de la bibliothèque"}].concat(playlistTree(root.playlistRows,{},false).filter(p=>p.folder&&!p.system&&!p.smart).map(p=>({pid:p.persistent_id,label:"    ".repeat(Math.min(5,p.depth))+"📁 "+p.name})))
+    property var playlistContextRow:null
+    property var folderEntry:null
+    property string folderOperation:"createFolder"
+    property string folderParent:""
+    function openFolderDialog(mode,row,parentPid){
+        root.folderOperation=mode;root.folderEntry=row;root.folderParent=parentPid||""
+        folderEditDialog.open()
+    }
+    Menu{
+        id:newEntryMenu
+        Action{text:"Nouvelle liste de lecture…";onTriggered:root.playlistName("new")}
+        Action{text:"Nouvelle liste intelligente…";onTriggered:root.openSmartDialog(null,"")}
+        Action{text:"Nouveau dossier de listes…";onTriggered:root.openFolderDialog("createFolder",null,"")}
+    }
+    Menu{
+        id:playlistContextMenu
+        Action{text:"Nouvelle liste dans ce dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createPlaylist",null,root.playlistContextRow.persistent_id)}
+        Action{text:"Nouveau sous-dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createFolder",null,root.playlistContextRow.persistent_id)}
+        MenuSeparator{}
+        Action{text:"Modifier les règles…";enabled:!!root.playlistContextRow&&root.playlistContextRow.local&&root.playlistContextRow.smart;onTriggered:root.openSmartDialog(root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Nouvelle liste intelligente dans ce dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openSmartDialog(null,root.playlistContextRow.persistent_id)}
+        Action{text:"Renommer…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:root.openFolderDialog("rename",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Déplacer vers…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:root.openFolderDialog("move",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Exporter la liste XML…";enabled:!!root.playlistContextRow&&!root.playlistContextRow.folder&&!root.playlistContextRow.system&&!backend.busy;onTriggered:root.exportPlaylist(Number(root.playlistContextRow.ordinal))}
+        Action{text:"Retirer du catalogue…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
+        MenuSeparator{}
+        Action{text:"Annuler la dernière modification";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
+    }
+    property var smartEntry:null
+    property string smartParent:""
+    property var smartFields:[{id:"title",label:"Titre"},{id:"artist",label:"Artiste"},{id:"album",label:"Album"},{id:"genre",label:"Genre"},{id:"composer",label:"Compositeur"},{id:"year",label:"Année"},{id:"rating",label:"Note (0–100)"},{id:"plays",label:"Lectures"}]
+    function numericRule(field){return ["year","rating","plays"].indexOf(field)>=0}
+    function ruleOps(field){return numericRule(field)?[{id:"equals",label:"est"},{id:"at_least",label:"au moins"},{id:"at_most",label:"au plus"}]:[{id:"contains",label:"contient"},{id:"equals",label:"est"}]}
+    function openSmartDialog(entry,parentPid){
+        root.smartEntry=entry;root.smartParent=parentPid||""
+        smartRuleModel.clear()
+        if(entry&&entry.rules){
+            for(const r of entry.rules.rules)smartRuleModel.append({ruleField:r.field,ruleOp:r.operator,ruleValue:String(r.value)})
+        }else smartRuleModel.append({ruleField:"artist",ruleOp:"contains",ruleValue:""})
+        smartDialog.open()
+    }
+    ListModel{id:smartRuleModel}
+    Dialog{
+        id:smartDialog;anchors.centerIn:parent;modal:true;width:Math.min(680,root.width-30)
+        title:root.smartEntry?"Modifier la liste intelligente":"Nouvelle liste intelligente"
+        onOpened:{
+            smartName.text=root.smartEntry?root.smartEntry.name:"Nouvelle liste intelligente"
+            smartMode.currentIndex=root.smartEntry&&root.smartEntry.rules&&!root.smartEntry.rules.match_all?1:0
+            smartFolder.currentIndex=Math.max(0,root.folderTargets.findIndex(p=>p.pid===root.smartParent));smartError.text=""
+        }
+        ColumnLayout{
+            width:smartDialog.availableWidth;spacing:10
+            RowLayout{Layout.fillWidth:true
+                Label{text:"Nom"}
+                TextField{id:smartName;Layout.fillWidth:true;enabled:!root.smartEntry;maximumLength:512}
+            }
+            RowLayout{Layout.fillWidth:true;visible:!root.smartEntry
+                Label{text:"Dossier"}
+                ComboBox{id:smartFolder;Layout.fillWidth:true;model:root.folderTargets;textRole:"label";valueRole:"pid"}
+            }
+            RowLayout{
+                Label{text:"Satisfaire"}
+                ComboBox{id:smartMode;model:["toutes les règles","au moins une règle"]}
+                Label{text:"suivantes :"}
+            }
+            ListView{
+                id:smartRuleList;Layout.fillWidth:true;Layout.preferredHeight:Math.min(contentHeight,250);clip:true;model:smartRuleModel;spacing:4
+                delegate:RowLayout{
+                    required property int index
+                    required property string ruleField
+                    required property string ruleOp
+                    required property string ruleValue
+                    width:smartRuleList.width;implicitHeight:38
+                    ComboBox{id:ruleFieldBox;Layout.preferredWidth:144;textRole:"label";valueRole:"id";model:root.smartFields;currentIndex:Math.max(0,root.smartFields.findIndex(f=>f.id===ruleField))
+                        onActivated:{smartRuleModel.setProperty(index,"ruleField",currentValue);smartRuleModel.setProperty(index,"ruleOp",root.ruleOps(currentValue)[0].id);smartRuleModel.setProperty(index,"ruleValue","")}
+                    }
+                    ComboBox{id:ruleOpBox;Layout.preferredWidth:118;textRole:"label";valueRole:"id";model:root.ruleOps(ruleField);currentIndex:Math.max(0,model.findIndex(o=>o.id===ruleOp))
+                        onActivated:smartRuleModel.setProperty(index,"ruleOp",currentValue)
+                    }
+                    TextField{Layout.fillWidth:true;text:ruleValue;maximumLength:256;placeholderText:root.numericRule(ruleField)?"Nombre entier":"Texte";onTextEdited:smartRuleModel.setProperty(index,"ruleValue",text)}
+                    ToolButton{text:"−";enabled:smartRuleModel.count>1;onClicked:smartRuleModel.remove(index)}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Button{text:"+ Ajouter une règle";enabled:smartRuleModel.count<20;onClicked:smartRuleModel.append({ruleField:"artist",ruleOp:"contains",ruleValue:""})}
+            Label{text:"Les morceaux correspondent automatiquement aux métadonnées locales. L’export XML contient une liste calculée et des règles Wapititune, pas des critères iTunes natifs.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            Label{id:smartError;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:"#bb5544";visible:text.length>0}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:smartDialog.close()}
+                Button{id:smartSave;text:"OK";enabled:smartName.text.trim().length>0
+                    onClicked:{
+                        let rules=[]
+                        for(let i=0;i<smartRuleModel.count;i++){
+                            const r=smartRuleModel.get(i),v=r.ruleValue.trim()
+                            if(!v.length||(root.numericRule(r.ruleField)&&!/^\d+$/.test(v))){smartError.text="Vérifiez la valeur de chaque règle.";return}
+                            rules.push({field:r.ruleField,operator:r.ruleOp,value:root.numericRule(r.ruleField)?Number(v):v})
+                        }
+                        if(backend.saveSmartPlaylist(root.smartEntry?Number(root.smartEntry.ordinal):-1,smartName.text.trim(),smartFolder.currentValue||"",JSON.stringify({match_all:smartMode.currentIndex===0,rules:rules})))smartDialog.close()
+                        else smartError.text=backend.status
+                    }}
+            }
+        }
+    }
+
+    Dialog{
+        id:folderEditDialog;popupType:Popup.Item;anchors.centerIn:parent;modal:true;focus:true;width:Math.min(495,root.width-30)
+        title:root.folderOperation==="createFolder"?"Nouveau dossier de listes":root.folderOperation==="createPlaylist"?"Nouvelle liste dans un dossier":root.folderOperation==="rename"?"Renommer":"Déplacer vers un dossier"
+        onOpened:{
+            folderEditName.text=root.folderEntry?root.folderEntry.name:(root.folderOperation==="createFolder"?"Nouveau dossier":"Nouvelle liste")
+            folderEditName.selectAll()
+            const i=folderDestination.model.findIndex(p=>p.pid===root.folderParent);folderDestination.currentIndex=Math.max(0,i)
+        }
+        ColumnLayout{
+            width:folderEditDialog.availableWidth;spacing:9
+            Label{visible:root.folderOperation==="move";text:root.folderEntry?root.folderEntry.name:"";font.bold:true;Layout.fillWidth:true}
+            Label{visible:root.folderOperation!=="move";text:"Nom"}
+            TextField{id:folderEditName;visible:root.folderOperation!=="move";Layout.fillWidth:true;maximumLength:512;selectByMouse:true}
+            Label{visible:root.folderOperation!=="rename";text:"Dossier parent"}
+            ComboBox{id:folderDestination;visible:root.folderOperation!=="rename";Layout.fillWidth:true;textRole:"label";valueRole:"pid"
+                model:root.folderTargets.filter(p=>!root.folderEntry||p.pid!==root.folderEntry.persistent_id)}
+            Label{text:"L’organisation change uniquement dans le catalogue Wapititune. Aucun fichier audio n’est déplacé. Les cycles de dossiers sont refusés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:folderEditDialog.close()}
+                Button{id:folderEditOk;text:root.folderOperation==="move"?"Déplacer":"OK";enabled:root.folderOperation==="move"||folderEditName.text.trim().length>0
+                    onClicked:{
+                        const name=folderEditName.text.trim(),parent=folderDestination.currentValue||""
+                        if(root.folderOperation==="createFolder")backend.createPlaylistFolder(name,parent)
+                        else if(root.folderOperation==="createPlaylist")backend.createPlaylistInFolder(name,parent)
+                        else if(root.folderOperation==="rename")backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"rename",name)
+                        else backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"move",parent)
+                        folderEditDialog.close()
+                    }}
+            }
+        }
+    }
+    Dialog{
+        id:folderDeleteDialog;anchors.centerIn:parent;modal:true;title:"Retirer du catalogue";standardButtons:Dialog.Yes|Dialog.No
+        Label{width:360;wrapMode:Text.WordWrap;text:root.folderEntry?(root.folderEntry.folder?"Le dossier doit être vide. ":"")+"Retirer « "+root.folderEntry.name+" » du catalogue local ? Les fichiers audio ne seront pas supprimés.":""}
+        onAccepted:if(root.folderEntry)backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"delete","")
+    }
+
+    property var albumThumbs:backend.albumThumbs.length?JSON.parse(backend.albumThumbs):({})
+    property var facetRows: backend.facetRows.length ? JSON.parse(backend.facetRows) : []
+    property bool artistView:backend.mediaCategory==="artists"
+    property var artistDetail:backend.artistDetail.length?JSON.parse(backend.artistDetail):({})
+    property var artistTracks:artistDetail.rows||[]
+    property string selectedArtistKey:""
+    property int artistSelectedIndex:0
+    property var artistEntries: {
+        let items=[];let prev=null
+        for(let i=0;i<artistTracks.length;i++){
+            const row=artistTracks[i]
+            if(i===0||row.album!==prev){
+                const group=(artistDetail.albums||[]).find(v=>v.album===row.album)||{}
+                items.push({kind:"album",album:row.album,year:row.year,genre:row.genre,representative:group.representative||row.track_id,count:group.count||0})
+                prev=row.album
+            }
+            items.push({kind:"track",row:row,index:i})
+        }
+        return items
+    }
+    function chooseArtist(key,offset){
+        root.selectedArtistKey=key;root.artistSelectedIndex=0;root.selectedTrackIds=[]
+        backend.selectArtist(key,offset||0)
+    }
+    onFacetRowsChanged:if(root.artistView&&root.facetRows.length>0&&!backend.artistDetail.length){
+        let first=root.facetRows.find(r=>r.key.length>0)||root.facetRows[0]
+        Qt.callLater(function(){if(root.artistView&&!backend.artistDetail.length)root.chooseArtist(first.key,0)})
+    }
+    property var activeTracks:root.artistView?root.artistTracks:root.trackRows
+    property int activeIndex:root.artistView?root.artistSelectedIndex:songTable.currentIndex
+
+    property bool columnBrowser:false
+    property var columnDimensions:[{key:"genre",name:"Genres"},{key:"grouping",name:"Groupements"},{key:"composer",name:"Compositeurs"},{key:"artist",name:"Artistes"},{key:"album",name:"Albums"}]
+    property var columnFilters:({})
+    property int columnRefresh:0
+    function earlierColumns(dimension){
+        let result={};for(let d of columnDimensions){if(d.key===dimension)break;if(columnFilters.hasOwnProperty(d.key)) result[d.key]=columnFilters[d.key]}
+        return result
+    }
+    function pickColumn(dimension,row){
+        let result=earlierColumns(dimension)
+        if(row!==null){result[dimension]=row.key;if(dimension==="album")result.album_artist=row.secondary}
+        root.columnFilters=result;backend.filterColumns(JSON.stringify(result));root.columnRefresh++
+    }
+    function toggleColumnBrowser(){
+        if(root.columnBrowser){root.columnBrowser=false;root.columnFilters={};backend.filterColumns("{}")}
+        else {root.browse("tracks","Morceaux");root.columnBrowser=true;root.columnFilters={};root.columnRefresh++}
+    }
+    property var baseTableColumns:[
+        {key:"title",label:"Titre"},{key:"duration",label:"Durée"},{key:"artist",label:"Artiste"},{key:"album",label:"Album"},
+        {key:"genre",label:"Genre"},{key:"year",label:"Année"},{key:"rating",label:"Note"},{key:"plays",label:"Écoutes"},
+        {key:"track",label:"Piste"},{key:"disc",label:"Disque"},{key:"album_artist",label:"Artiste de l’album"},{key:"composer",label:"Compositeur"},
+        {key:"grouping",label:"Groupement"},{key:"comments",label:"Commentaire"},{key:"bpm",label:"BPM"},{key:"date_added",label:"Date d’ajout"},
+        {key:"last_played",label:"Dernière écoute"},{key:"kind",label:"Type"},{key:"size",label:"Taille"},{key:"bit_rate",label:"Débit"},{key:"sample_rate",label:"Fréquence"}
+    ]
+    function orderedColumns(layout){
+        const order=layout.order||root.baseTableColumns.map(c=>c.key)
+        return order.map(k=>root.baseTableColumns.find(c=>c.key===k)).filter(c=>!!c)
+    }
+    property var tableColumns:orderedColumns(root.tableLayout)
+    property var visibleTableColumns:root.tableColumns.filter(c=>root.columnVisible(c.key))
+    function defaultTableLayout(){return {
+        widths:{title:280,duration:55,artist:160,album:150,genre:80,year:60,rating:75,plays:65,track:65,disc:65,album_artist:160,composer:160,grouping:140,comments:210,bpm:65,date_added:110,last_played:110,kind:150,size:85,bit_rate:90,sample_rate:95},
+        hidden:root.baseTableColumns.slice(8).map(c=>c.key),row_height:22,order:root.baseTableColumns.map(c=>c.key)
+    }}
+    property var tableLayout:backend.tableLayout.length?JSON.parse(backend.tableLayout):root.defaultTableLayout()
+    function columnWidth(key){return Number(root.tableLayout.widths[key]||root.defaultTableLayout().widths[key])}
+    function columnVisible(key){return key==="title"||root.tableLayout.hidden.indexOf(key)<0}
+    function adjustColumn(key,width){
+        let p=JSON.parse(JSON.stringify(root.tableLayout))
+        p.widths[key]=Math.max(40,Math.min(600,Math.round(width)));root.tableLayout=p
+    }
+    function saveTable(){backend.saveTableLayout(JSON.stringify(root.tableLayout))}
+    property real tableContentWidth:{
+        let w=24;for(let c of root.tableColumns)if(root.columnVisible(c.key))w+=root.columnWidth(c.key)+5
+        return Math.max(songTable.width,w)
+    }
+    Connections{target:backend;function onTableLayoutChanged(){if(backend.tableLayout.length)root.tableLayout=JSON.parse(backend.tableLayout)}}
+    property var proposedTableLayout:({})
+    function moveProposedColumn(key,delta){
+        let p=JSON.parse(JSON.stringify(root.proposedTableLayout)),i=p.order.indexOf(key),other=i+delta
+        if(i<0||other<0||other>=p.order.length)return
+        const value=p.order[i];p.order[i]=p.order[other];p.order[other]=value;root.proposedTableLayout=p
+    }
+    Dialog{
+        id:viewOptions;anchors.centerIn:parent;modal:true;width:Math.min(630,root.width-35);height:Math.min(540,root.height-35);title:"Options d’affichage des morceaux"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{root.proposedTableLayout=JSON.parse(JSON.stringify(root.tableLayout));standardButton(Dialog.Cancel).text="Annuler"}
+        ColumnLayout{
+            anchors.fill:parent
+            Label{text:"Choisir les colonnes, leur ordre et leur largeur. Vous pouvez aussi tirer les séparateurs à la souris.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            ScrollView{
+                id:columnOptionScroll
+                Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
+                ColumnLayout{width:viewOptions.availableWidth-16;spacing:4
+                    Repeater{
+                        id:columnOptionRepeater
+                        model:root.orderedColumns(root.proposedTableLayout)
+                        delegate:RowLayout{
+                            required property var modelData;required property int index;Layout.fillWidth:true
+                            property alias checkbox:columnOptionCheck
+                            property alias moveUpButton:columnOptionUp
+                            CheckBox{id:columnOptionCheck;text:modelData.label;Layout.fillWidth:true;enabled:modelData.key!=="title";checked:modelData.key==="title"||(root.proposedTableLayout.hidden||[]).indexOf(modelData.key)<0
+                                onClicked:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.hidden=p.hidden.filter(k=>k!==modelData.key);if(!checked)p.hidden.push(modelData.key);root.proposedTableLayout=p}}
+                            SpinBox{from:40;to:600;editable:true;value:Number((root.proposedTableLayout.widths||{})[modelData.key]||100)
+                                onValueModified:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.widths[modelData.key]=value;root.proposedTableLayout=p}}
+                            Label{text:"px";color:root.palette.mid}
+                            ToolButton{id:columnOptionUp;text:"↑";enabled:index>0;ToolTip.text:"Déplacer la colonne à gauche";onClicked:root.moveProposedColumn(modelData.key,-1)}
+                            ToolButton{text:"↓";enabled:index<root.baseTableColumns.length-1;ToolTip.text:"Déplacer la colonne à droite";onClicked:root.moveProposedColumn(modelData.key,1)}
+                        }
+                    }
+                }
+            }
+            RowLayout{Label{text:"Hauteur des lignes";Layout.preferredWidth:190}
+                SpinBox{from:18;to:38;editable:true;value:Number(root.proposedTableLayout.row_height||22);onValueModified:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.row_height=value;root.proposedTableLayout=p}}
+                Item{Layout.fillWidth:true}
+            }
+            Button{text:"Rétablir les valeurs par défaut";onClicked:root.proposedTableLayout=root.defaultTableLayout()}
+        }
+        onAccepted:{root.tableLayout=root.proposedTableLayout;root.saveTable()}
+    }
+    component SortHeader:ToolButton {
+        id:sortableColumn
+        required property string label
+        required property string key
+        text:label+(backend.sortKey===key?(backend.sortDescending?" ▾":" ▴"):"")
+        visible:root.columnVisible(key)
+        Layout.preferredWidth:root.columnWidth(key);Layout.minimumWidth:root.columnWidth(key);Layout.maximumWidth:root.columnWidth(key)
+        Layout.fillHeight:true;font.bold:true;flat:true;Layout.alignment:Qt.AlignLeft
+        contentItem:Label {text:sortableColumn.text;font.bold:true;elide:Text.ElideRight;horizontalAlignment:Text.AlignLeft;verticalAlignment:Text.AlignVCenter;rightPadding:8}
+        onClicked:backend.sortTracks(key)
+        Rectangle{anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;width:1;color:root.palette.mid;opacity:0.65}
+        MouseArea{
+            anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;width:9
+            hoverEnabled:true;cursorShape:Qt.SplitHCursor;preventStealing:true
+            property real firstX:0;property real firstWidth:0
+            onPressed:function(mouse){firstX=mapToItem(root.contentItem,mouse.x,mouse.y).x;firstWidth=root.columnWidth(sortableColumn.key)}
+            onPositionChanged:function(mouse){if(pressed)root.adjustColumn(sortableColumn.key,firstWidth+mapToItem(root.contentItem,mouse.x,mouse.y).x-firstX)}
+            onReleased:root.saveTable()
+        }
+    }
+    property bool facetView: ["artists","albums","genres","composers"].indexOf(backend.mediaCategory)>=0
+    property var navBack:[]
+    property var navForward:[]
+    function navigationState(){
+        if(debounce.running){debounce.stop();backend.search(searchBox.text)}
+        return {backend:backend.navigationSnapshot(),device:root.deviceView,section:root.deviceSection,search:searchBox.text,
+            artist:root.selectedArtistKey,artistOffset:root.artistDetail.offset||0,columnBrowser:root.columnBrowser,columnFilters:root.columnFilters}
+    }
+    function rememberNavigation(){
+        if(backend.catalog.length===0)return
+        root.navBack=root.navBack.concat([navigationState()]).slice(-100);root.navForward=[]
+    }
+    function restoreNavigation(v){
+        if(!backend.restoreNavigation(v.backend))return false
+        root.deviceView=v.device;root.deviceSection=v.section
+        searchBox.text=v.search;debounce.stop()
+        root.columnBrowser=v.columnBrowser;root.columnFilters=v.columnFilters
+        if(root.columnBrowser)root.columnRefresh++
+        if(root.artistView&&v.artist.length)root.chooseArtist(v.artist,v.artistOffset)
+        return true
+    }
+    function navStep(back){
+        const source=back?root.navBack:root.navForward
+        if(!source.length)return
+        const current=navigationState()
+        if(!restoreNavigation(source[source.length-1]))return
+        if(back){root.navBack=source.slice(0,-1);root.navForward=root.navForward.concat([current]).slice(-100)}
+        else {root.navForward=source.slice(0,-1);root.navBack=root.navBack.concat([current]).slice(-100)}
+    }
+    function openDevice(){
+        if(!root.deviceView){rememberNavigation();root.deviceView=true}
+    }
+    function openLibrary(){
+        if(root.deviceView){rememberNavigation();root.deviceView=false}
+    }
+    function browse(kind,title) {
+        if(root.deviceView||backend.heading!==title||backend.selectedPlaylist||backend.mediaCategory!==kind)rememberNavigation()
+        root.deviceView=false
+        root.columnBrowser=false;root.columnFilters={}
+        searchBox.text="";debounce.stop()
+        backend.browseMedia(kind,title)
+    }
+    function openFacet(kind,key,secondary,title){
+        rememberNavigation();searchBox.text="";debounce.stop()
+        backend.chooseFacet(kind,key,secondary,title)
+    }
+    function openPlaylist(ordinal,title){
+        rememberNavigation();root.deviceView=false;root.columnBrowser=false;root.columnFilters={}
+        searchBox.text="";debounce.stop();backend.selectPlaylist(ordinal,title)
+    }
+    property var selectedTrackIds:[]
+    property var selectedOccurrenceKeys:[]
+    property bool synchronizingSelection:false
+    property bool selectionExplicit:false
+    property int selectionAnchor:-1
+    onSelectedTrackIdsChanged:if(!root.synchronizingSelection){root.selectedOccurrenceKeys=[];root.selectionExplicit=false}
+    onTrackRowsChanged:{
+        root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionAnchor=-1;root.selectionExplicit=false
+        if((backend.smokeCaptureMode==="large-library"||backend.smokeCaptureMode==="large-library-optimize"||backend.smokeCaptureMode==="large-library-page400")&&root.trackRows.length&&!largeLibrarySmoke.firstReady){
+            largeLibrarySmoke.firstReady=true;backend.smokeLog("First page data ready: "+backend.smokeMonotonicMs().toFixed(2)+" ms since backend initialization")
+        }
+    }
+    onArtistTracksChanged:{root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionAnchor=-1;root.selectionExplicit=false}
+    function rowKey(row){
+        return backend.selectedPlaylist&&row.position!==undefined&&row.position!==null?"p:"+String(row.position)+":"+row.track_id:"t:"+row.track_id
+    }
+    function selectedRows(){
+        if(root.selectionExplicit)return root.activeTracks.filter(r=>root.selectedOccurrenceKeys.indexOf(root.rowKey(r))>=0)
+        if(root.selectedTrackIds.length)return root.activeTracks.filter(r=>root.selectedTrackIds.indexOf(r.track_id)>=0)
+        return root.currentRow?[root.currentRow]:[]
+    }
+    function isRowSelected(row,index){
+        if(root.selectionExplicit)return root.selectedOccurrenceKeys.indexOf(root.rowKey(row))>=0
+        if(root.selectedTrackIds.length)return root.selectedTrackIds.indexOf(row.track_id)>=0
+        return root.activeIndex===index
+    }
+    function applySelection(keys){
+        root.synchronizingSelection=true
+        root.selectionExplicit=true
+        root.selectedOccurrenceKeys=keys
+        root.selectedTrackIds=Array.from(new Set(root.activeTracks.filter(r=>keys.indexOf(root.rowKey(r))>=0).map(r=>r.track_id)))
+        root.synchronizingSelection=false
+    }
+    function selectTracks(index,mode){
+        if(index<0||index>=root.activeTracks.length)return
+        const priorIndex=root.activeIndex
+        const priorSelection=root.selectedRows().map(r=>root.rowKey(r))
+        if(root.artistView)root.artistSelectedIndex=index;else{songTable.currentIndex=index;songTable.forceActiveFocus();songTable.positionViewAtIndex(index,ListView.Contain)}
+        const key=root.rowKey(root.activeTracks[index])
+        if(mode==="range"){
+            const first=root.selectionAnchor<0?(priorIndex<0?index:priorIndex):root.selectionAnchor
+            if(root.selectionAnchor<0)root.selectionAnchor=first
+            root.applySelection(root.activeTracks.slice(Math.min(first,index),Math.max(first,index)+1).map(r=>root.rowKey(r)))
+        }else if(mode==="toggle"){
+            let current=priorSelection.slice();let i=current.indexOf(key);if(i<0)current.push(key);else current.splice(i,1)
+            root.applySelection(current);root.selectionAnchor=index
+        }else{root.applySelection([key]);root.selectionAnchor=index}
+    }
+    function selectDisplayed(){
+        if(root.activeTracks.length){root.applySelection(root.activeTracks.map(r=>root.rowKey(r)));root.selectionAnchor=0}
+    }
+    Shortcut{sequence:"Ctrl+A";enabled:songTable.activeFocus&&!root.deviceView&&!root.facetView;onActivated:root.selectDisplayed()}
+    Shortcut{sequence:"Ctrl+F";enabled:backend.catalog.length>0&&!root.deviceView;onActivated:{searchBox.forceActiveFocus();searchBox.selectAll()}}
+    function handleSongKey(event){
+        const n=root.trackRows.length
+        const ctrl=(event.modifiers&Qt.ControlModifier)!==0,shift=(event.modifiers&Qt.ShiftModifier)!==0
+        let cur=Math.max(0,songTable.currentIndex),next=cur
+        if(event.key===Qt.Key_Escape){root.applySelection([]);root.selectionAnchor=-1;event.accepted=true;return}
+        if(!n)return
+        if(event.key===Qt.Key_Return||event.key===Qt.Key_Enter){root.chooseAndPlay(cur);event.accepted=true;return}
+        if(event.key===Qt.Key_Space){if(ctrl)root.selectTracks(cur,"toggle");else root.togglePlay();event.accepted=true;return}
+        if(event.key===Qt.Key_Delete){
+            if(backend.localEditable&&!ctrl&&!shift)root.removeSelectedMembers();else if(!backend.selectedPlaylist||shift)root.openTrackRemoval()
+            event.accepted=true;return
+        }
+        const step=Math.max(1,Math.floor(songTable.height/(root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)))-1)
+        if(event.key===Qt.Key_Up)next=cur-1
+        else if(event.key===Qt.Key_Down)next=cur+1
+        else if(event.key===Qt.Key_PageUp)next=cur-step
+        else if(event.key===Qt.Key_PageDown)next=cur+step
+        else if(event.key===Qt.Key_Home){if(ctrl&&!shift){backend.goToPage(0);root.selectTracks(0,"single");event.accepted=true;return}next=0}
+        else if(event.key===Qt.Key_End){if(ctrl&&!shift){backend.goToPage(Math.max(0,backend.pageCount-1));root.selectTracks(root.trackRows.length-1,"single");event.accepted=true;return}next=n-1}
+        else return
+        if(!shift&&!ctrl&&next<0&&cur===0&&backend.canPrevious){backend.previous();root.selectTracks(root.trackRows.length-1,"single")}
+        else if(!shift&&!ctrl&&next>=n&&cur===n-1&&backend.canNext){backend.next();root.selectTracks(0,"single")}
+        else{
+            next=Math.max(0,Math.min(n-1,next))
+            if(ctrl&&!shift){
+                if(!root.selectionExplicit)root.applySelection(root.selectedRows().map(r=>root.rowKey(r)))
+                songTable.currentIndex=next;songTable.positionViewAtIndex(next,ListView.Contain)
+            }else root.selectTracks(next,shift?"range":"single")
+        }
+        event.accepted=true
+    }
+    property var stagedRemoval:({})
+    function selectedMembers(){
+        return root.selectedRows().filter(r=>r.position!==undefined&&r.position!==null).map(r=>({position:Number(r.position),expected_track:r.track_id}))
+    }
+    property var removalIds:[]
+    property var removalPreview:backend.removalPreview.length?JSON.parse(backend.removalPreview):({})
+    property var removalUndo:backend.removalUndo.length?(JSON.parse(backend.removalUndo)||{}):({})
+    property string stagedUndoRemoval:""
+    function openTrackRemoval(){
+        if(backend.busy||root.deviceView)return
+        root.openTrackRemovalIds(root.selectedRows().map(row=>String(row.track_id)))
+    }
+    function openTrackRemovalIds(values){
+        if(backend.busy||root.deviceView)return
+        const ids=Array.from(new Set(values))
+        if(!ids.length||ids.length>1000)return
+        root.removalIds=ids;trackRemovalConfirmed.checked=false
+        backend.previewTrackRemoval(JSON.stringify(ids));trackRemovalDialog.open()
+    }
+    function openTrackRemovalUndo(){
+        if(!root.removalUndo.batch||backend.busy)return
+        root.stagedUndoRemoval=root.removalUndo.batch;trackRemovalUndoDialog.open()
+    }
+    Connections{
+        target:backend
+        function onRemovalResultChanged(){
+            if(!backend.removalResult.length)return
+            root.resetPlayback();root.syncDirty=true;root.iosReviewCurrent=false
+            root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionExplicit=false;root.selectionAnchor=-1
+            trackRemovalDialog.close();trackRemovalUndoDialog.close()
+        }
+    }
+    function removeSelectedMembers(){
+        const members=selectedMembers()
+        if(!members.length||!backend.localEditable||!backend.playlistRevision.length)return
+        if(members.length===1){backend.removePlaylistMembers(JSON.stringify(members),backend.playlistRevision);return}
+        root.stagedRemoval={members:members,revision:backend.playlistRevision,ordinal:backend.selectedOrdinal}
+        removeMembersDialog.open()
+    }
+    function moveSelectedMembers(direction){
+        const members=selectedMembers()
+        if(members.length&&backend.localEditable&&backend.playlistRevision.length)backend.movePlaylistMembers(JSON.stringify(members),backend.playlistRevision,direction)
+    }
+    Dialog{
+        id:removeMembersDialog;anchors.centerIn:parent;modal:true;title:"Retirer les entrées sélectionnées"
+        standardButtons:Dialog.Yes|Dialog.No
+        Label{text:(root.stagedRemoval.members||[]).length+" entrées seront retirées de cette liste uniquement. Les fichiers audio restent intacts; les autres occurrences sont conservées.";width:370;wrapMode:Text.WordWrap}
+        onAccepted:if(root.stagedRemoval.ordinal===backend.selectedOrdinal)backend.removePlaylistMembers(JSON.stringify(root.stagedRemoval.members),root.stagedRemoval.revision)
+    }
+    property var infoIds: []
+    property var infoData: ({})
+    property var infoMixed:[]
+    function isMixed(key){return !root.infoPatch.hasOwnProperty(key)&&root.infoMixed.indexOf(key)>=0}
+    property var infoPatch: ({})
+    property string infoError:""
+    function setInfoValue(key,value){let p=Object.assign({},root.infoPatch);p[key]=value;root.infoPatch=p;root.infoError=""}
+    function infoValue(key){return root.infoPatch.hasOwnProperty(key)?root.infoPatch[key]:root.infoData[key]}
+    function timeText(ms){if(ms===null||ms===undefined)return "";let sec=Math.round(ms/1000);return Math.floor(sec/60)+":"+("0"+sec%60).slice(-2)}
+    function parseTime(text){if(text==="")return null;const parts=text.split(":");let sec=parts.length===2?Number(parts[0])*60+Number(parts[1]):Number(text);return Number.isFinite(sec)&&sec>=0?Math.round(sec*1000):text}
+    component InfoInput:TextField {
+        required property string fieldKey
+        property bool numeric:false
+        selectByMouse:true
+        text:String(root.infoValue(fieldKey)??"")
+        placeholderText:root.isMixed(fieldKey)?"Valeurs différentes":(root.infoIds.length>1?"Non défini":"")
+        onTextEdited:root.setInfoValue(fieldKey,text===""?null:(numeric&&/^\d+$/.test(text)?Number(text):text))
+    }
+    component InfoLine:RowLayout {
+        required property string fieldKey
+        required property string label
+        property bool numeric:false
+        Layout.fillWidth:true
+        Label{text:parent.label+(root.infoPatch.hasOwnProperty(parent.fieldKey)?" *":"");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight;font.bold:root.infoPatch.hasOwnProperty(parent.fieldKey)}
+        InfoInput{fieldKey:parent.fieldKey;numeric:parent.numeric;Layout.fillWidth:true}
+        ToolButton{visible:root.infoIds.length>1;text:"×";ToolTip.text:"Effacer ce champ pour les morceaux sélectionnés";ToolTip.visible:hovered;onClicked:root.setInfoValue(parent.fieldKey,null)}
+
+    }
+
+    property string coverData:""
+    property var tagProposal: ({})
+    property string tagExtension:""
+    function showTaggedCopy() {
+        root.tagProposal=JSON.parse(backend.tagPreview(root.infoIds[0]))
+        if(!root.tagProposal.format)return
+        root.tagExtension=({Wav:"wav",Flac:"flac",Mpeg:"mp3",Mp4:"m4a"})[root.tagProposal.format]||""
+        root.coverData=backend.coverUri(root.infoIds[0])
+        tagWithCover.checked=false
+        tagPreviewDialog.open()
+    }
+    Dialog {
+        id:tagPreviewDialog;anchors.centerIn:parent;modal:true;width:Math.min(590,root.width-40)
+        title:"Créer une copie avec métadonnées"
+        ColumnLayout {
+            width:tagPreviewDialog.availableWidth
+            Label{text:"Wapititune va créer un nouveau fichier. L’original n’est jamais modifié.";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:"Format : "+(root.tagProposal.format||"");Layout.fillWidth:true}
+            Repeater {
+                model:Object.keys(root.tagProposal.fields||{})
+                delegate:Label {required property string modelData;Layout.fillWidth:true;elide:Text.ElideRight;text:modelData+" : "+String(root.tagProposal.fields[modelData])}
+            }
+            CheckBox{id:tagWithCover;text:"Inclure la pochette sélectionnée";enabled:root.coverData.length>0}
+            Label{text:"Les notes restent dans la bibliothèque. Vérification des tags et données audio avant publication.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            RowLayout{
+                Layout.fillWidth:true
+                Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:tagPreviewDialog.close()}
+                Button{text:"Choisir le nouveau fichier…";onClicked:{tagPreviewDialog.close();tagCopyExport.open()}}
+            }
+        }
+    }
+    FileDialog {
+        id:tagCopyExport;title:"Créer la copie audio étiquetée";fileMode:FileDialog.SaveFile
+        nameFilters:["Audio (*."+root.tagExtension+")"];defaultSuffix:root.tagExtension
+        onAccepted:backend.exportTaggedCopy(root.infoIds[0],selectedFile.toString(),tagWithCover.checked)
+    }
+    FileDialog {
+        id:coverPicker;title:"Choisir une pochette locale";nameFilters:["Images (*.png *.jpg *.jpeg)"]
+        onAccepted:if(root.infoIds.length===1 && backend.setCover(root.infoIds[0],selectedFile.toString()))root.coverData=backend.coverUri(root.infoIds[0])
+    }
+    FileDialog {
+        id:coverExport;title:"Exporter la pochette";fileMode:FileDialog.SaveFile
+        nameFilters:root.coverData.startsWith("data:image/png")?["PNG (*.png)"]:["JPEG (*.jpg *.jpeg)"]
+        defaultSuffix:root.coverData.startsWith("data:image/png")?"png":"jpg"
+        onAccepted:if(root.infoIds.length===1)backend.exportCover(root.infoIds[0],selectedFile.toString())
+    }
+    function openTrackInfo() {
+        const chosen=root.selectedRows()
+        if(!chosen.length)return
+        root.infoIds=Array.from(new Set(chosen.map(r=>r.track_id)))
+        root.infoPatch={};root.infoError="";root.infoMixed=[]
+        if(root.infoIds.length>1){
+            const summary=JSON.parse(backend.metadataSummary(JSON.stringify(root.infoIds)))
+            if(!summary.common)return
+            root.infoData=summary.common;root.infoMixed=summary.mixed||[]
+        }else root.infoData=JSON.parse(backend.trackInfo(root.infoIds[0]))
+        root.coverData="";if(root.infoIds.length===1)backend.requestThumbnail(root.infoIds[0])
+        infoTabs.currentIndex=0;infoDialog.open()
+    }
+    property var currentRow: (activeIndex>=0 && activeIndex<activeTracks.length) ? activeTracks[activeIndex] : null
+    property string playlistOperation: "new"
+    function playlistName(mode) {
+        playlistOperation=mode
+        nameField.text = mode==="rename" ? backend.heading : mode==="copy" ? backend.heading+" (copie)" : ""
+        playlistNameDialog.open()
+    }
+    Dialog {
+        id: playlistNameDialog; anchors.centerIn:parent; modal:true
+        title: root.playlistOperation==="rename" ? "Renommer la liste" : root.playlistOperation==="copy" ? "Copier en liste locale" : "Nouvelle liste de lecture"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        TextField { id:nameField; width:320; placeholderText:"Nom de la liste"; selectByMouse:true }
+        onAccepted: {
+            if (root.playlistOperation==="new") backend.createLocalPlaylist(nameField.text)
+            else if (root.playlistOperation==="copy") backend.copyCurrentPlaylist(nameField.text)
+            else backend.renameLocalPlaylist(nameField.text)
+            root.deviceView=false
+        }
+    }
+    Dialog {
+        id: addTrackDialog; anchors.centerIn:parent; modal:true; title:"Ajouter à une liste de lecture"
+        standardButtons:Dialog.Ok | Dialog.Cancel
+        ComboBox { id:targetPlaylist; width:320; model:root.editablePlaylists; textRole:"name"; valueRole:"ordinal" }
+        onAccepted: if (root.currentRow && targetPlaylist.currentValue) backend.appendTracks(Number(targetPlaylist.currentValue),JSON.stringify(root.selectedRows().map(r=>r.track_id)))
+    }
+    Dialog {
+        id: deletePlaylistDialog; anchors.centerIn:parent; modal:true; title:"Retirer cette liste du catalogue?"
+        standardButtons:Dialog.Yes | Dialog.No
+        Label { text:"La liste de lecture sera masquée. Aucun fichier audio ni bibliothèque iTunes d’origine ne sera modifié. Cette action est réversible dans Wapititune."; width:350; wrapMode:Text.WordWrap }
+        onAccepted:backend.deleteLocalPlaylist()
+    }
+    property string triageMode:"duplicates"
+    property string triageCategory:"same_pid"
+    property int triageOffset:0
+    property var triageData:({})
+    property var triageSummary:backend.triageSummary.length?JSON.parse(backend.triageSummary):({})
+    property var triageSelected:({})
+    function triageReload(){root.triageData=backend.triageSummary.length?JSON.parse(backend.triagePage(root.triageCategory,root.triageOffset,triageSearch.text)):({})}
+    function openTriage(mode){
+        if(backend.busy||!backend.catalog.length)return
+        root.triageMode=mode;root.triageCategory=mode==="duplicates"?"same_pid":"locations";root.triageOffset=0;triageSearch.text="";triageDebounce.stop();root.triageData={};root.triageSelected={}
+        backend.reviewTriage(mode);triageDialog.open()
+    }
+    function triageChoose(category){root.triageCategory=category;root.triageOffset=0;root.triageReload()}
+    function triageReason(reason){
+        return ({same_pid:"Même ID persistant · conflit",same_path:"Même chemin de référence",possible:"Titre / artiste / durée proches",missing:"Fichier introuvable",inaccessible:"Accès impossible",no_location:"Aucun chemin",legacy_path:"Ancien chemin à associer",unsupported_or_remote:"URI non locale / non prise en charge",not_regular:"Lien ou fichier non régulier",symlink_or_noncanonical:"Chemin lié / non canonique",size_mismatch:"Taille différente"})[reason]||reason
+    }
+    Timer{id:triageDebounce;interval:120;onTriggered:{root.triageOffset=0;root.triageReload()}}
+    Connections{target:backend;function onTriageSummaryChanged(){root.triageReload()}}
+    FileDialog{id:triageSave;title:"Exporter un rapport privé de diagnostic";fileMode:FileDialog.SaveFile;nameFilters:["Rapport JSON (*.json)"];onAccepted:backend.exportTriage(selectedFile.toString())}
+    Dialog{
+        id:triageDialog;anchors.centerIn:parent;modal:true;title:root.triageMode==="duplicates"?"Afficher les doublons":"Références introuvables / à examiner"
+        width:Math.min(root.width-32,1000);height:Math.min(root.height-100,Math.min(650,250+Math.min(7,Math.max(2,Number(root.triageData.count||0)))*58));closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
+        onClosed:if(!backend.busy){backend.clearTriage();root.triageSelected={}}
+        ColumnLayout{
+            anchors.fill:parent;spacing:6
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.triageMode==="duplicates"?"Indices basés sur les métadonnées seulement. Un même titre ou une même durée ne prouve pas que les enregistrements sont identiques. Aucun fichier audio lu.":"Présence et taille vérifiées par les références existantes uniquement. Aucun dossier parcouru, aucun fichier audio ouvert; les anciens chemins et URI distantes ne sont pas suivis."}
+            RowLayout{
+                Layout.fillWidth:true;visible:root.triageMode==="duplicates"
+                TabBar{id:triageTabs;Layout.fillWidth:true;currentIndex:root.triageCategory==="same_pid"?0:root.triageCategory==="same_path"?1:2
+                    TabButton{text:"Même ID ("+Number(((root.triageSummary.categories||{}).same_pid||{}).rows||0)+")";onClicked:root.triageChoose("same_pid")}
+                    TabButton{text:"Même chemin ("+Number(((root.triageSummary.categories||{}).same_path||{}).rows||0)+")";onClicked:root.triageChoose("same_path")}
+                    TabButton{text:"Possibles ("+Number(((root.triageSummary.categories||{}).possible||{}).rows||0)+")";onClicked:root.triageChoose("possible")}
+                }
+            }
+            RowLayout{Layout.fillWidth:true;visible:backend.triageSummary.length>0
+                Label{Layout.fillWidth:true;font.bold:true;text:Number(root.triageSummary.checked_tracks||0)+" morceau(x) · "+Number(root.triageData.count||0)+" / "+Number(root.triageData.total_count||0)+" résultat(s)";elide:Text.ElideRight}
+                TextField{id:triageSearch;Layout.preferredWidth:root.width<1000?175:250;placeholderText:"Filtrer le diagnostic…";Accessible.name:"Filtrer les résultats du diagnostic";maximumLength:512;onTextChanged:triageDebounce.restart();onAccepted:{triageDebounce.stop();root.triageOffset=0;root.triageReload()}}
+                Button{text:"Actualiser";enabled:!backend.busy;onClicked:{root.triageOffset=0;root.triageSelected={};backend.reviewTriage(root.triageMode)}}
+            }
+            Label{Layout.fillWidth:true;visible:root.triageMode==="duplicates"&&root.triageCategory==="possible";wrapMode:Text.WordWrap;text:"Titre et artiste normalisés, durées connues dans une fenêtre de 2 secondes. Différents albums ou versions peuvent être légitimes."}
+            Label{Layout.fillWidth:true;visible:root.triageMode==="locations"&&backend.triageSummary.length>0;wrapMode:Text.WordWrap;text:Object.entries(root.triageSummary.counts||{}).map(([k,n])=>(k==="exists"?"Présents":root.triageReason(k))+": "+n).join(" · ")}
+            Rectangle{Layout.fillWidth:true;Layout.fillHeight:true;color:root.palette.base;border.color:root.palette.mid;clip:true
+                ListView{id:triageList;anchors.fill:parent;anchors.margins:1;clip:true;model:root.triageData.rows||[];boundsBehavior:Flickable.StopAtBounds
+                    delegate:Rectangle{
+                        id:triageEntry;property alias checkButton:triageRowCheck;required property var modelData;required property int index;width:ListView.view.width;height:58;color:index%2?root.palette.alternateBase:root.palette.base
+                        RowLayout{anchors.fill:parent;anchors.margins:4;spacing:7
+                            CheckBox{id:triageRowCheck;checked:!!root.triageSelected[modelData.id];enabled:checked||Object.keys(root.triageSelected).length<1000;Accessible.name:"Sélectionner "+(modelData.title||"Titre inconnu");onToggled:{let selected=Object.assign({},root.triageSelected);if(checked&&Object.keys(selected).length<1000)selected[modelData.id]=true;else delete selected[modelData.id];root.triageSelected=selected}}
+                            ColumnLayout{Layout.fillWidth:true;spacing:1
+                                Label{Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight;text:(modelData.group?"Groupe "+modelData.group+" · ":"")+(modelData.title||"Titre inconnu")+" · "+(modelData.artist||"Artiste inconnu")+" · "+(modelData.album||"Album inconnu")}
+                                Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.triageReason(modelData.reason)+(modelData.duration_ms?" · "+root.timeText(modelData.duration_ms):"")+" · ID "+modelData.id+" / "+(modelData.pid||"sans PID")}
+                                Label{Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.75;text:modelData.location||"Aucun chemin";ToolTip.visible:triagePathHover.hovered;ToolTip.text:text;HoverHandler{id:triagePathHover}}
+                            }
+                        }
+                    }
+                    ScrollBar.vertical:ScrollBar{}
+                    Label{anchors.centerIn:parent;visible:!backend.busy&&backend.triageSummary.length>0&&triageList.count===0;text:"Aucun résultat pour ce critère."}
+                }
+            }
+            RowLayout{Layout.fillWidth:true
+                Button{text:"‹ Précédent";enabled:root.triageOffset>0&&!backend.busy;onClicked:{root.triageOffset=Math.max(0,root.triageOffset-100);root.triageReload()}}
+                Label{text:"Page"}
+                SpinBox{id:triagePageJump;from:1;to:Math.max(1,Math.ceil(Number(root.triageData.count||0)/100));value:Math.floor(root.triageOffset/100)+1;editable:true;Accessible.name:"Aller à la page du diagnostic";onValueModified:{root.triageOffset=(value-1)*100;root.triageReload()}}
+                Label{text:"/ "+triagePageJump.to}
+                Button{text:"Suivant ›";enabled:root.triageOffset+100<Number(root.triageData.count||0)&&!backend.busy;onClicked:{root.triageOffset+=100;root.triageReload()}}
+                Item{Layout.fillWidth:true}
+                Label{text:Object.keys(root.triageSelected).length+" sélectionné(s)"}
+                Button{text:"Désélectionner";enabled:Object.keys(root.triageSelected).length>0;onClicked:root.triageSelected={}}
+            }
+            Label{Layout.fillWidth:true;text:backend.status;elide:Text.ElideRight;opacity:0.8}
+            RowLayout{Layout.fillWidth:true
+                BusyIndicator{running:backend.busy;visible:running;Layout.preferredHeight:24;Layout.preferredWidth:24}
+                Button{id:triageExportButton;text:"Exporter le rapport…";enabled:backend.triageSummary.length>0&&!backend.busy;ToolTip.visible:hovered;ToolTip.text:"Le rapport privé contient les références et chemins locaux.";onClicked:triageSave.open()}
+                Button{text:"Associer les emplacements…";visible:root.triageMode==="locations";enabled:!backend.busy;onClicked:{triageDialog.close();root.openLocationReview([])}}
+                Item{Layout.fillWidth:true}
+                Button{id:triageRemoveButton;text:"Retirer la sélection…";enabled:Object.keys(root.triageSelected).length>0&&!backend.busy;onClicked:{let ids=Object.keys(root.triageSelected);triageDialog.close();root.openTrackRemovalIds(ids)}}
+                Button{id:triageCloseButton;text:backend.busy?"Interrompre":"Fermer";onClicked:if(backend.busy)backend.cancel();else triageDialog.close()}
+            }
+        }
+    }
+    Dialog{
+        id:trackRemovalDialog;anchors.centerIn:parent;modal:true;title:"Supprimer de la bibliothèque ?"
+        width:Math.min(root.width-28,540);height:Math.min(root.height-24,Math.min(510,340+Math.min(Number(root.removalPreview.count||root.removalIds.length),20)*22))
+        closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
+        ColumnLayout{
+            anchors.fill:parent;spacing:10
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Retirer de Wapititune seulement. Les fichiers originaux et les copies organisées restent sur le disque. La bibliothèque iTunes d’origine et les appareils ne sont jamais modifiés."}
+            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:root.removalPreview.token?(root.removalPreview.count+(root.removalPreview.count===1?" morceau":" morceaux")+" · "+root.removalPreview.affected_occurrences+(root.removalPreview.affected_occurrences===1?" occurrence dans ":" occurrences dans ")+root.removalPreview.affected_lists+(root.removalPreview.affected_lists===1?" liste":" listes")+" (système et intelligentes incluses le cas échéant)."):root.removalIds.length+" morceau(x) sélectionné(s)"}
+            ListView{
+                Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.removalPreview.tracks||[];boundsBehavior:Flickable.StopAtBounds
+                delegate:Label{required property var modelData;width:ListView.view.width;text:(modelData.title||"Titre inconnu")+(modelData.artist?" · "+modelData.artist:"");elide:Text.ElideRight;padding:4}
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{Layout.fillWidth:true;visible:Number(root.removalPreview.count||0)>20;text:"Les 20 premiers titres sont affichés.";font.italic:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Retrait réversible par Édition → Annuler le dernier retrait. Toutes les occurrences des titres sont temporairement masquées. La lecture en cours et la file d’attente seront réinitialisées."}
+            CheckBox{id:trackRemovalConfirmed;Layout.fillWidth:true;text:"Je confirme le retrait local de ces titres.";enabled:!!root.removalPreview.token&&!backend.busy}
+            BusyIndicator{Layout.alignment:Qt.AlignHCenter;running:backend.busy;visible:running;Layout.preferredHeight:24}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.8;maximumLineCount:2;elide:Text.ElideRight}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{id:trackRemovalCancel;text:backend.busy?"Interrompre":"Annuler";onClicked:if(backend.busy)backend.cancel();else trackRemovalDialog.close()}
+                Button{id:trackRemovalApply;text:"Retirer du catalogue";enabled:!!root.removalPreview.token&&trackRemovalConfirmed.checked&&!backend.busy;onClicked:backend.applyTrackRemoval(JSON.stringify(root.removalIds),root.removalPreview.token)}
+            }
+        }
+    }
+    Dialog{
+        id:trackRemovalUndoDialog;anchors.centerIn:parent;modal:true;title:"Annuler le dernier retrait ?";width:Math.min(root.width-28,430)
+        closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
+        ColumnLayout{
+            width:parent.width;spacing:9
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Rétablir "+(root.removalUndo.count||0)+" morceau(x) et leurs occurrences conservées dans les listes. Les modifications de métadonnées et de listes effectuées depuis sont préservées. La lecture et la file seront réinitialisées."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.8}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:backend.busy?"Interrompre":"Annuler";onClicked:if(backend.busy)backend.cancel();else trackRemovalUndoDialog.close()}
+                Button{id:trackRemovalUndoApply;text:"Rétablir";enabled:!backend.busy&&root.stagedUndoRemoval===root.removalUndo.batch;onClicked:backend.undoTrackRemoval(root.stagedUndoRemoval)}
+            }
+        }
+    }
+    Dialog {
+        id:infoDialog; anchors.centerIn:parent; modal:true; width:Math.min(root.width-36,580);height:Math.min(root.height-34,700)
+        title:root.infoIds.length>1?"Informations · "+root.infoIds.length+" morceaux":"Informations sur le morceau"
+        ColumnLayout {
+            anchors.fill:parent;spacing:6
+            RowLayout {
+                Layout.fillWidth:true;Layout.preferredHeight:76;spacing:14
+                Rectangle{
+                    Layout.preferredWidth:72;Layout.preferredHeight:72;color:root.palette.alternateBase;clip:true
+                    Image{id:infoHeaderArt;anchors.fill:parent;source:root.infoIds.length===1?(root.albumThumbs[root.infoIds[0]]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                    Label{anchors.centerIn:parent;text:"♫";visible:infoHeaderArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:26}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true
+                    Label{text:root.infoIds.length>1?root.infoIds.length+" morceaux":root.infoData.Name||"Titre inconnu";font.bold:true;font.pixelSize:18;Layout.fillWidth:true;elide:Text.ElideRight}
+                    Label{text:root.infoIds.length>1?"Modification par lot":root.infoData.Artist||"";Layout.fillWidth:true;elide:Text.ElideRight}
+                    Label{text:root.infoIds.length>1?"Seuls les champs modifiés changent":root.infoData.Album||"";Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.75}
+                }
+            }
+            TabBar {id:infoTabs;Layout.fillWidth:true
+                TabButton{text:"Détails"} TabButton{text:"Pochette"} TabButton{text:"Paroles"}
+                TabButton{text:"Options"} TabButton{text:"Tri"} TabButton{text:"Fichier"}
+                onCurrentIndexChanged:if(currentIndex===1&&root.infoIds.length===1)root.coverData=backend.coverUri(root.infoIds[0])
+            }
+            StackLayout {
+                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:infoTabs.currentIndex
+                ScrollView{
+                    Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
+                    ColumnLayout{
+                        width:infoDialog.availableWidth-18;spacing:3
+                        Label{visible:root.infoIds.length>1;text:"Valeurs communes affichées. Les champs différents restent inchangés sauf modification explicite (*). × efface un champ pour tous.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.78}
+                        InfoLine{fieldKey:"Name";label:"Titre"}
+                        InfoLine{fieldKey:"Artist";label:"Artiste"}
+                        InfoLine{fieldKey:"Album";label:"Album"}
+                        InfoLine{fieldKey:"Album Artist";label:"Artiste de l’album"}
+                        InfoLine{fieldKey:"Composer";label:"Compositeur"}
+                        InfoLine{fieldKey:"Grouping";label:"Groupement"}
+                        InfoLine{fieldKey:"Genre";label:"Genre"}
+                        InfoLine{fieldKey:"Year";label:"Année";numeric:true}
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{text:"Piste";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            InfoInput{fieldKey:"Track Number";numeric:true;Layout.preferredWidth:64}
+                            Label{text:"sur"}
+                            InfoInput{fieldKey:"Track Count";numeric:true;Layout.preferredWidth:64}
+                            Item{Layout.fillWidth:true}
+                        }
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{text:"Disque";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            InfoInput{fieldKey:"Disc Number";numeric:true;Layout.preferredWidth:64}
+                            Label{text:"sur"}
+                            InfoInput{fieldKey:"Disc Count";numeric:true;Layout.preferredWidth:64}
+                            Item{Layout.fillWidth:true}
+                        }
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{text:"Compilation";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            CheckBox{text:"Album de plusieurs artistes";tristate:root.infoIds.length>1;checkState:root.isMixed("Compilation")?Qt.PartiallyChecked:(root.infoValue("Compilation")===true?Qt.Checked:Qt.Unchecked)
+                                onClicked:if(checkState!==Qt.PartiallyChecked)root.setInfoValue("Compilation",checkState===Qt.Checked)}
+                        }
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{text:"Note";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{visible:root.isMixed("Rating");text:"Différentes";color:root.palette.mid;font.pixelSize:11}
+                            Repeater{
+                                model:5
+                                delegate:ToolButton{required property int index;text:(Number(root.infoValue("Rating")||0)>index*20)?"★":"☆";font.pixelSize:20;onClicked:root.setInfoValue("Rating",(index+1)*20)}
+                            }
+                            ToolButton{text:"Effacer";onClicked:root.setInfoValue("Rating",0)}
+                            Item{Layout.fillWidth:true}
+                        }
+                        InfoLine{fieldKey:"BPM";label:"BPM";numeric:true}
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{text:"Écoutes";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{text:root.isMixed("Play Count")?"Différentes":String(root.infoValue("Play Count")||0)}
+                            Item{Layout.fillWidth:true}
+                            Button{text:"Remettre à zéro";onClicked:root.setInfoValue("Play Count",0)}
+                        }
+                        InfoLine{fieldKey:"Comments";label:"Commentaires"}
+                    }
+                }
+                ColumnLayout {
+                    Label{text:root.infoIds.length===1?"Pochette locale : intégrée, dossier cover/folder/album ou personnalisée · aucun téléchargement":"Sélectionnez un seul morceau pour gérer sa pochette.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Rectangle {
+                        Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.min(280,infoDialog.height-260);Layout.preferredHeight:Math.min(280,infoDialog.height-260)
+                        color:root.palette.alternateBase;border.color:root.palette.mid
+                        Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
+                        Label{anchors.centerIn:parent;text:root.coverData.length?"Image non affichable":"Aucune pochette";visible:coverImage.status!==Image.Ready}
+                    }
+                    RowLayout {
+                        Layout.alignment:Qt.AlignHCenter
+                        Button{text:"Ajouter une pochette…";enabled:root.infoIds.length===1;onClicked:coverPicker.open()}
+                        Button{text:"Retirer";enabled:root.coverData.length>0;onClicked:if(backend.removeCover(root.infoIds[0]))root.coverData=""}
+                        Button{text:"Exporter…";enabled:root.coverData.length>0;onClicked:coverExport.open()}
+                        Button{text:"Rétablir automatique";enabled:root.infoIds.length===1;onClicked:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}
+                    }
+                    Label{text:"Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{text:"Paroles locales · aucun service externe";font.bold:true}
+                    ScrollView{
+                        Layout.fillWidth:true;Layout.fillHeight:true
+                        TextArea{id:lyricsEditor;enabled:root.infoIds.length===1;text:root.infoIds.length===1?String(root.infoData.Lyrics??""):"";placeholderText:root.infoIds.length===1?"Saisir ou modifier les paroles":"Sélectionnez un seul morceau";wrapMode:TextEdit.Wrap;selectByMouse:true
+                            onTextChanged:if(activeFocus)root.setInfoValue("Lyrics",text===""?null:text)}
+                    }
+                    Label{text:"Seules les paroles du catalogue sont modifiées. Aucun fichier audio réécrit.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true;spacing:9
+                    Label{text:"Réglages de lecture locaux";font.bold:true}
+                    RowLayout{
+                        Layout.fillWidth:true
+                        Label{text:"Début";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                        TextField{text:root.timeText(root.infoValue("Start Time"));placeholderText:root.isMixed("Start Time")?"Différentes":"0:00";Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Start Time",root.parseTime(text))}
+                        Label{text:"Laisser vide pour le début normal";color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    }
+                    RowLayout{
+                        Layout.fillWidth:true
+                        Label{text:"Fin";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                        TextField{text:root.timeText(root.infoValue("Stop Time"));placeholderText:root.isMixed("Stop Time")?"Différentes":"Fin du morceau";Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Stop Time",root.parseTime(text))}
+                        Label{text:"Laisser vide pour la durée complète";color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    }
+                    RowLayout{
+                        Layout.fillWidth:true;Label{text:"Ajustement du volume";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;wrapMode:Text.WordWrap}
+                        SpinBox{from:-100;to:100;editable:true;value:Number(root.infoValue("Volume Adjustment")||0);onValueModified:root.setInfoValue("Volume Adjustment",value)}
+                        Label{text:root.isMixed("Volume Adjustment")?"% · valeurs différentes":"%";color:root.palette.mid}
+                    }
+                    CheckBox{text:"Conserver la position de lecture";enabled:false}
+                    CheckBox{text:"Ignorer lors de la lecture aléatoire";enabled:false}
+                    Label{text:"Les réglages non disponibles ne sont pas appliqués.";color:root.palette.mid;wrapMode:Text.WordWrap}
+                    Item{Layout.fillHeight:true}
+                }
+                ScrollView{
+                    Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
+                    ColumnLayout{
+                        width:infoDialog.availableWidth-18
+                        Label{text:"Les trois premiers champs modifient le tri dans les vues de morceaux.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        InfoLine{fieldKey:"Sort Name";label:"Trier le titre comme"}
+                        InfoLine{fieldKey:"Sort Artist";label:"Trier l’artiste comme"}
+                        InfoLine{fieldKey:"Sort Album";label:"Trier l’album comme"}
+                        InfoLine{fieldKey:"Sort Album Artist";label:"Tri artiste album"}
+                        InfoLine{fieldKey:"Sort Composer";label:"Tri compositeur"}
+                        Label{text:"Les deux derniers sont conservés dans les métadonnées; leur application aux regroupements est en cours.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid}
+                    }
+                }
+                ScrollView{
+                    Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
+                    ColumnLayout{
+                        width:infoDialog.availableWidth-18
+                        Repeater{
+                            model:[{k:"Kind",l:"Type"},{k:"Total Time",l:"Durée",time:true},{k:"Size",l:"Taille",size:true},{k:"Bit Rate",l:"Débit",suffix:" kb/s"},{k:"Sample Rate",l:"Fréquence",suffix:" Hz"},{k:"Channels",l:"Canaux"},{k:"Bit Depth",l:"Profondeur",suffix:" bits"},{k:"Date Modified",l:"Modifié",date:true},{k:"Date Added",l:"Ajouté",date:true}]
+                            delegate:RowLayout{
+                                required property var modelData;Layout.fillWidth:true
+                                Label{text:modelData.l;Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                                Label{Layout.fillWidth:true;text:{let v=root.infoIds.length===1?root.infoData[modelData.k]:null;if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+" Mio";if(modelData.date)return v.value||String(v);return String(v)+(modelData.suffix||"")}}
+                            }
+                        }
+                        Label{text:"Emplacement du fichier";font.bold:true}
+                        TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:root.infoIds.length===1?String(root.infoData.Location||""):""}
+                        Label{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;text:"Emplacement d’origine";font.bold:true}
+                        TextField{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:String(root.infoData["RockDock Original Location"]||"")}
+                        Label{visible:root.infoData["RockDock Metadata Duration Verified"]===false;text:"Durée estimée par le lecteur de secours MP3";wrapMode:Text.WordWrap;color:root.palette.mid}
+                    }
+                }
+            }
+            Label{visible:root.infoError.length>0;text:root.infoError;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+" champ(s) préparé(s) pour "+root.infoIds.length+" morceaux · ":"")+"Catalogue local uniquement · fichiers originaux intacts";color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Copie avec tags…";enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
+                Button{text:root.infoIds.length>1?"Annuler le lot":"Annuler modification";enabled:root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=backend.status}}
+                Item{Layout.fillWidth:true}
+                Button {text:"Annuler";onClicked:infoDialog.close()}
+                Button {text:"OK";onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=backend.status}}
+            }
+        }
+    }
+    Menu {
+        id: trackMenu
+        Action{text:"Créer une liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.directRecommendations()}
+        Action{text:"Options des recommandations…";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.openRecommendations()}
+        Action { text:"Obtenir des informations…";enabled:root.currentRow!==null;onTriggered:root.openTrackInfo() }
+        Action { text:"Lire"; enabled:root.currentRow!==null; onTriggered:root.chooseAndPlay(root.activeIndex) }
+        Action{text:"Afficher dans l’explorateur de fichiers";enabled:root.selectedRows().length===1;onTriggered:root.openSelectedMediaDirectory()}
+        Action{text:"Lire ensuite";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(true)}
+        Action{text:"Ajouter à la file d’attente";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(false)}
+        Action { text:"Ajouter à une liste de lecture…"; enabled:root.currentRow!==null && root.editablePlaylists.length>0; onTriggered:addTrackDialog.open() }
+        Action { text:"Retirer de la liste"; enabled:backend.localEditable&&root.currentRow!==null; onTriggered:root.removeSelectedMembers() }
+        Action { text:"Supprimer de la bibliothèque…";enabled:root.selectedRows().length>0&&!backend.busy;onTriggered:root.openTrackRemoval() }
+        Action { text:"Monter dans la liste"; enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(-1) }
+        Action { text:"Descendre dans la liste"; enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(1) }
+    }
+    property var preview: backend.bridgeReport.length ? JSON.parse(backend.bridgeReport) : ({})
+    property var pendingQueue:[]
+    property var playedHistory:[]
+    property var playbackContext:[]
+    property int contextOffset:0
+    property int contextLimit:100
+    property int contextIndex:-1
+    property var nowPlayingRow:null
+    property string repeatMode:"off"
+    property bool shuffleMode:false
+    property bool shuffleActive:false
+    property var shufflePreview:[]
+    property int shuffleRemaining:0
+    property var lastShuffleRow:null
+    function beginShuffleAt(index,row){
+        const r=JSON.parse(backend.beginShuffle(index,row.track_id,row.position===undefined?"":String(row.position)))
+        root.shuffleActive=!!r.ok;root.shufflePreview=r.preview||[];root.shuffleRemaining=r.remaining||0
+        root.lastShuffleRow=root.shuffleActive?Object.assign({},row,{scope_index:index}):null
+        if(!root.shuffleActive){root.shuffleMode=false;playbackError.text=r.error||"Sélection modifiée";playbackError.open()}
+    }
+    function setShuffle(on){
+        if(root.shuffleMode===on)return
+        root.shuffleMode=on
+        if(on){
+            if(root.contextIndex>=0&&root.playbackContext[root.contextIndex])
+                root.beginShuffleAt(root.contextOffset+root.contextIndex,root.playbackContext[root.contextIndex])
+        }else{
+            if(root.shuffleActive&&root.lastShuffleRow){
+                const index=root.lastShuffleRow.scope_index,offset=Math.floor(index/root.contextLimit)*root.contextLimit
+                const page=JSON.parse(backend.playbackPage(offset)),rows=page.rows||[],i=index-offset
+                if(rows[i]&&rows[i].track_id===root.lastShuffleRow.track_id&&String(rows[i].position)===String(root.lastShuffleRow.position)){
+                    root.playbackContext=rows;root.contextOffset=offset;root.contextIndex=i
+                }else{
+                    // The visible selection was edited; do not guess where
+                    // sequential playback should resume.
+                    root.contextIndex=-1;root.playbackContext=[]
+                }
+            }
+            backend.clearShuffle();root.shuffleActive=false;root.shufflePreview=[];root.shuffleRemaining=0;root.lastShuffleRow=null
+        }
+    }
+    function advanceShuffle(){
+        const r=JSON.parse(backend.takeShuffle(root.repeatMode==="all"))
+        if(!r.ok){playbackError.text=r.error||"Lecture aléatoire indisponible";playbackError.open();return}
+        root.shufflePreview=r.preview||[];root.shuffleRemaining=r.remaining||0
+        if(!r.row)return
+        if(playRow(r.row,true))root.lastShuffleRow=r.row
+        else{playbackError.text=backend.status;playbackError.open()}
+    }
+    property bool playbackTransition:false
+    property int pendingResumePosition:-1
+    function rememberCurrentPosition(){
+        if(backend.rememberPlayback&&!root.playbackTransition&&!root.rangeEnded&&root.pendingResumePosition<0&&root.nowPlayingRow&&player.source.toString().length&&player.position>0&&player.duration>player.position)
+            backend.rememberPosition(root.nowPlayingRow.track_id,root.nowPlayingRow.persistent_id||"",Math.floor(player.position))
+    }
+    function applyResumePosition(){
+        if(root.pendingResumePosition>=0&&player.seekable&&player.duration>0){
+            const end=root.rangeStop>0?Math.min(root.rangeStop,player.duration):player.duration
+            player.position=Math.max(root.rangeStart,Math.min(root.pendingResumePosition,Math.max(root.rangeStart,end-200)))
+            root.pendingResumePosition=-1;root.rangePending=false
+        }
+    }
+    function resumeBookmarked(){
+        if(!backend.resumeAvailable)return
+        const candidate=JSON.parse(backend.resumeCandidate())
+        if(!candidate.row)return
+        root.resetPlayback()
+        if(playRow(candidate.row,false)){
+            root.pendingResumePosition=candidate.position;root.applyResumePosition()
+        }
+    }
+    function resetPlayback(){
+        root.playbackTransition=true;root.pendingResumePosition=-1;player.stop();player.source="";root.pendingQueue=[];root.playedHistory=[];root.playbackContext=[]
+        root.rangePending=false;root.rangeEnded=false
+        backend.clearShuffle();root.shuffleActive=false;root.shufflePreview=[];root.shuffleRemaining=0;root.lastShuffleRow=null
+        root.contextIndex=-1;root.nowPlayingRow=null;root.playingTrackId="";root.playingTitle="";root.playingArtist="";root.playbackTransition=false
+    }
+    function enqueueSelected(next){
+        const rows=root.selectedRows()
+        if(!rows.length)return
+        root.pendingQueue=next?rows.concat(root.pendingQueue):root.pendingQueue.concat(rows)
+    }
+    function moveQueue(index,delta){
+        const other=index+delta
+        if(other<0||other>=root.pendingQueue.length)return
+        let rows=root.pendingQueue.slice();let v=rows[index];rows[index]=rows[other];rows[other]=v;root.pendingQueue=rows
+    }
+    function removeQueue(index){let rows=root.pendingQueue.slice();rows.splice(index,1);root.pendingQueue=rows}
+    property int playingIndex: -1
+    property string playingTrackId: ""
+    property string playingTitle: ""
+    property string playingArtist: ""
+    property double masterVolume:backend.preferredVolume
+    property double trackVolumeFactor:1
+    property int rangeStart:0
+    property int rangeStop:0
+    property bool rangePending:false
+    property bool rangeEnded:false
+    property bool rangeTest:false
+    property bool rangeTestSawStart:false
+    property bool playbackTest: false
+    property bool queueAutoTest:false
+    property int playbackTestPhase: 0
+    property int playbackTestTicks: 0
+    function endSmoke() {
+        if (backend.captureSmoke()) { console.log("ROCKDOCK_QT_CAPTURE_OK"); Qt.quit() }
+        else { console.error("Native window capture unavailable"); Qt.exit(3) }
+    }
+    function playRow(row,recordHistory) {
+        if(!row)return false
+        const uri=backend.mediaUri(row.track_id)
+        if(!uri.length){if(root.playbackTest)backend.smokeLog("Media URI denied: "+backend.status);return false}
+        if(recordHistory&&root.nowPlayingRow)root.playedHistory=root.playedHistory.concat([root.nowPlayingRow]).slice(-500)
+        const sameSource=player.source.toString()===uri
+        root.playbackTransition=true;root.pendingResumePosition=-1
+        player.stop()
+        root.nowPlayingRow=row
+        root.playingTrackId=row.track_id
+        backend.requestThumbnail(row.track_id)
+        root.playingTitle=row.title;root.playingArtist=row.artist
+        const opts=JSON.parse(backend.trackInfo(row.track_id))
+        root.rangeStart=Math.max(0,Number(opts["Start Time"]||0));root.rangeStop=Math.max(0,Number(opts["Stop Time"]||0))
+        root.rangePending=root.rangeStart>0;root.rangeEnded=false
+        root.trackVolumeFactor=Math.max(0,Math.min(2,1+Number(opts["Volume Adjustment"]||0)/100))
+        player.source=uri
+        if(sameSource&&player.seekable&&player.duration>0){player.position=Math.min(root.rangeStart,Math.max(0,player.duration-1));root.rangePending=false}
+        root.playbackTransition=false
+        player.play()
+        return true
+    }
+    function chooseAndPlay(index) {
+        if(index<0||index>=root.activeTracks.length)return
+        const row=root.activeTracks[index]
+        const scope=JSON.parse(backend.capturePlaybackScope(root.artistView,root.selectedArtistKey,root.artistDetail.offset||0))
+        root.playbackContext=root.activeTracks.slice();root.contextOffset=scope.offset||0;root.contextLimit=scope.limit||100;root.contextIndex=index
+        if(root.artistView)root.artistSelectedIndex=index;else songTable.currentIndex=index
+        root.playingIndex=index
+        backend.clearShuffle();root.shuffleActive=false;root.shufflePreview=[];root.lastShuffleRow=null;root.shuffleRemaining=0
+        if(playRow(row,true)&&root.shuffleMode)root.beginShuffleAt(root.contextOffset+index,row)
+    }
+    function togglePlay() {
+        if(player.playbackState===MediaPlayer.PlayingState)player.pause()
+        else if(!root.rangeEnded&&root.nowPlayingRow&&player.source.toString().length)player.play()
+        else if(root.nowPlayingRow)playRow(root.nowPlayingRow,false)
+        else if(root.pendingQueue.length)advancePlayback(false)
+        else chooseAndPlay(Math.max(0,root.activeIndex))
+    }
+    function advancePlayback(automatic) {
+        if(root.playbackTransition)return
+        if(automatic&&root.repeatMode==="one"&&root.nowPlayingRow){playRow(root.nowPlayingRow,false);return}
+        if(root.pendingQueue.length){
+            if(playRow(root.pendingQueue[0],true))root.pendingQueue=root.pendingQueue.slice(1)
+            return
+        }
+        if(root.contextIndex<0){if(!root.nowPlayingRow&&root.activeTracks.length)chooseAndPlay(Math.max(0,root.activeIndex));return}
+        if(root.shuffleMode&&root.shuffleActive){root.advanceShuffle();return}
+        let next=root.contextIndex+1
+        if(next>=root.playbackContext.length){
+            let newOffset=root.contextOffset+root.contextLimit
+            let page=JSON.parse(backend.playbackPage(newOffset));let rows=page.rows||[]
+            if(!rows.length&&root.repeatMode==="all"){
+                newOffset=0;page=JSON.parse(backend.playbackPage(0));rows=page.rows||[]
+            }
+            if(!rows.length)return
+            root.playbackContext=rows;root.contextOffset=newOffset;next=0
+        }
+        if(playRow(root.playbackContext[next],true))root.contextIndex=next
+    }
+    function stepTrack(delta) {
+        if(delta>0){advancePlayback(false);return}
+        if(root.playedHistory.length){
+            const previous=root.playedHistory[root.playedHistory.length-1];const current=root.nowPlayingRow
+            if(playRow(previous,false)){
+                root.playedHistory=root.playedHistory.slice(0,-1)
+                if(current)root.pendingQueue=[current].concat(root.pendingQueue)
+            }
+        }else if(root.nowPlayingRow)playRow(root.nowPlayingRow,false)
+        else if(root.activeTracks.length)chooseAndPlay(Math.max(0,root.activeIndex))
+    }
+    Popup{
+        id:queuePopup;parent:Overlay.overlay;popupType:Popup.Item;x:Math.max(0,root.width-width-220);y:55;width:Math.min(425,root.width-20);height:Math.min(420,root.height-65)
+        modal:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        ColumnLayout{
+            anchors.fill:parent
+            RowLayout{Layout.fillWidth:true;Label{text:"À suivre";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
+                Button{text:"Effacer";enabled:root.pendingQueue.length>0;onClicked:root.pendingQueue=[]}}
+            Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.nowPlayingRow?"En lecture : "+root.nowPlayingRow.title:"Aucune lecture active";font.bold:true}
+            Label{visible:root.pendingQueue.length>0;Layout.fillWidth:true;text:"Ajoutés manuellement";font.bold:true;opacity:0.75}
+            ListView{
+                Layout.fillWidth:true;Layout.fillHeight:false;Layout.preferredHeight:Math.min(135,root.pendingQueue.length*40);Layout.maximumHeight:135;clip:true;model:root.pendingQueue;visible:root.pendingQueue.length>0
+                delegate:RowLayout{
+                    required property var modelData;required property int index;width:ListView.view.width
+                    Label{text:(index+1)+".";Layout.preferredWidth:25}
+                    ColumnLayout{Layout.fillWidth:true;spacing:0
+                        Label{text:modelData.title;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{text:modelData.artist;Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.7;font.pixelSize:12}}
+                    ToolButton{text:"↑";enabled:index>0;onClicked:root.moveQueue(index,-1)}
+                    ToolButton{text:"↓";enabled:index+1<root.pendingQueue.length;onClicked:root.moveQueue(index,1)}
+                    ToolButton{text:"×";onClicked:root.removeQueue(index)}
+                }
+            }
+            Label{visible:root.pendingQueue.length===0;text:"Aucun ajout manuel.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:root.shuffleActive?"Suite aléatoire · "+root.shuffleRemaining+" restant(s)":"Suite de la sélection d’origine";font.bold:true;opacity:0.75;Layout.fillWidth:true}
+            ListView{
+                id:upcomingList;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:50;clip:true;model:root.shuffleActive?root.shufflePreview:root.contextIndex>=0?root.playbackContext.slice(root.contextIndex+1,root.contextIndex+13):[]
+                delegate:RowLayout{
+                    required property var modelData;width:ListView.view.width
+                    Label{text:"♫";opacity:0.6}
+                    ColumnLayout{Layout.fillWidth:true;spacing:0
+                        Label{text:modelData.title;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{text:modelData.artist;Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.7;font.pixelSize:12}}
+                    Label{text:root.timeText(modelData.duration_ms)}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{text:root.shuffleActive?"Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires.":root.contextIndex<0?"Aucune sélection en cours.":"La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
+        }
+    }
+    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest }
+    Timer {id:volumeSave;interval:500;onTriggered:backend.saveVolume(root.masterVolume)}
+    Timer{interval:20000;repeat:true;running:backend.rememberPlayback&&player.playbackState===MediaPlayer.PlayingState;onTriggered:root.rememberCurrentPosition()}
+    MediaPlayer {
+        id: player
+        audioOutput: audio
+        onErrorOccurred: function(error, errorString) { playbackError.text = errorString; playbackError.open() }
+        onPlaybackStateChanged:if(playbackState===MediaPlayer.PausedState)root.rememberCurrentPosition()
+        onMediaStatusChanged: {
+            if ((mediaStatus===MediaPlayer.LoadedMedia||mediaStatus===MediaPlayer.BufferedMedia)&&root.rangePending&&seekable&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}
+            root.applyResumePosition()
+            if(mediaStatus===MediaPlayer.EndOfMedia&&(!root.playbackTest||root.queueAutoTest)&&!root.rangeEnded&&!root.playbackTransition){backend.clearResume();root.advancePlayback(true)}
+        }
+        onSeekableChanged:{root.applyResumePosition();if(seekable&&root.rangePending&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}}
+        onDurationChanged:{root.applyResumePosition();if(seekable&&root.rangePending&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}}
+        onPositionChanged:if((!root.playbackTest||root.rangeTest)&&!root.rangeEnded&&root.rangeStop>0&&position>=root.rangeStop&&playbackState===MediaPlayer.PlayingState){root.rangeEnded=true;pause();backend.clearResume();root.advancePlayback(true)}
+    }
+    Dialog {
+        id: playbackError
+        anchors.centerIn: parent
+        modal: true
+        title: "Lecture indisponible"
+        standardButtons: Dialog.Ok
+        property alias text: errorMessage.text
+        Label { id: errorMessage; width:400; wrapMode:Text.WordWrap }
+    }
+
+    LibraryController {
+        id: backend
+        Component.onCompleted: initialize()
+    }
+    Connections{target:backend;function onThumbEpochChanged(){if(root.playingTrackId.length)backend.requestThumbnail(root.playingTrackId)}}
+    Timer{interval:120;repeat:true;running:backend.thumbsPending;onTriggered:backend.pollThumbnails()}
+    Timer{interval:80;repeat:true;running:backend.playlistSummaryPending;onTriggered:backend.pollPlaylistSummary()}
+    Timer { interval: 80; repeat: true; running: backend.busy; onTriggered: backend.poll() }
+    Timer { id: debounce; interval: 120; repeat: false; onTriggered: backend.search(searchBox.text) }
+    Timer{
+        id:libraryChooserSmoke;interval:200;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="library-chooser"||backend.smokeCaptureMode==="library-switch"||backend.smokeCaptureMode==="library-cancel")
+        onTriggered:{
+            if(backend.busy)return
+            if(root.librarySmokePhase===0){
+                if(!libraryChooser.opened)return
+                if(backend.catalog.length||root.recentLibraryRows.length!==2){Qt.exit(92);return}
+                if(backend.smokeCaptureMode==="library-chooser"){stop();root.endSmoke();return}
+                if(backend.smokeCaptureMode==="library-cancel"){
+                    root.librarySmokePhase=10
+                    libraryChooser.reject();return
+                }
+                const first=recentLibraryList.itemAtIndex(0)
+                if(!first){Qt.exit(93);return}
+                const p=first.mapToItem(null,30,25)
+                root.librarySmokePhase=1
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(94);return}
+            }else if(root.librarySmokePhase===10){
+                if(!backend.catalog.length||backend.libraryName!=="Second sample"||libraryChooser.opened){Qt.exit(226);return}
+                stop();root.endSmoke()
+            }else if(root.librarySmokePhase===1){
+                if(!backend.catalog.length||backend.libraryName!=="Second sample"||libraryChooser.opened){Qt.exit(95);return}
+                root.librarySmokePhase=2
+                backend.createEmptyCatalog(backend.smokeEmptyPath(),"Third sample")
+            }else if(root.librarySmokePhase===2){
+                if(backend.libraryName!=="Third sample"||root.recentLibraryRows.length!==3||root.trackRows.length!==0){Qt.exit(96);return}
+                root.librarySmokePhase=3;backend.exportXml(backend.smokeExportPath())
+            }else if(root.librarySmokePhase===3){
+                if(!backend.status.toLowerCase().includes("xml")){Qt.exit(97);return}
+                root.librarySmokePhase=4;libraryChooser.open()
+            }else if(root.librarySmokePhase===4&&libraryChooser.opened){stop();root.endSmoke()}
+        }
+    }
+    Timer{
+        id:managedAppendSmoke;interval:250;repeat:true
+        onTriggered:{
+            if(root.appendSmokePhase===0&&appendConfirm.opened){
+                if(!root.appendCopy||!root.appendMediaParent.length){console.error("Managed preferences not selected");Qt.exit(175);return}
+                if(backend.smokeCaptureMode==="append-managed-options"){stop();root.endSmoke();return}
+                const button=appendConfirm.standardButton(Dialog.Ok),p=button.mapToItem(null,button.width/2,button.height/2);
+                root.appendSmokePhase=1
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(176);return}
+            }else if(root.appendSmokePhase===1&&!backend.busy&&appendReportDialog.opened){
+                const r=root.appendSummary
+                if(r.mode!=="copy-organized"||r.added!==1||r.unchanged!==1||!r.batch||r.copied_bytes<=0||root.trackRows.length!==2){console.error("Managed report",JSON.stringify(r));Qt.exit(177);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:menuLossSmoke;interval:500;repeat:true
+        property int checks:0
+        onTriggered:{
+            root.updateGlobalMenu()
+            if(!root.menuHostAvailable){
+                if(root.nativeMenuReady||!root.localMenuVisible){Qt.exit(249);return}
+                stop();console.log("ROCKDOCK_MENU_LOSS_OK");root.endSmoke()
+            }else if(++checks>24){stop();Qt.exit(248)}
+        }
+    }
+    Timer{
+        id:recommendationSmoke;interval:150;repeat:true
+        property int attempts:0
+        onTriggered:{
+            if(++attempts>100){stop();Qt.exit(245);return}
+            if(backend.busy)return
+            const r=root.recommendations
+            if(!r.items||r.items.length<2){stop();console.error("Recommendation preview failed",backend.status);Qt.exit(244);return}
+            if(r.source!=="local"||r.items[0].id!==root.recommendationSeed){stop();Qt.exit(243);return}
+            if(backend.smokeCaptureMode==="recommendation-create"){
+                recommendationName.text="Mix fictif"
+                if(!backend.createRecommendationPlaylist(recommendationName.text)){stop();Qt.exit(242);return}
+                recommendationDialog.close()
+                if(!backend.selectedPlaylist||backend.heading!=="Mix fictif"){stop();Qt.exit(241);return}
+            }
+            stop();root.endSmoke()
+        }
+    }
+    Timer{
+        id:directRecommendationSmoke;interval:150;repeat:true
+        property int attempts:0
+        property int readyTicks:0
+        onTriggered:{
+            if(++attempts>100){stop();Qt.exit(239);return}
+            if(backend.smokeCaptureMode==="recommendation-menu"){stop();root.endSmoke();return}
+            if(backend.busy)return
+            if(!backend.selectedPlaylist||!root.currentRecommendation||root.trackRows.length<2){stop();Qt.exit(238);return}
+            if(root.currentRecommendation.source!==(backend.smokeCaptureMode==="recommendation-direct-cache"?"cache":"local")||root.currentRecommendation.limit!==25){stop();Qt.exit(237);return}
+            if(backend.playlistSummaryPending||(++readyTicks<5)|| (backend.thumbsPending&&readyTicks<20))return
+            stop();root.endSmoke()
+        }
+    }
+    Timer{
+        id:idleElkSmoke;interval:450;repeat:false
+        onTriggered:{
+            if(!idleElk.visible||idleElk.width<50||idleElk.height<25||Math.abs(idleElk.x+idleElk.width/2-idleElkContainer.width/2)>1||idleElkContainer.width<200){Qt.exit(236);return}
+            root.endSmoke()
+        }
+    }
+    Timer{
+        id:folderChoiceSmoke;interval:350;repeat:true
+        property int phase:0
+        property var scenario:({})
+        onTriggered:{
+            if(phase===0){
+                if(importSourceField.text!==scenario.child||!useBrowsedFolder.visible){stop();Qt.exit(235);return}
+                if(backend.smokeCaptureMode==="folder-source-selection"){stop();root.endSmoke();return}
+                useBrowsedFolder.clicked()
+                if(importSourceField.text!==scenario.parent||!backend.validImportFolder(importSourceField.text)){stop();Qt.exit(234);return}
+                const selected=importSourceField.text
+                folderImportOptions.close();phase=1;backend.importFolder(selected,scenario.dest)
+            }else if(!backend.busy){
+                if(backend.catalog!==scenario.dest||root.trackRows.length!==scenario.expected){stop();Qt.exit(233);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:windowChromeSmoke;interval:350;repeat:true
+        property int phase:0
+        property int retries:0
+        onTriggered:{
+            if(++retries>35){stop();Qt.exit(232);return}
+            if(phase===0){
+                if(!(root.flags&Qt.FramelessWindowHint)||!topWindowGrip.visible||!bottomWindowGrip.visible||!bodyLeftGrip.visible||!bodyRightGrip.visible){stop();Qt.exit(231);return}
+                const spacer=transportSpacerLeft.width>8?transportSpacerLeft:transportSpacerRight
+                const point=spacer.mapToItem(null,spacer.width/2,spacer.height/2)
+                if(spacer.width<=8||!backend.smokeClick(point.x,point.y,0)||root.smokeTransportDrags!==1){stop();Qt.exit(230);return}
+                const control=windowMaximize.mapToItem(null,windowMaximize.width/2,windowMaximize.height/2)
+                if(!backend.smokeClick(control.x,control.y,0)||root.smokeTransportDrags!==1){stop();Qt.exit(229);return}
+                phase=1
+            }else if(phase===1){
+                if(!root.windowMaximized)return
+                if(topWindowGrip.visible||bottomWindowGrip.visible){stop();Qt.exit(228);return}
+                windowMaximize.clicked();phase=2
+            }else if(phase===2){
+                if(root.windowMaximized||!root.windowResizeEnabled)return
+                root.width=900;root.height=600;phase=3
+            }else{
+                const closeAt=windowClose.mapToItem(null,windowClose.width,windowClose.height/2)
+                if(closeAt.x>root.width||windowClose.contentItem.width<20||windowMaximize.contentItem.width<20||!topWindowGrip.visible||!bottomWindowGrip.visible){stop();Qt.exit(227);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:externalDropSmoke;interval:150;repeat:true
+        property int attempts:0
+        onTriggered:{
+            if(++attempts>120){stop();Qt.exit(225);return}
+            if(backend.busy)return
+            const r=backend.appendReport.length?JSON.parse(backend.appendReport):({})
+            if(r.added!==3||root.trackRows.length!==4){stop();Qt.exit(224);return}
+            stop();root.endSmoke()
+        }
+    }
+    // Headless verification/capture is opt-in through a controlled test path.
+    Timer {
+        interval: 1500; repeat: false
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel"
+        onTriggered: {
+            if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
+            if(backend.smokeCaptureMode==="external-drop"){
+                if(root.externalDropSmokeStarted)return
+                root.externalDropSmokeStarted=true
+                const urls=backend.smokeDropPayload()
+                const p=libraryMediaPane.mapToItem(null,libraryMediaPane.width/2,libraryMediaPane.height/2)
+                if(!backend.smokeUrlDrop(p.x,p.y,urls,false)||backend.busy||backend.appendReport.length){Qt.exit(223);return}
+                if(!backend.smokeUrlDrop(p.x,p.y,urls,true)){Qt.exit(222);return}
+                externalDropSmoke.start()
+            }else if(backend.smokeCaptureMode==="window-chrome"){
+                windowChromeSmoke.start()
+            }else if(backend.smokeCaptureMode==="folder-source-selection"||backend.smokeCaptureMode==="folder-source-import"){
+                if(root.folderChoiceSmokeStarted)return
+                root.folderChoiceSmokeStarted=true
+                folderChoiceSmoke.scenario=JSON.parse(backend.smokeFolderChoice())
+                root.chosenSource=folderChoiceSmoke.scenario.child
+                root.browsedSource=folderChoiceSmoke.scenario.parent
+                root.importCopy=false;root.folderSourceError="";folderImportOptions.open()
+                folderChoiceSmoke.start()
+            }else if(backend.smokeCaptureMode==="idle-wapiti-light"||backend.smokeCaptureMode==="idle-wapiti-dark"){
+                if(backend.smokeCaptureMode==="idle-wapiti-dark"){
+                    root.palette.window="#25272b";root.palette.base="#1e2024";root.palette.alternateBase="#2d3035"
+                    root.palette.text="#eaecef";root.palette.windowText="#eaecef";root.palette.button="#33363b"
+                    root.palette.buttonText="#eaecef";root.palette.placeholderText="#a0a4aa";root.palette.mid="#646970";root.palette.highlight="#417ba6";root.palette.highlightedText="#ffffff"
+                }
+                idleElk.requestPaint();idleElkSmoke.start()
+            }else if(backend.smokeCaptureMode==="recommendation-preview"||backend.smokeCaptureMode==="recommendation-create"||backend.smokeCaptureMode==="recommendation-real"||backend.smokeCaptureMode==="recommendation-direct-real"||backend.smokeCaptureMode==="recommendation-direct"||backend.smokeCaptureMode==="recommendation-direct-cache"||backend.smokeCaptureMode==="recommendation-menu"){
+                if(root.recommendationSmokeStarted)return
+                root.recommendationSmokeStarted=true
+                let i=0
+                if(backend.smokeCaptureMode==="recommendation-real"||backend.smokeCaptureMode==="recommendation-direct-real"||backend.smokeCaptureMode==="recommendation-direct-cache"||backend.smokeCaptureMode==="recommendation-menu"){
+                    const target=JSON.parse(backend.smokeRecommendationSeed())
+                    searchBox.text=target.title;debounce.stop();backend.search(target.title)
+                    i=root.trackRows.findIndex(t=>t.track_id===target.id)
+                    if(i<0){Qt.exit(240);return}
+                }
+                root.selectTracks(i,"single")
+                if(backend.smokeCaptureMode==="recommendation-menu"){
+                    mainMenus.menuAt(0).open();mainMenus.menuAt(0).itemAt(0).subMenu.open()
+                    directRecommendationSmoke.start()
+                }else if(backend.smokeCaptureMode==="recommendation-direct"||backend.smokeCaptureMode==="recommendation-direct-real"||backend.smokeCaptureMode==="recommendation-direct-cache"){
+                    root.directRecommendations();directRecommendationSmoke.start()
+                }else{root.openRecommendations();recommendationSmoke.start()}
+            }else if(backend.smokeCaptureMode==="global-menu-fallback"||backend.smokeCaptureMode==="global-menu-hidden"||backend.smokeCaptureMode==="global-menu-native"||backend.smokeCaptureMode==="global-menu-loss"){
+                const native=backend.smokeCaptureMode==="global-menu-native"||backend.smokeCaptureMode==="global-menu-loss"
+                root.updateGlobalMenu()
+                if(root.nativeMenuReady!==native||root.localMenuVisible===native){console.error("Menu startup",root.menuHostAvailable,root.nativeMenuReady,root.localMenuVisible);Qt.exit(254);return}
+                if(!backend.smokeKey(Qt.Key_M,2,"m")||root.localMenuVisible!==native){Qt.exit(253);return}
+                if(!native&&!recoverLocalMenu.visible){Qt.exit(252);return}
+                if(backend.smokeCaptureMode==="global-menu-hidden"){root.endSmoke();return}
+                if(!root.localMenuVisible){
+                    if(!backend.smokeKey(Qt.Key_N,2,"n")||!playlistNameDialog.visible){Qt.exit(247);return}
+                    playlistNameDialog.close()
+                }
+                if(!backend.smokeKey(Qt.Key_M,2,"m")||root.localMenuVisible===native){Qt.exit(251);return}
+                if(!native&&recoverLocalMenu.visible){Qt.exit(250);return}
+                if(!root.localMenuVisible){
+                    if(!backend.smokeKey(Qt.Key_N,2,"n")||!playlistNameDialog.visible){Qt.exit(246);return}
+                    playlistNameDialog.close()
+                }
+                console.log("ROCKDOCK_MENU_TOGGLE_OK",native?"native":"fallback")
+                if(backend.smokeCaptureMode==="global-menu-loss"){
+                    root.menuPreference="auto";menuLossSmoke.start()
+                }else root.endSmoke()
+            }else if(backend.smokeCaptureMode.startsWith("triage-")){
+                root.openTriage(backend.smokeCaptureMode.startsWith("triage-missing")?"locations":"duplicates")
+                if(backend.smokeCaptureMode.endsWith("small")){root.width=900;root.height=600}
+                triageSmoke.start()
+            }else if(backend.smokeCaptureMode.startsWith("track-removal")){
+                if(root.trackRows.length!==3){Qt.exit(224);return}
+                root.selectTracks(0,"single");trackRemovalSmoke.removedId=root.trackRows[0].track_id;root.enqueueSelected(false)
+                if(!backend.smokeKey(Qt.Key_Delete,0,"")){Qt.exit(225);return}
+                if(backend.smokeCaptureMode==="track-removal-small"){root.width=900;root.height=600}
+                trackRemovalSmoke.start()
+            }else if(backend.smokeCaptureMode==="column-options"){
+                root.selectTracks(0,"single")
+                if(!backend.editTrackInfo(JSON.stringify([root.trackRows[0].track_id]),JSON.stringify({"Composer":"Compositeur fictif","Album Artist":"Ensemble fictif","BPM":120}))){Qt.exit(171);return}
+                if(!backend.smokeKey(Qt.Key_J,2,"j")){Qt.exit(172);return}
+                columnOptionSmoke.start()
+            }else if(backend.smokeCaptureMode==="large-library"||backend.smokeCaptureMode==="large-library-optimize"||backend.smokeCaptureMode==="large-library-page400"){
+                if(backend.pageCount!==400||root.trackRows.length!==100){Qt.exit(164);return}
+                if(backend.smokeCaptureMode==="large-library-optimize")optimizeSearchDialog.open()
+                largeLibrarySmoke.start()
+            }else if(backend.smokeCaptureMode==="keyboard-pages"){
+                root.selectTracks(0,"single");keyboardSmoke.start()
+            }else if(backend.smokeCaptureMode==="playlist-art"||backend.smokeCaptureMode==="playlist-art-small"){
+                const a=root.trackRows.find(r=>r.artist==="Copper Canyon"),b=root.trackRows.find(r=>r.artist==="Electric Pines"),c=root.trackRows.find(r=>r.artist==="Les Lanternes")
+                if(!a||!b||!c){Qt.exit(138);return}
+                const ids=[a.track_id,b.track_id,c.track_id,a.track_id]
+                backend.createLocalPlaylist("Sur la route · sélection fictive")
+                backend.appendTracks(backend.selectedOrdinal,JSON.stringify(ids))
+                if(backend.smokeCaptureMode==="playlist-art-small"){root.width=900;root.height=600}
+                playlistArtSmoke.start()
+            }else if(backend.smokeCaptureMode==="playlist-merge-preview"||backend.smokeCaptureMode==="playlist-merge-apply"||backend.smokeCaptureMode==="playlist-merge-blocked"||backend.smokeCaptureMode==="playlist-merge-replay"){
+                root.previewImportedPlaylist(backend.smokePlaylistXml());playlistMergeSmoke.start()
+            }else if(backend.smokeCaptureMode==="playlist-interop"){
+                const entry=root.playlistRows.find(p=>p.editable&&!p.folder&&!p.smart)
+                if(!entry){Qt.exit(129);return}
+                root.openPlaylist(Number(entry.ordinal),entry.name)
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id||root.trackRows[0].track_id===root.trackRows[1].track_id){Qt.exit(130);return}
+                backend.editPlaylistEntry(Number(entry.ordinal),"rename",entry.name+" (local)")
+                if(!root.playlistRows.some(p=>p.name===entry.name+" (local)")){Qt.exit(131);return}
+                backend.undoPlaylistEdit()
+                if(!root.playlistRows.some(p=>p.name===entry.name&&p.persistent_id===entry.persistent_id)){Qt.exit(132);return}
+                backend.exportPlaylistXml(Number(entry.ordinal),backend.smokeExportPath());playlistInteropSmoke.start()
+            }else if(backend.smokeCaptureMode==="smart-list"){
+                root.openSmartDialog(null,"");smartSmoke.start()
+            }else if(backend.smokeCaptureMode==="local-folders"){
+                root.openFolderDialog("createFolder",null,"");localFolderSmoke.start()
+            } else if(backend.smokeCaptureMode==="append-managed"||backend.smokeCaptureMode==="append-managed-options"){
+                if(root.trackRows.length!==1||!backend.smokeAppendPath().length){Qt.exit(174);return}
+                root.appendSources=[backend.smokeAppendPath()];root.appendIsFolder=true;appendConfirm.open();managedAppendSmoke.start()
+            } else if(backend.smokeCaptureMode==="append-incremental"){
+                if(root.appendSmokePhase===0){
+                    if(root.trackRows.length!==2||!backend.smokeAppendPath().length){Qt.exit(90);return}
+                    backend.sortTracks("title");root.appendSmokePhase=1;backend.appendFolder(backend.smokeAppendPath())
+                }else{
+                    const r=root.appendSummary
+                    if(r.added!==1||r.unchanged!==1||r.changed!==1||r.unverified!==0||root.trackRows.length!==3||backend.sortKey!=="title"||!appendReportDialog.opened){console.error("Append check",JSON.stringify(r),root.trackRows.length,backend.sortKey,appendReportDialog.opened);Qt.exit(91);return}
+                    root.endSmoke()
+                }
+            } else if(backend.smokeCaptureMode==="playlist-occurrence"){
+                const leaf=root.sidebarPlaylistRows.find(p=>p.name==="Road mix")
+                root.openPlaylist(Number(leaf.ordinal),leaf.name)
+                if(backend.playlistRevision!=="0"||root.trackRows.length!==3){Qt.exit(81);return}
+                root.selectTracks(0,"single")
+                if(root.selectedRows().length!==1||root.isRowSelected(root.trackRows[2],2)){Qt.exit(82);return}
+                root.selectTracks(2,"toggle")
+                if(root.selectedRows().length!==2||root.selectedTrackIds.length!==1||root.isRowSelected(root.trackRows[1],1)){Qt.exit(83);return}
+                root.enqueueSelected(false)
+                if(root.pendingQueue.length!==2||root.pendingQueue[0].track_id!==root.pendingQueue[1].track_id){Qt.exit(84);return}
+                root.pendingQueue=[]
+                root.removeSelectedMembers()
+                if(!removeMembersDialog.opened||root.stagedRemoval.members.length!==2){Qt.exit(85);return}
+                removeMembersDialog.accept()
+                if(root.trackRows.length!==1||root.trackRows[0].track_id!=="1"){Qt.exit(86);return}
+                backend.undoPlaylistEdit()
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!=="2"||root.trackRows[2].track_id!=="2"){Qt.exit(87);return}
+                root.selectTracks(2,"single");root.moveSelectedMembers(-1)
+                if(root.trackRows[0].track_id!=="2"||root.trackRows[1].track_id!=="2"||root.trackRows[2].track_id!=="1"){Qt.exit(88);return}
+                backend.undoPlaylistEdit()
+                backend.createLocalPlaylist("Duplicate selected")
+                const target=root.localPlaylists.find(p=>p.name==="Duplicate selected")
+                root.openPlaylist(Number(leaf.ordinal),leaf.name);root.selectTracks(0,"single");root.selectTracks(2,"toggle")
+                backend.appendTracks(Number(target.ordinal),JSON.stringify(root.selectedRows().map(r=>r.track_id)))
+                backend.selectPlaylist(Number(target.ordinal),target.name)
+                if(root.trackRows.length!==2||root.trackRows.some(r=>r.track_id!=="2")){Qt.exit(89);return}
+                root.openPlaylist(Number(leaf.ordinal),leaf.name);root.selectTracks(0,"single");root.selectTracks(2,"toggle")
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="metadata-pointer"){
+                let first=songTable.itemAtIndex(0),third=songTable.itemAtIndex(2),fourth=songTable.itemAtIndex(3)
+                if(!first||!third||!fourth){Qt.exit(75);return}
+                const a=first.mapToItem(null,35,10),b=third.mapToItem(null,35,10),c=fourth.mapToItem(null,35,10)
+                if(!backend.smokeClick(a.x,a.y,0)||!backend.smokeClick(b.x,b.y,1)){Qt.exit(76);return}
+                if(root.selectedTrackIds.length!==3){console.error("Shift input failed",root.selectedTrackIds);Qt.exit(77);return}
+                if(!backend.smokeClick(c.x,c.y,2)||root.selectedTrackIds.length!==4){console.error("Ctrl input failed",root.selectedTrackIds);Qt.exit(78);return}
+                if(!backend.smokeClick(c.x,c.y,2)||root.selectedTrackIds.length!==3){Qt.exit(79);return}
+                root.openTrackInfo();if(root.infoIds.length!==3){Qt.exit(80);return}
+                capturePopup.start()
+            } else if(backend.smokeCaptureMode==="metadata-batch"){
+                root.selectTracks(0,"single");root.selectTracks(2,"range")
+                root.openTrackInfo()
+                if(root.infoIds.length!==3||root.infoData.Artist!=="Copper Canyon"||!root.isMixed("Name")||root.isMixed("Genre")){Qt.exit(71);return}
+                const ids=JSON.stringify(root.infoIds),untouched=root.trackRows[3].track_id
+                root.setInfoValue("Genre","Blues")
+                if(!backend.editTrackInfo(ids,JSON.stringify(root.infoPatch))){Qt.exit(72);return}
+                if(JSON.parse(backend.trackInfo(untouched)).Genre!=="Rock"||JSON.parse(backend.trackInfo(root.infoIds[0])).Genre!=="Blues"){Qt.exit(73);return}
+                if(!backend.undoTrackBatch(ids)||JSON.parse(backend.trackInfo(root.infoIds[0])).Genre!=="Rock"){Qt.exit(74);return}
+                infoDialog.close();root.selectTracks(0,"single");root.selectTracks(2,"range");root.openTrackInfo()
+                root.setInfoValue("Genre","Blues");root.setInfoValue("Comments","Fictional batch edit")
+                capturePopup.start()
+            } else if(backend.smokeCaptureMode==="imported-edit"){
+                const leaf=root.sidebarPlaylistRows.find(p=>p.name==="Road mix")
+                const folder=root.sidebarPlaylistRows.find(p=>p.name==="Rock folder")
+                if(!leaf||!leaf.editable||folder.editable){Qt.exit(67);return}
+                root.openPlaylist(Number(leaf.ordinal),leaf.name)
+                if(!backend.localEditable||root.trackRows.length!==3){Qt.exit(68);return}
+                backend.renameLocalPlaylist("Road mix revised")
+                backend.appendTracks(Number(leaf.ordinal),JSON.stringify(["3","2"]))
+                backend.moveLocalMember(4,-4,"2")
+                if(root.trackRows.length!==5||root.trackRows[0].track_id!=="2"||root.trackRows[1].track_id!=="2"||backend.heading!=="Road mix revised"){Qt.exit(69);return}
+                backend.deleteLocalPlaylist();backend.undoPlaylistEdit()
+                if(root.trackRows.length!==5||backend.heading!=="Road mix revised"||backend.selectedOrdinal!==Number(leaf.ordinal)){Qt.exit(70);return}
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="playlist-tree"){
+                let list=root.sidebarPlaylistRows
+                const malformed=root.playlistTree([
+                    {ordinal:"1",persistent_id:"A",parent_id:"B",folder:true},
+                    {ordinal:"2",persistent_id:"B",parent_id:"A",folder:true},
+                    {ordinal:"3",persistent_id:"A",parent_id:"B",folder:true},
+                    {ordinal:"4",persistent_id:"leaf",parent_id:"A",folder:false},
+                ],{},true)
+                if(malformed.length!==4||new Set(malformed.map(p=>p.ordinal)).size!==4){Qt.exit(65);return}
+                const outer=list.find(p=>p.name==="Family collection"),inner=list.find(p=>p.name==="Rock folder"),leaf=list.find(p=>p.name==="Road mix")
+                if(!outer||!outer.folder||outer.depth!==0||!inner||!inner.folder||inner.depth!==1||!leaf||leaf.folder||leaf.depth!==2){Qt.exit(60);return}
+                if(list.indexOf(outer)>=list.indexOf(inner)||list.indexOf(inner)>=list.indexOf(leaf)){Qt.exit(61);return}
+                root.togglePlaylistFolder(outer.ordinal)
+                if(root.sidebarPlaylistRows.some(p=>p.name==="Road mix"||p.name==="Rock folder")){Qt.exit(62);return}
+                root.togglePlaylistFolder(outer.ordinal)
+                if(!root.sidebarPlaylistRows.some(p=>p.name==="Road mix")){Qt.exit(63);return}
+                root.openPlaylist(Number(leaf.ordinal),leaf.name)
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!=="2"||root.trackRows[1].track_id!=="1"||root.trackRows[2].track_id!=="2"||backend.selectedOrdinal!==Number(leaf.ordinal)){Qt.exit(64);return}
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="navigation"){
+                root.browse("albums","Albums");let item=root.facetRows[0]
+                root.openFacet("albums",item.key,item.secondary,item.name)
+                let title=backend.heading
+                if(root.trackRows.length!==4){Qt.exit(53);return}
+                root.openDevice();root.navStep(true)
+                if(root.deviceView||backend.heading!==title||root.trackRows.length!==4){Qt.exit(54);return}
+                root.navStep(true)
+                if(backend.mediaCategory!=="albums"||root.facetRows.length!==3){Qt.exit(55);return}
+                root.navStep(false)
+                if(backend.heading!==title||root.trackRows.length!==4){Qt.exit(56);return}
+                root.navStep(false)
+                if(!root.deviceView){Qt.exit(57);return}
+                root.navStep(true)
+                root.browse("tracks","Morceaux");searchBox.text="Highway";debounce.stop();backend.search("Highway")
+                backend.sortTracks("title")
+                if(root.trackRows.length!==1||root.trackRows[0].title!=="Silver Highway"){Qt.exit(58);return}
+                root.browse("artists","Artistes");root.navStep(true)
+                if(root.trackRows.length!==1||root.trackRows[0].title!=="Silver Highway"||searchBox.text!=="Highway"||backend.sortKey!=="title"){Qt.exit(59);return}
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="queue-auto"){
+                root.playbackTest=true;root.queueAutoTest=true
+                root.chooseAndPlay(0)
+                root.selectedTrackIds=[root.trackRows[2].track_id];root.enqueueSelected(true)
+                queueAutoTimer.first=root.trackRows[0].track_id;queueAutoTimer.second=root.trackRows[2].track_id;queueAutoTimer.third=root.trackRows[1].track_id
+                root.browse("albums","Albums");queueAutoTimer.start()
+            } else if(backend.smokeCaptureMode==="queue"){
+                root.playbackTest=true
+                const a=root.trackRows[0].track_id,b=root.trackRows[1].track_id,c=root.trackRows[2].track_id
+                root.chooseAndPlay(0)
+                root.selectedTrackIds=[c];root.enqueueSelected(true)
+                root.selectedTrackIds=[b];root.enqueueSelected(false)
+                if(root.pendingQueue.length!==2||root.pendingQueue[0].track_id!==c){Qt.exit(41);return}
+                root.moveQueue(1,-1);root.moveQueue(0,1)
+                root.browse("albums","Albums")
+                root.advancePlayback(false)
+                if(root.playingTrackId!==c||root.pendingQueue.length!==1){Qt.exit(42);return}
+                root.advancePlayback(false)
+                if(root.playingTrackId!==b||root.pendingQueue.length!==0){Qt.exit(43);return}
+                root.advancePlayback(false)
+                if(root.playingTrackId!==b||root.contextIndex!==1){Qt.exit(44);return}
+                root.stepTrack(-1)
+                if(root.playingTrackId!==b||root.pendingQueue[0].track_id!==b){Qt.exit(45);return}
+                root.advancePlayback(false);root.advancePlayback(false)
+                if(root.playingTrackId!==c||root.contextIndex!==2){Qt.exit(46);return}
+                const page=JSON.parse(backend.playbackPage(0))
+                if(page.rows.length!==12||page.rows[0].track_id!==a){Qt.exit(47);return}
+                root.browse("tracks","Morceaux")
+                root.selectedTrackIds=[root.trackRows[4].track_id,root.trackRows[5].track_id];root.enqueueSelected(false)
+                queuePopup.open();queuePreviewCapture.start()
+            } else if(backend.smokeCaptureMode==="device-idle"){
+                root.openDevice()
+                if(backend.busy||backend.usbReport.length||backend.usbModel.length||player.source.toString().length||player.playbackState!==MediaPlayer.StoppedState||root.usbStatus!=="Détection USB non lancée"){Qt.exit(221);return}
+                capturePopup.start()
+            } else if(backend.smokeCaptureMode==="reveal-directory"){
+                const row=root.trackRows.findIndex(r=>r.track_id==="1")
+                if(row<0||backend.revealMedia("2")||backend.mediaDirectory("1").length===0){Qt.exit(215);return}
+                root.selectTracks(row,"single")
+                if(root.selectedRows().length!==1){Qt.exit(216);return}
+                root.openSelectedMediaDirectory()
+                if(!backend.status.includes("Demande d’affichage")){Qt.exit(217);return}
+                capturePopup.start()
+            } else if(["location-preview","location-apply","location-blocked","location-edit","location-small","location-undo","location-clipboard","location-keyboard","location-error"].includes(backend.smokeCaptureMode)){
+                if(backend.smokeCaptureMode==="location-small"){root.width=900;root.height=600}
+                const rules=JSON.parse(backend.smokeLocationRules()||"[]");root.openLocationReview(rules);locationSmoke.start()
+            } else if(backend.smokeCaptureMode==="resume-write"||backend.smokeCaptureMode==="resume-read"){
+                root.playbackTest=true
+                if(backend.smokeCaptureMode==="resume-write"){
+                    if(backend.rememberPlayback||backend.resumeAvailable){Qt.exit(197);return}
+                    if(!backend.savePreferences(backend.copyMode,backend.mediaParent,backend.mediaName,backend.libraryName,backend.preferredVolume,backend.tableLayout,true)){Qt.exit(198);return}
+                    root.chooseAndPlay(0);resumeSmoke.start()
+                }else{
+                    if(!backend.rememberPlayback||!backend.resumeAvailable||player.source.toString().length||player.playbackState!==MediaPlayer.StoppedState){Qt.exit(199);return}
+                    const c=JSON.parse(backend.resumeCandidate());if(!c.row||c.position<1200){Qt.exit(200);return}
+                    root.resumeBookmarked();resumeSmoke.start()
+                }
+            } else if(backend.smokeCaptureMode==="shuffle-pages"){
+                root.playbackTest=true
+                root.setShuffle(true);root.chooseAndPlay(99)
+                if(!root.shuffleActive||root.shuffleRemaining!==103){console.error("Shuffle start",root.shuffleRemaining);Qt.exit(178);return}
+                const initial=root.playingTrackId,expected=root.shufflePreview[0],manual=root.trackRows[2]
+                root.pendingQueue=[manual];root.advancePlayback(false)
+                if(root.playingTrackId!==manual.track_id||root.shuffleRemaining!==103){Qt.exit(179);return}
+                root.advancePlayback(false)
+                if(root.playingTrackId!==expected.track_id||root.shuffleRemaining!==102){Qt.exit(180);return}
+                root.repeatMode="one";root.advancePlayback(true)
+                if(root.playingTrackId!==expected.track_id||root.shuffleRemaining!==102){Qt.exit(181);return}
+                root.repeatMode="off";root.browse("albums","Albums")
+                let seen={99:true};seen[expected.scope_index]=true
+                for(let i=0;i<102;i++){
+                    const r=JSON.parse(backend.takeShuffle(false));
+                    if(!r.ok||!r.row||seen[r.row.scope_index]){console.error("Shuffle duplicate",JSON.stringify(r));Qt.exit(182);return}
+                    seen[r.row.scope_index]=true
+                }
+                if(Object.keys(seen).length!==104||JSON.parse(backend.takeShuffle(false)).row!==null){Qt.exit(183);return}
+                const next=JSON.parse(backend.takeShuffle(true))
+                if(!next.ok||!next.row||next.remaining!==103){Qt.exit(184);return}
+                root.shufflePreview=next.preview;root.shuffleRemaining=next.remaining;root.repeatMode="all";if(!root.playRow(next.row,true)){Qt.exit(192);return};root.lastShuffleRow=next.row;queuePopup.open();queuePreviewCapture.start()
+            } else if(backend.smokeCaptureMode==="shuffle-auto"){
+                root.playbackTest=true;root.queueAutoTest=true
+                root.setShuffle(true);root.repeatMode="one";root.chooseAndPlay(0)
+                if(!root.shuffleActive||root.shuffleRemaining<1){Qt.exit(193);return}
+                shuffleAutoTimer.first=root.playingTrackId;shuffleAutoTimer.second=root.shufflePreview[0].track_id
+                shuffleAutoTimer.remaining=root.shuffleRemaining;shuffleAutoTimer.start()
+            } else if(backend.smokeCaptureMode==="shuffle-repeat"){
+                root.playbackTest=true
+                const a=root.trackRows[0].track_id,b=root.trackRows[1].track_id
+                backend.createLocalPlaylist("Alternance fictive")
+                backend.appendTracks(backend.selectedOrdinal,JSON.stringify([a,b,a]))
+                root.setShuffle(true);root.chooseAndPlay(0)
+                if(!root.shuffleActive||root.shuffleRemaining!==2){Qt.exit(185);return}
+                const positions=[root.nowPlayingRow.position]
+                root.advancePlayback(false);positions.push(root.nowPlayingRow.position)
+                root.advancePlayback(false);positions.push(root.nowPlayingRow.position)
+                if(new Set(positions).size!==3||root.shuffleRemaining!==0){Qt.exit(186);return}
+                const last=root.playingTrackId
+                root.repeatMode="all";root.advancePlayback(true)
+                if(root.playingTrackId===last||root.shuffleRemaining!==2){Qt.exit(187);return}
+                root.repeatMode="one";const id=root.playingTrackId;root.advancePlayback(true)
+                if(root.playingTrackId!==id||root.shuffleRemaining!==2){Qt.exit(188);return}
+                root.stepTrack(-1);if(!root.pendingQueue.length){Qt.exit(189);return};root.advancePlayback(false)
+                if(root.playingTrackId!==id||root.shuffleRemaining!==2){Qt.exit(190);return}
+                const currentIndex=root.lastShuffleRow.scope_index
+                root.setShuffle(false)
+                if(root.shuffleActive||root.contextIndex!==currentIndex||root.playbackContext[root.contextIndex].track_id!==id){Qt.exit(191);return}
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="queue-pages"){
+                root.playbackTest=true
+                const current=root.trackRows[99].track_id
+                root.chooseAndPlay(99)
+                if(root.playingTrackId!==current){Qt.exit(48);return}
+                root.browse("albums","Albums")
+                root.advancePlayback(false)
+                if(root.contextOffset!==100||root.contextIndex!==0||root.playbackContext.length!==4||root.playingTrackId===current){Qt.exit(49);return}
+                root.contextIndex=3;root.repeatMode="all";root.advancePlayback(true)
+                if(root.contextOffset!==0||root.contextIndex!==0){Qt.exit(50);return}
+                root.repeatMode="one";const id=root.playingTrackId;root.advancePlayback(true)
+                if(root.playingTrackId!==id){Qt.exit(51);return}
+                root.endSmoke()
+            } else if(backend.smokeCaptureMode==="rangeOptions"){
+                root.rangeTest=true;root.playbackTest=true
+                let id=root.trackRows[root.trackRows.length-1].track_id
+                if(!backend.editTrackInfo(JSON.stringify([id]),JSON.stringify({"Start Time":800,"Stop Time":1600,"Volume Adjustment":-50}))){Qt.exit(31);return}
+                root.chooseAndPlay(root.trackRows.length-1);rangeTestTimer.start()
+            } else if (backend.smokeCaptureMode==="iosreview") {
+                if(root.iosSmokePhase===0){root.iosSmokePhase=1;root.deviceView=true;root.deviceSection="iossnapshot";root.iosDbPath=backend.smokeIosDb();root.iosWalPath=backend.smokeIosWal();backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,false,"200")}
+                else if(root.iosSmokePhase===1&&root.iosReport.selected_playlist){root.iosSmokePhase=2;root.iosReviewCurrent=true;backend.reviewIosSnapshot(root.iosDbPath,root.iosWalPath,false,"200")}
+                else if(root.iosSmokePhase===2&&root.iosReview.local_import_eligible_after_independent_review&&root.iosReview.matching_candidates===4){root.iosSmokePhase=3;backend.importReviewedIos(root.iosDbPath,root.iosWalPath,false,"200",root.iosReview.review_token,"Synthetic reviewed iPad list",true);root.deviceView=false}
+                else if(root.iosSmokePhase===3&&root.trackRows.length===4&&root.trackRows[0].track_id==="2"&&root.trackRows[2].track_id==="2")root.endSmoke()
+                else Qt.exit(28)
+            } else if (backend.smokeCaptureMode==="toolbar-art"||backend.smokeCaptureMode==="toolbar-art-small") {
+                root.playbackTest=true
+                if(backend.smokeCaptureMode==="toolbar-art-small"){root.width=900;root.height=600}
+                const id=root.trackRows[0].track_id
+                if(!backend.setCover(id,backend.smokeCoverPath())){Qt.exit(27);return}
+                root.chooseAndPlay(0);toolbarArtCapture.start()
+            } else if (backend.smokeCaptureMode==="iossnapshot") {
+                if(root.iosSmokePhase===0){root.iosSmokePhase=1;root.deviceView=true;root.deviceSection="iossnapshot";root.iosDbPath=backend.smokeIosDb();root.iosWalPath=backend.smokeIosWal();backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,false,"")}
+                else if(root.iosSmokePhase===1&&root.iosReport.status==="experimental_readonly"){root.iosSmokePhase=2;backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,false,"200")}
+                else if(root.iosSmokePhase===2&&root.iosReport.selected_playlist&&root.iosReport.selected_playlist.member_count===4){root.endSmoke()}
+                else Qt.exit(26)
+            } else if (backend.smokeCaptureMode==="toolbar-small") {root.width=900;root.height=600;capturePopup.start()}
+            else if (backend.smokeCaptureMode==="drag") {
+                if(!root.labCapturePending){
+                    backend.createLocalPlaylist("Fictional drag list")
+                    root.browse("tracks","Morceaux")
+                    root.labCapturePending=true;dragCapture.start()
+                }
+            } else if(backend.smokeCaptureMode.startsWith("album-caption")){
+                if(backend.smokeCaptureMode==="album-caption-reference"){root.width=1100;root.height=725}
+                if(backend.smokeCaptureMode==="album-caption-small"){root.width=900;root.height=600}
+                root.browse("albums","Albums");albumCaptionSmoke.start()
+            } else if(backend.smokeCaptureMode==="sidecar"){
+                const id=root.trackRows[0].track_id
+                const cover=backend.coverUri(id)
+                if(!cover.startsWith("data:image/png")){Qt.exit(100);return}
+                if(!backend.removeCover(id)||backend.coverUri(id)!==""){Qt.exit(101);return}
+                if(!backend.restoreCoverDefault(id)||backend.coverUri(id)!==cover){Qt.exit(102);return}
+                root.browse("albums","Albums");sidecarCapture.start()
+            } else if (backend.smokeCaptureMode==="thumb") {
+                if(!root.labCapturePending){
+                    const id=JSON.parse(backend.syncFacets("albums","",0)).rows[0].representative
+                    if(!backend.setCover(id,backend.smokeCoverPath())){Qt.exit(22);return}
+                    root.labCapturePending=true
+                    backend.browseMedia("albums","Albums")
+                    backend.requestThumbnail(id)
+                    thumbCapture.start()
+                }
+            } else if (backend.smokeCaptureMode==="columns") {
+                root.toggleColumnBrowser()
+                root.pickColumn("genre",{key:"Rock"})
+                root.pickColumn("artist",{key:"Copper Canyon"})
+                backend.sortTracks("title")
+                if(root.trackRows.length!==4||root.trackRows[0].title!=="At the Crossroads"){Qt.exit(21);return}
+                capturePopup.start()
+            } else if (backend.smokeCaptureMode==="selection") {
+                if(!root.labCapturePending){
+                    root.labCapturePending=true;root.deviceView=true;root.deviceSection="music";root.syncAll=false
+                    const key=JSON.stringify(["genres","Rock",""]);let o={};o[key]={kind:"genres",key:"Rock",secondary:""};root.selectedSyncFacets=o;root.previewSyncSelection()
+                }else if(root.syncPreview.unique_tracks===12)root.endSmoke()
+                else Qt.exit(20)
+            } else if (backend.smokeCaptureMode==="usb") {
+                if(!root.labCapturePending){root.labCapturePending=true;root.deviceView=true;root.deviceSection="summary";backend.discoverUsb()}
+                else if(root.usbReport.status)root.endSmoke()
+            } else if (["lab","lab-capacity","lab-profile"].indexOf(backend.smokeCaptureMode)>=0) {
+                if(!root.labCapturePending){
+                    root.labCapturePending=true;root.deviceView=true;root.deviceSection="lab"
+                    if(backend.smokeCaptureMode==="lab-capacity"){labTarget.currentIndex=1;labCapacity.currentIndex=2;labFault.currentIndex=2}
+                    else if(backend.smokeCaptureMode==="lab-profile"){labTarget.currentIndex=2;labCapacity.currentIndex=1;labFault.currentIndex=3}
+                    backend.runLabProfile(labTarget.currentValue,labCapacity.currentValue,labFault.currentValue)
+                }else if(root.labReport.lab_only){
+                    const r=root.labReport
+                    if(backend.smokeCaptureMode==="lab-capacity"&&(r.status!=="blocked_capacity"||r.used!==128||r.final_revision!==1||r.physical_device_access!==false)){Qt.exit(98);return}
+                    if(backend.smokeCaptureMode==="lab-profile"&&(r.status!=="committed"||r.target_profile!=="iphone"||r.used!==768||r.resumed!=="AlreadyCommitted"||r.physical_device_access!==false)){Qt.exit(99);return}
+                    root.endSmoke()
+                }
+            } else if (backend.smokeCaptureMode==="artwork") {
+                songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo()
+                if(!backend.setCover(root.infoIds[0],backend.smokeCoverPath())){Qt.exit(15);return}
+                infoTabs.currentIndex=1
+                if(!root.coverData.startsWith("data:image/png;base64,")){Qt.exit(16);return}
+                coverCapture.start()
+            } else if (backend.smokeCaptureMode==="tagcopy") {
+                if(!root.labCapturePending){
+                    songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo();root.showTaggedCopy();root.labCapturePending=true
+                    if(!root.tagProposal.format){Qt.exit(18);return}
+                    backend.exportTaggedCopy(root.infoIds[0],backend.smokeTagPath(),false)
+                }else if(backend.status.startsWith("Nouvelle copie"))root.endSmoke()
+                else Qt.exit(19)
+            } else if (backend.smokeCaptureMode==="metadata") {
+                songTable.currentIndex=0
+                let id=root.trackRows[0].track_id
+                if (!backend.editTrackInfo(JSON.stringify([id]),JSON.stringify({"Artist":"Fictional edited artist","Genre":"Rock"}))) {Qt.exit(12);return}
+                if (JSON.parse(backend.trackInfo(id)).Artist!=="Fictional edited artist") {Qt.exit(13);return}
+                if (!backend.undoTrackInfo(id)) {Qt.exit(14);return}
+                songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo();capturePopup.start()
+            } else if (backend.smokeCaptureMode==="preferences") {
+                preferences.open();prefsTabs.currentIndex=2;capturePopup.start()
+            } else if (backend.smokeCaptureMode==="import-options") {
+                root.importCopy=true;root.importMediaParent=backend.mediaParent;root.importMediaName=backend.mediaName
+                folderImportOptions.open();capturePopup.start()
+            } else if (backend.smokeFacet) {
+                backend.browseMedia("artists","Artistes")
+                if (root.facetRows.length!==3) {Qt.exit(7);return}
+                const first=root.facetRows[0]
+                backend.chooseFacet("artists",first.key,first.secondary,first.name)
+                if (root.trackRows.length!==4) {Qt.exit(8);return}
+                backend.browseMedia("albums","Albums")
+                if (root.facetRows.length!==3) {Qt.exit(9);return}
+                root.endSmoke()
+            } else if (backend.smokePlaylist) {
+                const a=root.trackRows[0].track_id
+                const b=root.trackRows[1].track_id
+                backend.createLocalPlaylist("Fictional road mix")
+                let id=Number(root.localPlaylists[0].ordinal)
+                backend.addToLocalPlaylist(id,a)
+                backend.addToLocalPlaylist(id,b)
+                backend.addToLocalPlaylist(id,a)
+                backend.moveLocalMember(1,-1,b)
+                backend.renameLocalPlaylist("Fictional edited mix")
+                if (root.trackRows.length!==3 || root.trackRows[0].track_id!==b || root.trackRows[1].track_id!==a || root.trackRows[2].track_id!==a) {Qt.exit(5);return}
+                backend.deleteLocalPlaylist()
+                backend.undoPlaylistEdit()
+                if (root.trackRows.length!==3) {Qt.exit(6);return}
+                root.endSmoke()
+            } else if (backend.smokePlayback) {
+                root.playbackTest = true
+                root.chooseAndPlay(0)
+                playbackCheck.start()
+            } else root.endSmoke()
+        }
+    }
+    Timer{id:queuePreviewCapture;interval:500;onTriggered:{if(upcomingList.count<1||upcomingList.height<50||upcomingList.contentHeight<25){Qt.exit(66);return}root.endSmoke()}}
+    Timer{id:columnOptionSmoke;interval:220;repeat:true;property int phase:0;property int composerIndex:-1
+        function click(item){const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            if(phase===0){
+                if(!viewOptions.opened||columnOptionRepeater.count!==21){Qt.exit(173);return}
+                composerIndex=root.proposedTableLayout.order.indexOf("composer")
+                const item=columnOptionRepeater.itemAt(composerIndex)
+                if(!item||item.checkbox.checked){Qt.exit(174);return}
+                columnOptionScroll.contentItem.contentY=Math.min(columnOptionScroll.contentItem.contentHeight-columnOptionScroll.height,Math.max(0,item.y-25));phase=1
+            }else if(phase===1){
+                const item=columnOptionRepeater.itemAt(composerIndex)
+                stop();phase=2;if(!click(item.checkbox)){Qt.exit(175);return}start()
+            }else if(phase===2){
+                if(root.proposedTableLayout.hidden.indexOf("composer")>=0){Qt.exit(176);return}
+                const item=columnOptionRepeater.itemAt(composerIndex)
+                stop();phase=3;if(!click(item.moveUpButton)){Qt.exit(177);return}start()
+            }else if(phase===3){
+                if(root.proposedTableLayout.order.indexOf("composer")!==composerIndex-1){Qt.exit(178);return}
+                stop();phase=4;if(!click(viewOptions.standardButton(Dialog.Ok))){Qt.exit(179);return}start()
+            }else if(phase===4){
+                if(viewOptions.opened||root.tableLayout.hidden.indexOf("composer")>=0||root.tableLayout.order.indexOf("composer")!==composerIndex-1){Qt.exit(180);return}
+                backend.sortTracks("composer");backend.sortTracks("composer")
+                if(root.trackRows[0].composer!=="Compositeur fictif"){Qt.exit(181);return}
+                viewOptions.open();phase=5
+            }else if(phase===5&&viewOptions.opened){
+                const item=columnOptionRepeater.itemAt(composerIndex-1)
+                columnOptionScroll.contentItem.contentY=Math.min(columnOptionScroll.contentItem.contentHeight-columnOptionScroll.height,Math.max(0,item.y-70))
+                phase=6
+            }else if(phase===6){stop();root.endSmoke()}
+        }
+    }
+    Timer{id:largeLibrarySmoke;interval:50;repeat:true;property int phase:0;property int ticks:0;property bool firstReady:false;property real startMs:0;property real resultMs:0
+        onTriggered:{
+            ticks++;if(ticks>200){backend.smokeLog("Large library test timeout "+phase+" "+backend.status);Qt.exit(165);return}
+            if(phase===0){
+                if(backend.smokeCaptureMode==="large-library-optimize"){
+                    if(!optimizeSearchDialog.opened){Qt.exit(166);return}
+                    const b=optimizeSearchDialog.standardButton(Dialog.Ok);const p=b.mapToItem(null,b.width/2,b.height/2)
+                    startMs=backend.smokeMonotonicMs();phase=1;stop()
+                    if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(167);return}start()
+                }else phase=2
+            }else if(phase===1&&!backend.busy&&backend.status.startsWith("Index de recherche optimisé")){
+                backend.smokeLog("Qt metadata-only old-catalog upgrade elapsed "+(backend.smokeMonotonicMs()-startMs).toFixed(2)+" ms");phase=2
+            }else if(phase===2){
+                stop();phase=99;root.selectTracks(0,"single")
+                startMs=backend.smokeMonotonicMs()
+                backend.smokeKey(Qt.Key_End,2,"")
+                if(backend.pageIndex!==399||root.trackRows.length!==100||songTable.currentIndex!==99){Qt.exit(168);return}
+                backend.smokeLog("Native Ctrl+End to page 400: "+(backend.smokeMonotonicMs()-startMs).toFixed(2)+" ms")
+                if(backend.smokeCaptureMode==="large-library-page400"){root.endSmoke();return}
+                backend.smokeKey(Qt.Key_F,2,"f")
+                if(!searchBox.activeFocus){Qt.exit(169);return}
+                startMs=backend.smokeMonotonicMs();backend.smokeKey(Qt.Key_F,0,"Fictional title 39999");phase=3;start()
+            }else if(phase===3&&root.trackRows.length===1&&root.trackRows[0].title==="Fictional title 39999"){
+                resultMs=backend.smokeMonotonicMs()-startMs
+                if(backend.pageCount!==1||backend.pageIndex!==0){Qt.exit(170);return}
+                backend.smokeLog("Native search input to one visible result (120ms debounce + poll): "+resultMs.toFixed(2)+" ms")
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{id:keyboardSmoke;interval:150;repeat:true;property int phase:0
+        function key(k,m,text){return backend.smokeKey(k,m,text||"")}
+        onTriggered:{
+            if(phase===0){
+                if(!songTable.activeFocus||backend.pageCount!==2||!key(Qt.Key_Down,0)||songTable.currentIndex!==1||root.selectedRows().length!==1){Qt.exit(151);return}
+                if(!key(Qt.Key_Down,1)||songTable.currentIndex!==2||root.selectedRows().length!==2){Qt.exit(152);return}
+                if(!key(Qt.Key_Down,2)||songTable.currentIndex!==3||root.selectedRows().length!==2){Qt.exit(153);return}
+                if(!key(Qt.Key_Space,2)||root.selectedRows().length!==3){Qt.exit(154);return}
+                if(!key(Qt.Key_Escape,0)||root.selectedRows().length!==0||root.isRowSelected(root.trackRows[3],3)){Qt.exit(155);return}
+                if(!key(Qt.Key_Home,2)||backend.pageIndex!==0||songTable.currentIndex!==0){Qt.exit(156);return}
+                if(!key(Qt.Key_End,2)||backend.pageIndex!==1||root.trackRows.length!==4||songTable.currentIndex!==3){Qt.exit(157);return}
+                if(!key(Qt.Key_Home,0)||songTable.currentIndex!==0){Qt.exit(158);return}
+                if(!key(Qt.Key_Up,0)||backend.pageIndex!==0||songTable.currentIndex!==99){Qt.exit(159);return}
+                // Global Ctrl+F moves focus to native search field; typing real
+                // key text must filter without modifying the source.
+                if(!key(Qt.Key_F,2,"f")||!searchBox.activeFocus){Qt.exit(160);return}
+                if(!key(Qt.Key_F,0,"Fictional track 092")){Qt.exit(161);return}
+                phase=1
+            }else if(phase===1){
+                if(searchBox.text!=="Fictional track 092"){Qt.exit(162);return}
+                if(root.trackRows.length===1&&root.trackRows[0].title==="Fictional track 092"){
+                    if(!key(Qt.Key_Escape,0)||searchBox.text!==""||backend.pageIndex!==0||!songTable.activeFocus){Qt.exit(163);return}
+                    stop();root.endSmoke()
+                }
+            }
+        }
+    }
+    Timer{id:playlistArtSmoke;interval:150;repeat:true;property int phase:0;property int ticks:0
+        function toggle(){const p=playlistViewToggle.mapToItem(null,playlistViewToggle.width/2,playlistViewToggle.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            ticks++;if(ticks>100){console.error("Playlist art test",phase,JSON.stringify(root.playlistTotals),root.playlistRealCovers.length);Qt.exit(139);return}
+            if(phase===0&&!backend.playlistSummaryPending&&root.playlistTotals.member_count===4&&root.playlistRealCovers.length===3){
+                if(!root.playlistArtworkMode||root.playlistTotals.known_duration_ms!==12000||root.playlistTotals.unknown_duration_count!==0||root.trackRows.length!==4){Qt.exit(140);return}
+                if(!toggle()){Qt.exit(141);return}phase=1
+            }else if(phase===1){
+                if(root.playlistArtworkMode||songTable.itemAtIndex(0).height!==Number(root.tableLayout.row_height)){Qt.exit(142);return}
+                if(!toggle()){Qt.exit(143);return}phase=2
+            }else if(phase===2){
+                if(!root.playlistArtworkMode||songTable.itemAtIndex(0).height!==54){Qt.exit(144);return}
+                backend.search(root.trackRows[0].title)
+                if(root.trackRows.length!==2||root.playlistTotals.member_count!==4){Qt.exit(145);return}
+                backend.search("");phase=3
+            }else if(phase===3&&root.trackRows.length===4&&root.playlistRealCovers.length===3){stop();root.endSmoke()}
+        }
+    }
+    Timer{id:playlistMergeSmoke;interval:200;repeat:true;property int phase:0;property int ticks:0;property int before:0
+        function clickApply(){const p=applyPlaylistButton.mapToItem(null,applyPlaylistButton.width/2,applyPlaylistButton.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            ticks++;if(ticks>100){console.error("Merge timeout",backend.status);Qt.exit(134);return}
+            if(phase===0&&!backend.busy&&root.playlistImportReport.member_count!==undefined){
+                if(backend.smokeCaptureMode==="playlist-merge-blocked"){
+                    if(root.playlistImportReport.eligible!==false||root.playlistImportReport.unresolved!==1||applyPlaylistButton.enabled||!importPlaylistReview.opened){Qt.exit(146);return}
+                    stop();root.endSmoke();return
+                }
+                if(root.playlistImportReport.eligible!==true||root.playlistImportReport.matching!==3||!importPlaylistReview.opened){console.error(JSON.stringify(root.playlistImportReport));Qt.exit(135);return}
+                if(backend.smokeCaptureMode==="playlist-merge-preview"){stop();root.endSmoke();return}
+                before=root.playlistRows.length
+                if(backend.smokeCaptureMode==="playlist-merge-replay"&&(!allowSameName.visible||applyPlaylistButton.enabled)){Qt.exit(147);return}
+                if(allowSameName.visible)allowSameName.checked=true
+                phase=1;if(!clickApply()){Qt.exit(136);return}
+            }else if(phase===1&&!backend.busy&&backend.status.startsWith("Liste XML disponible")){
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id||root.trackRows[0].track_id===root.trackRows[1].track_id||root.playlistRows.length!==before+1){Qt.exit(137);return}
+                if(importPlaylistReview.opened)importPlaylistReview.close()
+                if(backend.smokeCaptureMode==="playlist-merge-replay"){root.previewImportedPlaylist(backend.smokePlaylistXml());phase=2}
+                else{stop();root.endSmoke()}
+            }else if(phase===2&&!backend.busy&&root.playlistImportReport.replay_ordinal!==undefined){
+                if(root.playlistImportReport.replay_ordinal===null||allowSameName.visible||!applyPlaylistButton.enabled){Qt.exit(148);return}
+                phase=3;if(!clickApply()){Qt.exit(149);return}
+            }else if(phase===3&&!backend.busy&&backend.status.startsWith("Liste XML disponible")){
+                if(root.playlistRows.length!==before+1||root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id){Qt.exit(150);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{id:playlistInteropSmoke;interval:150;repeat:true;property int ticks:0
+        onTriggered:{ticks++;if(!backend.busy&&backend.status.includes("Liste XML exportée")){stop();root.endSmoke()}else if(ticks>120){console.error(backend.status);Qt.exit(133)}}
+    }
+    Timer{
+        id:smartSmoke;interval:350;repeat:true;property int phase:0;property var entry:null
+        function clickOk(){let p=smartSave.mapToItem(null,smartSave.width/2,smartSave.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            if(phase===0){
+                if(!smartDialog.opened){Qt.exit(122);return}
+                smartName.text="Copper selection";smartRuleModel.setProperty(0,"ruleValue","Copper")
+                smartRuleModel.append({ruleField:"year",ruleOp:"at_least",ruleValue:"1980"})
+                phase=1;if(!clickOk()){Qt.exit(123);return}
+            }else if(phase===1){
+                entry=root.playlistRows.find(p=>p.name==="Copper selection")
+                if(!entry||!entry.smart||!entry.local||backend.localEditable||root.trackRows.length!==4){console.error("Smart create",JSON.stringify(entry),root.trackRows.length,backend.status);Qt.exit(124);return}
+                root.openSmartDialog(entry,"");phase=2
+            }else if(phase===2){
+                smartRuleModel.setProperty(0,"ruleValue","Electric");phase=3;if(!clickOk()){Qt.exit(125);return}
+            }else if(phase===3){
+                if(root.trackRows.length!==4||root.trackRows.some(r=>r.artist!=="Electric Pines")){Qt.exit(126);return}
+                backend.undoPlaylistEdit()
+                if(root.trackRows.length!==4||root.trackRows.some(r=>r.artist!=="Copper Canyon")){Qt.exit(127);return}
+                root.openSmartDialog(root.playlistRows.find(p=>p.ordinal===entry.ordinal),"");phase=4
+            }else if(phase===4){if(!smartDialog.opened){Qt.exit(128);return}stop();root.endSmoke()}
+        }
+    }
+    Timer{
+        id:localFolderSmoke;interval:300;repeat:true;property int phase:0;property var parentRow:null;property var childRow:null;property var mixRow:null;property var importedRow:null
+        function clickOk(){let p=folderEditOk.mapToItem(null,folderEditOk.width/2,folderEditOk.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            if(phase===0){
+                if(!folderEditDialog.opened){Qt.exit(104);return}
+                folderEditName.text="My local collection";phase=1;if(!clickOk()){Qt.exit(105);return}
+            }else if(phase===1){
+                parentRow=root.playlistRows.find(p=>p.name==="My local collection")
+                if(!parentRow||!parentRow.folder||!parentRow.local||parentRow.parent_id!==""){backend.smokeLog("Folder creation failed "+JSON.stringify(parentRow)+" "+JSON.stringify(root.playlistRows)+" "+backend.status+" opened="+folderEditDialog.opened+" destination="+folderDestination.currentValue);backend.captureSmoke();Qt.exit(106);return}
+                root.openFolderDialog("createFolder",null,parentRow.persistent_id);phase=2
+            }else if(phase===2){
+                if(folderDestination.currentValue!==parentRow.persistent_id){Qt.exit(107);return}
+                folderEditName.text="Rock subfolder";phase=3;if(!clickOk()){Qt.exit(108);return}
+            }else if(phase===3){
+                childRow=root.playlistRows.find(p=>p.name==="Rock subfolder")
+                if(!childRow||!childRow.folder||childRow.parent_id!==parentRow.persistent_id){Qt.exit(109);return}
+                root.openFolderDialog("createPlaylist",null,childRow.persistent_id);phase=4
+            }else if(phase===4){
+                if(folderDestination.currentValue!==childRow.persistent_id){Qt.exit(110);return}
+                folderEditName.text="Local repeats";phase=5;if(!clickOk()){Qt.exit(111);return}
+            }else if(phase===5){
+                mixRow=root.playlistRows.find(p=>p.name==="Local repeats")
+                if(!mixRow||mixRow.parent_id!==childRow.persistent_id||mixRow.folder||!backend.localEditable){Qt.exit(112);return}
+                backend.appendTracks(Number(mixRow.ordinal),JSON.stringify(["1","1"]))
+                if(root.trackRows.length!==2){Qt.exit(113);return}
+                importedRow=root.playlistRows.find(p=>p.name==="Road mix")
+                root.openFolderDialog("move",importedRow,importedRow.parent_id);phase=6
+            }else if(phase===6){
+                folderDestination.currentIndex=folderDestination.model.findIndex(p=>p.pid===childRow.persistent_id)
+                phase=7;if(!clickOk()){Qt.exit(114);return}
+            }else if(phase===7){
+                const moved=root.playlistRows.find(p=>p.ordinal===importedRow.ordinal)
+                if(moved.parent_id!==childRow.persistent_id||moved.persistent_id!==importedRow.persistent_id){Qt.exit(115);return}
+                // Engine rejects a folder cycle, and leaves hierarchy unchanged.
+                backend.editPlaylistEntry(Number(parentRow.ordinal),"move",childRow.persistent_id)
+                if(root.playlistRows.find(p=>p.ordinal===parentRow.ordinal).parent_id!==""||!backend.status.includes("cycle")){Qt.exit(116);return}
+                backend.editPlaylistEntry(Number(parentRow.ordinal),"delete","")
+                if(!root.playlistRows.some(p=>p.ordinal===parentRow.ordinal)){Qt.exit(117);return}
+                root.openFolderDialog("rename",childRow,childRow.parent_id);phase=8
+            }else if(phase===8){
+                folderEditName.text="Renamed";phase=9;if(!clickOk()){Qt.exit(118);return}
+            }else if(phase===9){
+                const renamed=root.playlistRows.find(p=>p.ordinal===childRow.ordinal)
+                if(renamed.name!=="Renamed"||renamed.persistent_id!==childRow.persistent_id){Qt.exit(119);return}
+                backend.undoPlaylistEdit()
+                if(root.playlistRows.find(p=>p.ordinal===childRow.ordinal).name!=="Rock subfolder"){Qt.exit(120);return}
+                const moved=root.playlistRows.find(p=>p.ordinal===importedRow.ordinal);root.openPlaylist(Number(moved.ordinal),moved.name)
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id){Qt.exit(121);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:triageSmoke;interval:150;repeat:true;property int ticks:0;property int phase:0
+        function click(item){if(!item)return false;const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            ticks++;if(ticks>140){console.error("Triage smoke timeout",phase,backend.status);Qt.exit(235);return}
+            if(phase===0&&!backend.busy&&triageDialog.opened&&backend.triageSummary.length){
+                if(root.triageSummary.checked_tracks!==6||root.triageSummary.read_media!==false||root.triageSummary.automatic_removal!==false){Qt.exit(236);return}
+                if(backend.smokeCaptureMode.startsWith("triage-missing")){
+                    if(root.triageSummary.counts.exists!==2||root.triageSummary.issue_rows!==4||root.triageData.count!==4){Qt.exit(237);return}
+                    if(triageCloseButton.mapToItem(null,0,triageCloseButton.height).y>root.height-4){Qt.exit(246);return}
+                    stop();root.endSmoke();return
+                }
+                if(root.triageSummary.categories.same_pid.rows!==2||root.triageData.count!==2){Qt.exit(238);return}
+                if(backend.smokeCaptureMode==="triage-duplicate"){stop();root.endSmoke();return}
+                if(!click(triageTabs.itemAt(1))){Qt.exit(239);return}phase=1
+            }else if(phase===1&&root.triageCategory==="same_path"){
+                if(root.triageData.count!==2||triageList.count!==2){Qt.exit(240);return}
+                if(backend.smokeCaptureMode==="triage-small"){if(triageCloseButton.mapToItem(null,0,triageCloseButton.height).y>root.height-4){Qt.exit(247);return}stop();root.endSmoke();return}
+                if(backend.smokeCaptureMode==="triage-filter"){
+                    if(!click(triageSearch)||!backend.smokeKey(Qt.Key_V,0,"Version 2")){Qt.exit(248);return}phase=5;return
+                }
+                if(backend.smokeCaptureMode==="triage-export"){
+                    backend.exportTriage(backend.smokeExportPath());phase=4;return
+                }
+                if(!click(triageTabs.itemAt(2))){Qt.exit(241);return}phase=2
+            }else if(phase===2&&root.triageCategory==="possible"){
+                if(root.triageData.count!==2||triageList.count!==2){Qt.exit(242);return}
+                const delegate=triageList.itemAtIndex(0);if(!delegate||!click(delegate.checkButton)||Object.keys(root.triageSelected).length!==1){Qt.exit(243);return}
+                if(!triageRemoveButton.enabled||!click(triageRemoveButton)){Qt.exit(244);return}phase=3
+            }else if(phase===3&&!backend.busy&&trackRemovalDialog.opened&&root.removalPreview.token){
+                if(root.removalPreview.count!==1||trackRemovalApply.enabled||root.trackRows.length!==6){Qt.exit(245);return}
+                stop();root.endSmoke()
+            }else if(phase===4&&!backend.busy&&backend.status.startsWith("Rapport privé créé")){stop();root.endSmoke()}
+            else if(phase===5&&root.triageData.count===1){if(root.triageData.total_count!==2||root.triageData.rows[0].id!=="2"){Qt.exit(249);return}stop();root.endSmoke()}
+        }
+    }
+    Timer{
+        id:trackRemovalSmoke;interval:150;repeat:true;property int phase:0;property int ticks:0;property string removedId:""
+        function click(item){const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            ticks++;if(ticks>120){console.error("Removal smoke timeout",phase,backend.status);Qt.exit(226);return}
+            if(phase===0&&!backend.busy&&trackRemovalDialog.opened&&root.removalPreview.token){
+                if(root.removalPreview.count!==1||root.removalPreview.affected_occurrences!==2||trackRemovalApply.enabled||root.trackRows.length!==3||root.pendingQueue.length!==1){Qt.exit(227);return}
+                if(backend.smokeCaptureMode==="track-removal-preview"||backend.smokeCaptureMode==="track-removal-small"){stop();root.endSmoke();return}
+                if(backend.smokeCaptureMode==="track-removal-cancel"){
+                    if(!click(trackRemovalCancel)){Qt.exit(228);return}phase=1;return
+                }
+                if(!click(trackRemovalConfirmed)||!trackRemovalApply.enabled){Qt.exit(229);return}
+                if(!click(trackRemovalApply)){Qt.exit(230);return}phase=2
+            }else if(phase===1&&!trackRemovalDialog.opened){
+                if(root.trackRows.length!==3||root.pendingQueue.length!==1||root.removalUndo.batch){Qt.exit(231);return}stop();root.endSmoke()
+            }else if(phase===2&&!backend.busy&&!trackRemovalDialog.opened&&backend.removalResult.length){
+                if(root.trackRows.length!==2||root.trackRows.some(r=>r.track_id===removedId)||root.pendingQueue.length||player.source.toString().length||Number(root.removalUndo.count)!==1){Qt.exit(232);return}
+                if(backend.smokeCaptureMode==="track-removal-apply"){stop();root.endSmoke();return}
+                root.openTrackRemovalUndo();phase=3
+            }else if(phase===3&&trackRemovalUndoDialog.opened){
+                if(!trackRemovalUndoApply.enabled||!click(trackRemovalUndoApply)){Qt.exit(233);return}phase=4
+            }else if(phase===4&&!backend.busy&&!trackRemovalUndoDialog.opened&&backend.removalResult.length){
+                if(root.trackRows.length!==3||!root.trackRows.some(r=>r.track_id===removedId)||root.removalUndo.batch||root.pendingQueue.length||player.source.toString().length){Qt.exit(234);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:locationSmoke;interval:150;repeat:true;property int phase:0;property int ticks:0
+        function click(item){const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        onTriggered:{
+            ticks++;if(ticks>120){console.error("Location smoke timeout",phase,backend.status);Qt.exit(203);return}
+            if(phase===0&&backend.smokeCaptureMode==="location-error"&&!backend.busy&&locationDialog.opened){
+                if(!root.locationDirty||applyLocationsButton.enabled||exportLocationsButton.enabled||!locationStatusLabel.text.includes("invalide")){console.error("Location rule error",locationStatusLabel.text);Qt.exit(222);return}
+                stop();root.endSmoke();return
+            }
+            if(phase===0&&!backend.busy&&!root.locationDirty&&locationDialog.opened){
+                const r=root.locationPreview
+                if(r.track_count!==7){console.error("Location track count",JSON.stringify(r));Qt.exit(204);return}
+                if(backend.smokeCaptureMode==="location-undo"){
+                    if(!undoLocationsButton.enabled||root.locationUndo.count!==2||r.eligible!==0||r.counts.already_associated!==2||!click(undoLocationsButton)){Qt.exit(212);return}
+                    phase=4;return
+                }
+                if(backend.smokeCaptureMode==="location-blocked"){
+                    if(r.blocked<1||locationConfirmed.enabled||applyLocationsButton.enabled){Qt.exit(205);return}
+                    stop();root.endSmoke();return
+                }
+                if(r.eligible!==2||r.blocked!==0||r.counts.mapped_missing!==1||r.counts.mapped_size_mismatch!==1||r.counts.unmapped_legacy!==1||!r.can_apply){console.error("Location preview",JSON.stringify(r));Qt.exit(206);return}
+                if(backend.smokeCaptureMode==="location-clipboard"){
+                    const first=locationRowsView.itemAtIndex(0)
+                    if(!first||!click(first.sourceCopy)||backend.smokeClipboardText()!==(r.samples[0].source_display||r.samples[0].source)){Qt.exit(218);return}
+                    stop();root.endSmoke();return
+                }
+                if(backend.smokeCaptureMode==="location-keyboard"){
+                    const first=locationRuleList.itemAtIndex(0)
+                    if(!first||!click(first.sourceInput)||!first.sourceInput.activeFocus||!backend.smokeKey(Qt.Key_Tab,0,"")){Qt.exit(219);return}
+                    phase=6;return
+                }
+                if(backend.smokeCaptureMode==="location-edit"){
+                    const field=locationRuleList.itemAtIndex(0).sourceInput
+                    if(!click(field)||!backend.smokeKey(Qt.Key_End,0,"")||!backend.smokeKey(Qt.Key_X,0,"x")){Qt.exit(207);return}
+                    phase=3;return
+                }
+                if(backend.smokeCaptureMode==="location-preview"||backend.smokeCaptureMode==="location-small"){
+                    backend.exportLocationReport(root.locationRulesJson(),r.token,backend.smokeExportPath());phase=1;return
+                }
+                if(!click(locationConfirmed)||!applyLocationsButton.enabled||!click(applyLocationsButton)){Qt.exit(208);return}
+                phase=2
+            }else if(phase===1&&!backend.busy){
+                if(!backend.status.includes("exporté")){console.error(backend.status);Qt.exit(209);return}
+                stop();root.endSmoke()
+            }else if(phase===2&&!backend.busy&&root.locationResult.updated!==undefined){
+                if(root.locationResult.updated!==2||root.locationResult.untouched!==5||!backend.mediaDirectory("1").includes("Andr%C3%A9")){console.error("Mapped directory",backend.mediaDirectory("1"),JSON.stringify(root.locationResult));Qt.exit(210);return}
+                stop();root.endSmoke()
+            }else if(phase===3){
+                if(!root.locationDirty||applyLocationsButton.enabled||exportLocationsButton.enabled){Qt.exit(211);return}
+                stop();root.endSmoke()
+            }else if(phase===4&&undoLocationDialog.opened){
+                if(!click(undoLocationDialog.standardButton(Dialog.Ok))){Qt.exit(213);return}
+                phase=5
+            }else if(phase===5&&!backend.busy&&root.locationResult.restored!==undefined){
+                if(root.locationResult.restored!==2||undoLocationsButton.enabled){Qt.exit(214);return}
+                stop();root.endSmoke()
+            }else if(phase===6){
+                const first=locationRuleList.itemAtIndex(0)
+                if(!first.destinationInput.activeFocus||!backend.smokeKey(Qt.Key_Escape,0,"")){console.error("Location keyboard focus",first.destinationInput.activeFocus);Qt.exit(220);return}
+                phase=7
+            }else if(phase===7&&!locationDialog.opened){
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:resumeSmoke;interval:100;repeat:true;property int ticks:0;property int phase:0
+        onTriggered:{
+            ticks++;if(ticks>80){console.error("Resume timeout",phase,player.position);Qt.exit(201);return}
+            if(backend.smokeCaptureMode==="resume-write"){
+                if(phase===0&&player.playbackState===MediaPlayer.PlayingState&&player.seekable&&player.position>100){player.position=1500;player.pause();phase=1}
+                else if(phase===1&&player.playbackState===MediaPlayer.PausedState&&Math.abs(player.position-1500)<300){
+                    root.rememberCurrentPosition();const c=JSON.parse(backend.resumeCandidate())
+                    if(!backend.resumeAvailable||!c.row||c.position<1200){Qt.exit(202);return}
+                    stop();root.endSmoke()
+                }
+            }else if(player.playbackState===MediaPlayer.PlayingState&&player.position>1250&&player.position<2900&&root.pendingResumePosition===-1){
+                player.pause();stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:shuffleAutoTimer;interval:75;repeat:true;property int phase:0;property int ticks:0
+        property string first:"";property string second:"";property int remaining:0
+        onTriggered:{
+            ticks++;if(ticks>180){console.error("Shuffle auto timeout",phase,player.position,root.playingTrackId);Qt.exit(194);return}
+            if(phase===0&&root.playingTrackId===first&&player.playbackState===MediaPlayer.PlayingState&&player.position>1900)phase=1
+            else if(phase===1&&root.playingTrackId===first&&player.playbackState===MediaPlayer.PlayingState&&player.position>80&&player.position<1000){
+                if(root.shuffleRemaining!==remaining){Qt.exit(195);return};root.repeatMode="off";phase=2
+            }else if(phase===2&&root.playingTrackId===second&&player.playbackState===MediaPlayer.PlayingState&&player.position>100){
+                if(root.shuffleRemaining!==remaining-1){Qt.exit(196);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        id:queueAutoTimer;interval:100;repeat:true;property string first:"";property string second:"";property string third:"";property int ticks:0;property int phase:0
+        onTriggered:{
+            ticks++
+            if(phase===0&&root.playingTrackId===first&&player.playbackState===MediaPlayer.PlayingState&&player.position>100)phase=1
+            if(phase===1&&root.playingTrackId===second&&player.playbackState===MediaPlayer.PlayingState&&player.position>100&&root.pendingQueue.length===0)phase=2
+            if(phase===2&&root.playingTrackId===third&&player.playbackState===MediaPlayer.PlayingState&&player.position>100){stop();root.endSmoke()}
+            if(ticks>140){console.error("Automatic queue transition failed",phase,root.playingTrackId,player.position);Qt.exit(52)}
+        }
+    }
+    Timer{
+        id:rangeTestTimer;interval:50;repeat:true;property int ticks:0
+        onTriggered:{
+            ticks++
+            if(player.position>=790&&player.position<1300&&!root.rangePending)root.rangeTestSawStart=true
+            if(root.rangeEnded&&player.playbackState===MediaPlayer.PausedState&&root.rangeTestSawStart&&Math.abs(root.trackVolumeFactor-0.5)<0.01){
+                stop();root.endSmoke()
+            }else if(ticks>180){console.error("Range test failed",player.position,root.rangePending,root.rangeEnded,root.rangeTestSawStart);Qt.exit(32)}
+        }
+    }
+    Timer {id:toolbarArtCapture;interval:100;repeat:true;onTriggered:{if(nowPlayingArt.status===Image.Ready&&player.playbackState===MediaPlayer.PlayingState){stop();root.endSmoke()}}}
+    Timer {id:dragCapture;interval:500;onTriggered:{
+        let first=songTable.itemAtIndex(0);let index=root.sidebarPlaylistRows.findIndex(p=>p.local);let target=playlistList.itemAtIndex(index)
+        if(!first||!target){Qt.exit(23);return}
+        let a=first.mapToItem(null,25,10);let b=target.mapToItem(null,target.width/2,target.height/2)
+        if(!backend.smokeDrag(a.x,a.y,b.x,b.y)){Qt.exit(24);return}
+        backend.selectPlaylist(Number(root.sidebarPlaylistRows[index].ordinal),root.sidebarPlaylistRows[index].name)
+        if(root.trackRows.length!==1){Qt.exit(25);return}
+        capturePopup.start()
+    }}
+    Timer{
+        id:albumCaptionSmoke;interval:120;repeat:true;property int ticks:0;property bool geometryChecked:false;property int readyTicks:0
+        onTriggered:{
+            ticks++
+            if(ticks>150){console.error("Album caption timeout",Object.keys(root.albumThumbs).length,facetGrid.contentY);Qt.exit(250);return}
+            if(!facetGrid.visible||!root.facetRows.length)return
+            if(!geometryChecked){
+                const tile=facetGrid.itemAtIndex(0);if(!tile)return
+                if(tile.coverRect.width!==tile.coverRect.height||tile.titleCaption.width!==tile.coverRect.width||tile.artistCaption.width!==tile.coverRect.width||tile.titleCaption.font.bold||tile.artistCaption.font.bold||tile.artistCaption.text!==(tile.modelData.detail||"Artiste inconnu")||tile.titleCaption.text!==tile.modelData.name||tile.artistCaption.y+tile.artistCaption.height>tile.contentItem.height+0.5||tile.artistCaption.y<=tile.titleCaption.y+tile.titleCaption.height){Qt.exit(251);return}
+                if(backend.smokeCaptureMode==="album-caption-reference"&&Math.abs(tile.coverRect.width-186)>1){Qt.exit(252);return}
+                geometryChecked=true
+                if(backend.smokeCaptureMode!=="album-caption-reference"&&backend.smokeCaptureMode!=="album-caption-geometry"){
+                    const first=root.facetRows.findIndex(r=>r.name!=="Inconnu"&&r.name.length>0)
+                    const cols=Math.max(1,Math.floor(facetGrid.width/facetGrid.cellWidth))
+                    if(first>=0)facetGrid.positionViewAtIndex(Math.min(root.facetRows.length-1,Math.ceil(first/cols)*cols+cols),GridView.Beginning)
+                }
+            }
+            let visible=0,covers=0
+            for(let i=0;i<root.facetRows.length;i++){let entry=facetGrid.itemAtIndex(i);if(entry&&entry.mapToItem(facetGrid,0,0).y>=-1&&entry.mapToItem(facetGrid,0,entry.height).y<=facetGrid.height+1){visible++;if(entry.coverImage.status===Image.Ready)covers++}}
+            if(backend.smokeCaptureMode==="album-caption-geometry"){stop();root.endSmoke();return}
+            const needed=backend.smokeCaptureMode==="album-caption-reference"?2:backend.smokeCaptureMode==="album-caption-small"?3:5
+            if(visible>0&&covers>=Math.min(needed,visible))readyTicks++;else readyTicks=0
+            if(readyTicks>=4){stop();root.endSmoke()}
+        }
+    }
+    Timer{
+        id:sidecarCapture;interval:120;repeat:true;property int ticks:0;property bool refreshed:false
+        onTriggered:{
+            ticks++
+            const covers=Object.values(root.albumThumbs).filter(v=>v.startsWith("data:image/png"))
+            if(covers.length===3){
+                if(refreshed){stop();root.endSmoke()}
+                else{refreshed=true;backend.refreshArtwork()}
+            }else if(ticks>100){console.error("Sidecar thumbnail refresh failed",JSON.stringify(Object.keys(root.albumThumbs)));Qt.exit(103)}
+        }
+    }
+    Timer {id:thumbCapture;interval:100;repeat:true;onTriggered:{if(Object.values(root.albumThumbs).some(v=>v.startsWith("data:image/png"))){stop();capturePopup.start()}}}
+    Timer {id:coverCapture;interval:800;repeat:false;onTriggered:{if(coverImage.status!==Image.Ready){Qt.exit(17);return}root.endSmoke()}}
+    Timer {id:capturePopup; interval:500; repeat:false; onTriggered:root.endSmoke()}
+    Timer {
+        id: playbackCheck; repeat:true; interval:150
+        onTriggered: {
+            root.playbackTestTicks++
+            if (root.playbackTestTicks % 7 === 0)
+                backend.smokeLog("phase="+root.playbackTestPhase+" state="+player.playbackState+" pos="+player.position+" duration="+player.duration+" seek="+player.seekable+" error="+player.errorString+" status="+player.mediaStatus)
+            if (root.playbackTestTicks > 65) {
+                backend.smokeLog("Playback test timeout")
+                Qt.exit(4); return
+            }
+            if (root.playbackTestPhase===0 && player.playbackState===MediaPlayer.PlayingState && player.position>100 && player.duration>=2500 && player.seekable) {
+                player.pause(); root.playbackTestPhase=1
+            } else if (root.playbackTestPhase===1 && player.playbackState===MediaPlayer.PausedState) {
+                player.position=1500; root.masterVolume=0.35; root.playbackTestPhase=2
+            } else if (root.playbackTestPhase===2 && Math.abs(player.position-1500)<300 && Math.abs(root.masterVolume-0.35)<0.01) {
+                player.play(); root.playbackTestPhase=3
+            } else if (root.playbackTestPhase===3 && player.playbackState===MediaPlayer.PlayingState && player.position>1600) {
+                player.pause(); root.playbackTestPhase=4
+            } else if (root.playbackTestPhase===4 && player.playbackState===MediaPlayer.PausedState) {
+                playbackCheck.stop(); console.log("ROCKDOCK_QT_SILENT_PLAY_PAUSE_SEEK_VOLUME_OK"); root.endSmoke()
+            }
+        }
+    }
+    property var appendSources:[]
+    property bool appendIsFolder:false
+    property bool appendCopy:false
+    property string appendMediaParent:""
+    property string appendMediaName:"RockDock Media"
+    FileDialog {
+        id: appendFilePicker; title:"Choisir les fichiers audio à ajouter"
+        fileMode:FileDialog.OpenFiles
+        nameFilters:["Fichiers audio (*.mp3 *.flac *.wav *.m4a *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)","Tous les fichiers (*)"]
+        onAccepted:{root.appendSources=selectedFiles.map(v=>v.toString());root.appendIsFolder=false;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open()}
+    }
+    FolderDialog {
+        id:appendFolderPicker;title:"Choisir un dossier à ajouter à la bibliothèque"
+        onAccepted:{
+            root.appendSources=[selectedFolder.toString()]
+            root.appendBrowsedSource=currentFolder.toString()
+            root.appendSourceError="";root.appendIsFolder=true;appendConfirm.open()
+        }
+    }
+    Dialog {
+        id:appendConfirm;anchors.centerIn:parent;title:"Ajouter à la bibliothèque actuelle";modal:true;width:Math.min(570,root.width-30)
+        popupType:Popup.Item
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{
+            root.appendCopy=backend.copyMode;root.appendMediaParent=backend.mediaParent;root.appendMediaName=backend.mediaName
+            appendRemember.checked=false;standardButton(Dialog.Ok).text="Ajouter";standardButton(Dialog.Cancel).text="Annuler"
+            if(root.appendIsFolder)appendSourceField.text=backend.displayLocalPath(root.appendSources[0]||"")
+        }
+        ColumnLayout{
+            width:appendConfirm.availableWidth
+            Label{visible:root.appendIsFolder;text:"Dossier exact à ajouter (sous-dossiers inclus)";font.bold:true;Layout.fillWidth:true}
+            TextField{id:appendSourceField;visible:root.appendIsFolder;Layout.fillWidth:true;selectByMouse:true;placeholderText:"Chemin absolu du dossier"}
+            Label{
+                visible:root.appendIsFolder&&root.appendBrowsedSource.length>0&&backend.displayLocalPath(root.appendBrowsedSource)!==appendSourceField.text
+                text:"Dossier affiché dans le sélecteur : "+backend.displayLocalPath(root.appendBrowsedSource)
+                Layout.fillWidth:true;wrapMode:Text.WrapAnywhere
+            }
+            RowLayout{
+                Layout.fillWidth:true;visible:root.appendIsFolder
+                Button{
+                    visible:root.appendBrowsedSource.length>0&&backend.displayLocalPath(root.appendBrowsedSource)!==appendSourceField.text
+                    text:"Utiliser plutôt le dossier affiché"
+                    onClicked:appendSourceField.text=backend.displayLocalPath(root.appendBrowsedSource)
+                }
+                Button{text:"↑ Dossier parent";enabled:backend.parentLocalPath(appendSourceField.text).length>0;onClicked:appendSourceField.text=backend.parentLocalPath(appendSourceField.text)}
+            }
+            Label{visible:root.appendSourceError.length>0;text:root.appendSourceError;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text}
+            Label{text:"Comment conserver les fichiers audio ?";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            ButtonGroup{id:appendModeGroup}
+            RadioButton{text:"Référencer les fichiers à leur emplacement actuel";checked:!root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=false}
+            RadioButton{text:"Copier et organiser les nouveaux fichiers";checked:root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=true}
+            GridLayout{
+                columns:2;Layout.fillWidth:true;enabled:root.appendCopy
+                Label{text:"Dossier parent"}
+                RowLayout{Layout.fillWidth:true
+                    TextField{Layout.fillWidth:true;text:root.appendMediaParent;readOnly:true}
+                    Button{text:"Choisir…";onClicked:{root.mediaPickerContext="append";mediaParentPicker.open()}}
+                }
+                Label{text:"Dossier médias"}
+                TextField{Layout.fillWidth:true;text:root.appendMediaName;onTextEdited:root.appendMediaName=text}
+                Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Nouveau lot dans "+root.appendMediaName+"/Ajouts/Lot-…/Artiste/Album"}
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les fichiers déjà présents sont ignorés. Les originaux, les listes de lecture et les fichiers existants restent intacts. La copie vérifie les octets et n’écrase jamais un dossier."}
+            CheckBox{id:appendRemember;text:"Mémoriser ce choix dans les préférences"}
+        }
+        onAccepted:{
+            if(root.appendIsFolder){
+                root.appendSources=[appendSourceField.text.trim()]
+                if(!backend.validImportFolder(root.appendSources[0])){
+                    root.appendSourceError="Choisissez un dossier local existant, non symbolique."
+                    Qt.callLater(function(){appendConfirm.open()});return
+                }
+            }
+            root.appendSourceError=""
+            if(appendRemember.checked)backend.saveFilePreferences(root.appendCopy,root.appendMediaParent,root.appendMediaName)
+            if(root.appendCopy){
+                if(root.appendIsFolder)backend.appendManagedFolder(root.appendSources[0],root.appendMediaParent,root.appendMediaName)
+                else backend.appendManagedFiles(JSON.stringify(root.appendSources),root.appendMediaParent,root.appendMediaName)
+            }else if(root.appendIsFolder)backend.appendFolder(root.appendSources[0]);else backend.appendFiles(JSON.stringify(root.appendSources))
+        }
+    }
+    FolderDialog {
+        id: folderPicker
+        title: "Choisir le dossier de musique à importer"
+        onAccepted: {
+            root.chosenSource = selectedFolder.toString(); root.browsedSource=currentFolder.toString()
+            root.folderSourceError="";root.operation = "folder"
+            root.importCopy=backend.copyMode;root.importMediaParent=backend.mediaParent;root.importMediaName=backend.mediaName
+            rememberMode.checked=false; folderImportOptions.open()
+        }
+    }
+    FolderDialog {
+        id: mediaParentPicker
+        title: "Choisir le dossier parent des médias Wapititune"
+        onAccepted: {
+            if(root.mediaPickerContext==="preferences") root.prefParent=selectedFolder.toString()
+            else if(root.mediaPickerContext==="append")root.appendMediaParent=selectedFolder.toString()
+            else root.importMediaParent=selectedFolder.toString()
+        }
+    }
+    Dialog {
+        id:folderImportOptions
+        popupType: Popup.Item
+        title:"Ajouter le dossier à la bibliothèque"
+        anchors.centerIn:parent; modal:true; standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{
+            standardButton(Dialog.Cancel).text="Annuler";standardButton(Dialog.Ok).text="Continuer"
+            importSourceField.text=backend.displayLocalPath(root.chosenSource)
+        }
+        ColumnLayout {
+            width:Math.min(560,root.width-50); spacing:8
+            Label{text:"Dossier exact à importer (sous-dossiers inclus)";font.bold:true;Layout.fillWidth:true}
+            TextField{id:importSourceField;Layout.fillWidth:true;selectByMouse:true;placeholderText:"Chemin absolu du dossier"}
+            Label{
+                visible:root.browsedSource.length>0&&backend.displayLocalPath(root.browsedSource)!==importSourceField.text
+                text:"Dossier affiché dans le sélecteur : "+backend.displayLocalPath(root.browsedSource)
+                Layout.fillWidth:true;wrapMode:Text.WrapAnywhere
+            }
+            RowLayout{
+                Layout.fillWidth:true
+                Button{
+                    id:useBrowsedFolder
+                    visible:root.browsedSource.length>0&&backend.displayLocalPath(root.browsedSource)!==importSourceField.text
+                    text:"Utiliser plutôt le dossier affiché"
+                    onClicked:importSourceField.text=backend.displayLocalPath(root.browsedSource)
+                }
+                Button{text:"↑ Dossier parent";enabled:backend.parentLocalPath(importSourceField.text).length>0;onClicked:importSourceField.text=backend.parentLocalPath(importSourceField.text)}
+            }
+            Label{visible:root.folderSourceError.length>0;text:root.folderSourceError;wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label { text:"Comment conserver les fichiers audio ?";font.bold:true }
+            ButtonGroup { id:importModeGroup }
+            RadioButton { text:"Référencer les fichiers à leur emplacement actuel"; checked:!root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=false }
+            Label { text:"Aucune copie. Wapititune conserve des liens vers votre musique."; wrapMode:Text.WordWrap; Layout.fillWidth:true; leftPadding:26 }
+            RadioButton { text:"Copier et organiser les fichiers dans un nouveau dossier Wapititune"; checked:root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=true }
+            GridLayout {
+                columns:2; Layout.fillWidth:true; enabled:root.importCopy
+                Label { text:"Dossier parent"; }
+                RowLayout { Layout.fillWidth:true; TextField { Layout.fillWidth:true;text:root.importMediaParent;readOnly:true }
+                    Button { text:"Choisir…";onClicked:{root.mediaPickerContext="import";mediaParentPicker.open()} } }
+                Label { text:"Nouveau dossier"; }
+                TextField { Layout.fillWidth:true; text:root.importMediaName; onTextEdited:root.importMediaName=text }
+            }
+            Label { text:"Les originaux restent toujours intacts. La copie vérifie l’espace, les collisions et les octets avant publication. Aucun dossier existant n’est écrasé.";wrapMode:Text.WordWrap; Layout.fillWidth:true }
+            CheckBox {id:rememberMode;text:"Mémoriser ce choix dans les préférences"}
+        }
+        onAccepted:{
+            root.chosenSource=importSourceField.text.trim()
+            if(!backend.validImportFolder(root.chosenSource)){
+                root.folderSourceError="Choisissez un dossier local existant, non symbolique."
+                Qt.callLater(function(){folderImportOptions.open()});return
+            }
+            root.folderSourceError=""
+            if(rememberMode.checked) backend.saveFilePreferences(root.importCopy,root.importMediaParent,root.importMediaName)
+            saveCatalog.open()
+        }
+    }
+    FileDialog {
+        id:itlPicker; title:"Choisir une COPIE de bibliothèque iTunes (.itl)"
+        nameFilters:["Bibliothèque iTunes (*.itl)"]
+        onAccepted:{
+            root.chosenSource=selectedFile.toString();root.operation="itl"
+            root.itlOldPrefix="";root.itlNewRoot="";itlOptions.open()
+        }
+    }
+    FolderDialog {
+        id:itlRootPicker;title:"Choisir le dossier Linux correspondant"
+        onAccepted:root.itlNewRoot=selectedFolder.toString()
+    }
+    Dialog {
+        id:itlOptions;title:root.operation==="xml"?"Importer une copie XML":"Importer ITL (expérimental)";anchors.centerIn:parent
+        popupType:Popup.Item;modal:true;width:620;standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{standardButton(Dialog.Cancel).text="Annuler";reviewLocationsAfterImport.checked=root.operation==="itl"}
+        ColumnLayout {
+            width:570;spacing:10
+            Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.operation==="xml"?"Import d’un export XML iTunes dans un nouveau catalogue local. Les métadonnées, identifiants, listes et dates de l’export restent la référence ; aucun fichier audio ni appareil n’est modifié.":"Lecture seule d’une copie ITL 12.10.11.2. Vérifiée sur une bibliothèque vide et un exemple réel de 19 pistes; votre bibliothèque reste à comparer. La synchronisation est bloquée pour ces identités expérimentales."}
+            CheckBox{id:reviewLocationsAfterImport;text:"Examiner les anciens emplacements après l’import";checked:root.operation==="itl"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le nouveau catalogue conserve les chemins d’origine. L’étape d’association permet plusieurs règles, vérifie la présence des fichiers et demande confirmation. Aucun média n’est copié ni ouvert."}
+        }
+        onAccepted:saveCatalog.open()
+    }
+    FileDialog {
+        id: xmlPicker
+        title: "Choisir un export iTunes XML"
+        nameFilters: ["Bibliothèque XML (*.xml)", "Tous les fichiers (*)"]
+        onAccepted:{root.chosenSource=selectedFile.toString();root.operation="xml";root.itlOldPrefix="";root.itlNewRoot="";itlOptions.open()}
+    }
+    property var recentLibraryRows:backend.recentLibraries.length?JSON.parse(backend.recentLibraries):[]
+    property string newLibraryName:""
+    property int librarySmokePhase:0
+    Connections{
+        target:backend
+        function onLibraryChooserRequestedChanged(){
+            if(backend.libraryChooserRequested){root.startupModifierProbe=false;Qt.callLater(function(){if(backend.libraryChooserRequested)libraryChooser.open()})}
+        }
+    }
+    Dialog{
+        id:libraryChooser;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(445,root.height-35)
+        title:"Choisir une bibliothèque"
+        onRejected:backend.dismissLibraryChooser()
+        ColumnLayout{
+            anchors.fill:parent;spacing:8
+            Label{text:"Bibliothèques récentes";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
+            Label{visible:root.recentLibraryRows.length===0;text:"Aucune bibliothèque récente. Créez-en une ou ouvrez un catalogue existant.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            ListView{
+                id:recentLibraryList;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.recentLibraryRows
+                delegate:ItemDelegate{
+                    required property var modelData;width:ListView.view.width;height:56;enabled:modelData.available
+                    contentItem:ColumnLayout{
+                        Label{text:"♫  "+modelData.name;Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight}
+                        Label{text:modelData.path+(modelData.available?"":" · introuvable");Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.7;font.pixelSize:12}
+                    }
+                    onClicked:{libraryChooser.close();backend.openCatalog(modelData.path)}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            GridLayout{
+                columns:2;Layout.fillWidth:true
+                Button{text:"Ouvrir une autre…";Layout.fillWidth:true;onClicked:{libraryChooser.close();catalogPicker.open()}}
+                Button{text:"Créer une bibliothèque vide…";Layout.fillWidth:true;onClicked:{libraryChooser.close();newLibraryDialog.open()}}
+                Button{text:"Importer un dossier…";Layout.fillWidth:true;onClicked:{libraryChooser.close();folderPicker.open()}}
+                Button{text:"Importer XML…";Layout.fillWidth:true;onClicked:{libraryChooser.close();xmlPicker.open()}}
+                Button{text:"Importer une copie ITL…";Layout.fillWidth:true;onClicked:{libraryChooser.close();itlPicker.open()}}
+                Button{text:"Annuler";Layout.fillWidth:true;onClicked:{libraryChooser.close();backend.dismissLibraryChooser()}}
+            }
+            Label{text:"Chaque bibliothèque a son propre catalogue. Les fichiers audio et les bibliothèques d’origine restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+        }
+    }
+    Dialog{
+        id:newLibraryDialog;anchors.centerIn:parent;modal:true;width:Math.min(480,root.width-30);title:"Créer une bibliothèque vide"
+        onOpened:{emptyLibraryName.text="Ma bibliothèque";emptyLibraryName.selectAll();emptyLibraryName.forceActiveFocus()}
+        ColumnLayout{
+            width:newLibraryDialog.availableWidth
+            Label{text:"Nom de la bibliothèque";font.bold:true}
+            TextField{id:emptyLibraryName;Layout.fillWidth:true;maximumLength:128;selectByMouse:true}
+            Label{text:"Un nouveau catalogue local sera créé, sans effacer ni modifier une bibliothèque existante.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:newLibraryDialog.close()}
+                Button{text:"Créer…";enabled:emptyLibraryName.text.trim().length>0;onClicked:{root.newLibraryName=emptyLibraryName.text.trim();root.operation="empty";newLibraryDialog.close();saveCatalog.open()}}
+            }
+        }
+    }
+    FileDialog {
+        id: catalogPicker
+        title: "Ouvrir une bibliothèque Wapititune"
+        nameFilters: ["Catalogue SQLite (*.sqlite *.db)", "Tous les fichiers (*)"]
+        onAccepted: { backend.openCatalog(selectedFile.toString()); root.deviceView = false }
+    }
+    FileDialog {
+        id: saveCatalog
+        title: "Créer une nouvelle bibliothèque Wapititune"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "sqlite"
+        nameFilters: ["Catalogue SQLite (*.sqlite)"]
+        onAccepted: {
+            if (root.operation === "folder") {
+                if(root.importCopy) backend.importManagedFolder(root.chosenSource,selectedFile.toString(),root.importMediaParent,root.importMediaName)
+                else backend.importFolder(root.chosenSource, selectedFile.toString())
+            }
+            else if(root.operation==="empty")backend.createEmptyCatalog(selectedFile.toString(),root.newLibraryName)
+            else if(root.operation==="itl"){
+                root.locationReviewAfterOpen=reviewLocationsAfterImport.checked;backend.importItl(root.chosenSource,selectedFile.toString(),"","")
+            }
+            else if(root.operation==="xml"){
+                root.locationReviewAfterOpen=reviewLocationsAfterImport.checked;backend.importXmlMapped(root.chosenSource,selectedFile.toString(),"","")
+            }
+            else if (root.operation === "bridge") backend.bridgeImport(root.bridgeSource, root.bridgeSnapshot, selectedFile.toString())
+            root.deviceView = false
+        }
+    }
+    Dialog{
+        id:optimizeSearchDialog;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30)
+        title:"Optimiser la recherche de cette bibliothèque";standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{standardButton(Dialog.Ok).text="Optimiser";standardButton(Dialog.Cancel).text="Annuler"}
+        Label{width:optimizeSearchDialog.availableWidth;wrapMode:Text.WordWrap;text:"Met à niveau uniquement l’index de métadonnées du catalogue Wapititune ouvert. Aucun fichier audio n’est lu, copié ou modifié. L’ITL, les XML d’origine et les listes restent intacts."}
+        onAccepted:backend.optimizeSearch()
+    }
+    property string importPlaylistSource:""
+    property var playlistImportReport:backend.playlistImportReport.length?JSON.parse(backend.playlistImportReport):({})
+    function previewImportedPlaylist(source){
+        root.importPlaylistSource=source;allowSameName.checked=false;backend.previewPlaylistXml(source);importPlaylistReview.open()
+    }
+    FileDialog{
+        id:importPlaylistPicker;title:"Importer une liste de lecture XML dans la bibliothèque ouverte";nameFilters:["Liste XML (*.xml)"]
+        onAccepted:root.previewImportedPlaylist(selectedFile.toString())
+    }
+    Dialog{
+        id:importPlaylistReview;anchors.centerIn:parent;modal:true;width:Math.min(800,root.width-30);height:Math.min(600,root.height-40)
+        title:"Vérifier la liste de lecture XML"
+        Connections{target:backend
+            function onStatusChanged(){if(backend.status.startsWith("Liste XML disponible dans le catalogue local"))importPlaylistReview.close()}
+        }
+        ColumnLayout{
+            anchors.fill:parent;spacing:8
+            Label{font.bold:true;Layout.fillWidth:true;text:root.playlistImportReport.name||"Lecture de la copie XML…"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.playlistImportReport.member_count!==undefined?root.playlistImportReport.matching+" / "+root.playlistImportReport.member_count+" occurrences concordantes · "+root.playlistImportReport.unresolved+" non résolues":backend.status}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:root.playlistImportReport.member_count!==undefined;text:root.playlistImportReport.namespace_verified?"Même bibliothèque : identité persistante et métadonnées vérifiées. Aucun fichier audio copié.":"Bibliothèque d’origine différente ou non vérifiée. Import bloqué.";color:root.playlistImportReport.namespace_verified?root.palette.text:"#bb5544"}
+            ListView{
+                Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.playlistImportReport.rows||[]
+                delegate:ItemDelegate{
+                    required property var modelData
+                    width:ListView.view.width;implicitHeight:40
+                    text:(Number(modelData.position)+1)+". "+(modelData.title||"[Absent]")+" — "+(modelData.artist||"")+"  ·  "+(modelData.status==="exact_pid_and_metadata"?"✓ ID persistant et métadonnées":modelData.status)
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{visible:(root.playlistImportReport.member_count||0)>200;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Aperçu limité à 200 lignes (erreurs d’abord). Tous les membres sont contrôlés avant import."}
+            CheckBox{id:allowSameName;visible:(root.playlistImportReport.duplicate_names||0)>0&&root.playlistImportReport.replay_ordinal===null;text:"Créer une liste distincte malgré le même nom"}
+            Label{visible:root.playlistImportReport.replay_ordinal!==null&&root.playlistImportReport.replay_ordinal!==undefined;text:"Cette liste a déjà été importée : elle sera rouverte, pas dupliquée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.75}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Fermer";onClicked:importPlaylistReview.close()}
+                Button{id:applyPlaylistButton;text:"Importer dans la bibliothèque";enabled:!backend.busy&&root.playlistImportReport.eligible===true&&(!allowSameName.visible||allowSameName.checked)
+                    onClicked:backend.applyPlaylistXml(root.importPlaylistSource,root.playlistImportReport.review_token,allowSameName.checked)}
+            }
+        }
+    }
+    property int exportPlaylistOrdinal:-1
+    function exportPlaylist(ordinal){root.exportPlaylistOrdinal=ordinal;savePlaylistXml.open()}
+    FileDialog{
+        id:savePlaylistXml;title:"Exporter une copie de liste XML (iTunes peut créer un doublon)";fileMode:FileDialog.SaveFile
+        defaultSuffix:"xml";nameFilters:["Liste XML (*.xml)"]
+        onAccepted:backend.exportPlaylistXml(root.exportPlaylistOrdinal,selectedFile.toString())
+    }
+    FileDialog {
+        id: saveXml
+        title: "Exporter une copie XML (pas un fichier ITL binaire)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "xml"
+        nameFilters: ["Bibliothèque XML (*.xml)"]
+        onAccepted: backend.exportXml(selectedFile.toString())
+    }
+    FileDialog {
+        id: bridgeXml
+        title: "Choisir la copie XML de la bibliothèque"
+        nameFilters: ["Bibliothèque XML (*.xml)"]
+        onAccepted: root.bridgeSource = selectedFile.toString()
+    }
+    FileDialog {
+        id: bridgeJson
+        title: "Choisir un instantané JSON normalisé (hors ligne)"
+        nameFilters: ["Instantané JSON (*.json)"]
+        onAccepted: root.bridgeSnapshot = selectedFile.toString()
+    }
+
+    Dialog {
+        id:preferences;popupType:Popup.Item;width:Math.min(root.width-40,730);height:Math.min(root.height-40,540)
+        anchors.centerIn:parent;title:"Préférences";modal:true
+        onOpened:{
+            root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
+            root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
+            root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
+            prefsTabs.currentIndex=0
+        }
+        ColumnLayout{
+            anchors.fill:parent;spacing:8
+            TabBar{
+                id:prefsTabs;Layout.fillWidth:true
+                TabButton{text:"Général";icon.name:"preferences-system"}
+                TabButton{text:"Lecture";icon.name:"media-playback-start"}
+                TabButton{text:"Partage";enabled:false}
+                TabButton{text:"Télécharg.";enabled:false}
+                TabButton{text:"Store";enabled:false}
+                TabButton{text:"Restrictions"}
+                TabButton{text:"Appareils"}
+                TabButton{text:"Avancé"}
+            }
+            StackLayout{
+                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
+                        TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
+                    Item{Layout.preferredHeight:8}
+                    Label{text:"Affichage de la bibliothèque";font.bold:true}
+                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
+                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
+                    RowLayout{
+                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
+                        ComboBox{
+                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
+                            textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
+                            onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
+                        }
+                    }
+                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Lecture de la musique locale";font.bold:true}
+                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
+                        Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
+                        Label{text:Math.round(root.prefVolume*100)+" %"}}
+                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
+                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+                    CheckBox{text:"Fondu enchaîné";enabled:false}
+                    CheckBox{text:"Amélioration du son";enabled:false}
+                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
+                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Item{Layout.fillHeight:true}
+                }
+                Label{text:"Partage Apple non pris en charge"}
+                Label{text:"Téléchargements automatiques non pris en charge"}
+                Label{text:"Aucun Apple Store; bibliothèque locale uniquement"}
+                ColumnLayout{
+                    Label{text:"Restrictions";font.bold:true}
+                    CheckBox{text:"Contrôle parental par classification";enabled:false}
+                    CheckBox{text:"Restreindre l’accès au Store";checked:true;enabled:false}
+                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Appareils et sécurité";font.bold:true}
+                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
+                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
+                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
+                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
+                    RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
+                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
+                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
+                        TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
+                    ButtonGroup{id:prefMode}
+                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
+                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
+                    Label{text:"Les originaux restent intacts. L’ajout à une bibliothèque existante référence les fichiers; la copie gérée est disponible à la création d’une nouvelle bibliothèque.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                    Label{text:"Bibliothèque actuelle";font.bold:true}
+                    TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
+                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
+                }
+            }
+            Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:preferences.close()}
+                Button{text:"OK";onClicked:{
+                    if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
+                        root.masterVolume=root.prefVolume;preferences.close()
+                    }else root.prefError=backend.status
+                }}
+            }
+        }
+    }
+    header: Item {
+        id:chromeHeader
+        implicitHeight:transportBar.implicitHeight+(root.localMenuVisible?mainMenus.implicitHeight:0)
+        ToolBar {
+        id:transportBar; anchors.top:parent.top;width:parent.width;height:implicitHeight
+        implicitHeight: 62
+        MouseArea {
+            id:transportDragArea;anchors.fill:parent;acceptedButtons:Qt.LeftButton
+            // Behind the controls: buttons, search, seek and volume retain
+            // their own mouse events. Blank transport space moves the window.
+            onPressed:{if(backend.smokeCapture.length)root.smokeTransportDrags++;root.startSystemMove()}
+            onDoubleClicked:root.toggleMaximized()
+        }
+        RowLayout {
+            id:transportContents
+            anchors.fill: parent; anchors.margins: 6; spacing: root.width<1250?3:6
+            ToolButton {id:recoverLocalMenu;text:"☰";visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:"Afficher les menus";ToolTip.text:"Afficher les menus (Ctrl+M)";onClicked:root.menuPreference="window"}
+            ToolButton { text: "⏮"; enabled: root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.stepTrack(-1); ToolTip.text:"Morceau précédent" }
+            ToolButton { text: player.playbackState===MediaPlayer.PlayingState ? "Ⅱ" : "▶"; enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.togglePlay(); ToolTip.text:"Lecture / pause" }
+            ToolButton { text: "⏭"; enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.stepTrack(1); ToolTip.text:"Morceau suivant" }
+            Slider { Layout.minimumWidth:50;Layout.preferredWidth:root.width<1000?55:root.width<1250?70:105; from:0; to:1; value:root.masterVolume; onMoved:{root.masterVolume=value;volumeSave.restart()}
+                ToolTip.text:"Volume" }
+            Item { id:transportSpacerLeft;Layout.fillWidth: true }
+            Rectangle {
+                Layout.minimumWidth:150;Layout.preferredWidth:root.width<1000?180:root.width<1250?220:390; Layout.preferredHeight: 43; Layout.maximumHeight:43; Layout.alignment:Qt.AlignVCenter; radius: 5
+                color: root.palette.base; border.color: root.palette.mid
+                RowLayout {
+                    anchors.fill:parent;anchors.margins:4;spacing:5
+                    Rectangle {
+                        Layout.preferredWidth:34;Layout.preferredHeight:34
+                        visible:root.playingTrackId.length>0;clip:true
+                        color:root.palette.alternateBase;radius:3
+                        Image{id:nowPlayingArt;anchors.fill:parent;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false}
+                        Label{anchors.centerIn:parent;visible:nowPlayingArt.status!==Image.Ready;text:"♫";font.pixelSize:17;color:root.palette.mid}
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth:true;Layout.fillHeight:true;spacing:1
+                        // Original vector silhouette, not an Apple mark. It adapts
+                        // to the current palette and exists only in idle state.
+                        Item{
+                            id:idleElkContainer
+                            Layout.fillWidth:true;Layout.preferredHeight:34
+                            visible:!backend.busy&&root.playingTrackId.length===0&&root.playingTitle.length===0
+                        Canvas {
+                            id:idleElk
+                            anchors.centerIn:parent;width:65;height:34
+                            property color ink:root.palette.text
+                            Accessible.role:Accessible.Graphic
+                            Accessible.name:"Wapititune, silhouette de wapiti"
+                            onInkChanged:requestPaint()
+                            onVisibleChanged:if(visible)requestPaint()
+                            onPaint:{
+                                const c=getContext("2d")
+                                c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,width,height)
+                                c.scale(width/64,height/36)
+                                c.strokeStyle=ink;c.fillStyle=ink;c.lineCap="round";c.lineJoin="round"
+                                function antler(){
+                                    c.lineWidth=2.3;c.beginPath()
+                                    c.moveTo(26,18);c.quadraticCurveTo(21,10,16,7);c.quadraticCurveTo(11,4,5,5);c.stroke()
+                                    c.lineWidth=1.8;c.beginPath()
+                                    c.moveTo(9,5);c.quadraticCurveTo(5,3,5,1)
+                                    c.moveTo(12,5);c.quadraticCurveTo(13,2,12,1)
+                                    c.moveTo(17,8);c.quadraticCurveTo(19,4,18,1)
+                                    c.moveTo(20,10);c.quadraticCurveTo(15,10,11,11)
+                                    c.moveTo(24,14);c.quadraticCurveTo(26,10,24,6);c.stroke()
+                                }
+                                antler();c.save();c.translate(64,0);c.scale(-1,1);antler();c.restore()
+                                // Upright antlered head, long ears and narrow muzzle.
+                                c.beginPath();c.moveTo(27,15);c.quadraticCurveTo(32,13,37,15)
+                                c.lineTo(41,14);c.quadraticCurveTo(47,11,51,13)
+                                c.quadraticCurveTo(48,18,40,21);c.lineTo(39,27)
+                                c.quadraticCurveTo(37,33,32,35);c.quadraticCurveTo(27,33,25,27)
+                                c.lineTo(24,21);c.quadraticCurveTo(16,18,13,13)
+                                c.quadraticCurveTo(17,11,23,14);c.closePath();c.fill()
+                            }
+                            HoverHandler{id:elkHover}
+                            ToolTip.visible:elkHover.hovered
+                            ToolTip.text:"Wapititune"
+                        }
+                        }
+                        Label { visible:!idleElkContainer.visible;Layout.alignment:Qt.AlignHCenter; text: backend.busy ? "Opération en cours…" : root.playingTitle.length ? root.playingTitle + " · " + root.playingArtist : "Wapititune · "+(backend.libraryName||"Bibliothèque musicale"); color:root.palette.text; elide:Text.ElideRight; Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter }
+                        ProgressBar { Layout.fillWidth:true;Layout.preferredHeight:9; visible:backend.busy; indeterminate:true }
+                        RowLayout{
+                            Layout.fillWidth:true;Layout.preferredHeight:12;spacing:3
+                            visible:!backend.busy&&player.source.toString().length>0
+                            Label{text:root.timeText(player.position);font.pixelSize:10;opacity:0.8}
+                            Slider {Layout.fillWidth:true;Layout.preferredHeight:12;enabled:player.seekable;from:0;to:Math.max(1,player.duration);value:player.position;onMoved:player.position=value}
+                            Label{text:"−"+root.timeText(Math.max(0,player.duration-player.position));font.pixelSize:10;opacity:0.8}
+                        }
+                    }
+                }
+            }
+            Item { id:transportSpacerRight;Layout.fillWidth: true }
+            ToolButton{text:"⤨";checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:"Lecture aléatoire par morceaux"}
+            ToolButton{text:root.repeatMode==="one"?"↻¹":"↻";checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?"Répéter un morceau":root.repeatMode==="all"?"Répéter tous les morceaux":"Répétition désactivée"}
+            ToolButton{text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");ToolTip.text:"File d’attente";onClicked:queuePopup.open()}
+            TextField {
+                id: searchBox; Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
+                placeholderText: "Rechercher…"; selectByMouse: true;maximumLength:512
+                ToolTip.visible:searchBox.hovered&&searchBox.text.length===0;ToolTip.text:"Titre, artiste, album, compositeur, genre… Utilisez des guillemets pour une phrase exacte.";
+                Keys.onEscapePressed:{text="";debounce.stop();backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
+                onTextChanged: debounce.restart()
+            }
+            ToolButton{
+                id:windowMinimize;text:"−";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
+                Accessible.name:"Réduire la fenêtre";ToolTip.text:"Réduire";onClicked:root.showMinimized()
+                contentItem:Text{text:windowMinimize.text;color:root.palette.buttonText;font.pixelSize:20;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+            }
+            ToolButton{
+                id:windowMaximize;text:root.windowMaximized?"❐":"□";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
+                Accessible.name:root.windowMaximized?"Restaurer la fenêtre":"Agrandir la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()
+                contentItem:Text{text:windowMaximize.text;color:root.palette.buttonText;font.pixelSize:17;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+            }
+            ToolButton{
+                id:windowClose;text:"×";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
+                Accessible.name:"Fermer la fenêtre";ToolTip.text:"Fermer";onClicked:root.close()
+                contentItem:Text{text:windowClose.text;color:root.palette.buttonText;font.pixelSize:23;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+            }
+        }
+    }
+        ResizeGrip{id:topWindowGrip;x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
+        ResizeGrip{x:0;y:0;width:8;height:8;resizeEdges:Qt.TopEdge|Qt.LeftEdge;cursorShape:Qt.SizeFDiagCursor}
+        ResizeGrip{x:parent.width-8;y:0;width:8;height:8;resizeEdges:Qt.TopEdge|Qt.RightEdge;cursorShape:Qt.SizeBDiagCursor}
+        ResizeGrip{x:0;y:8;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.LeftEdge;cursorShape:Qt.SizeHorCursor}
+        ResizeGrip{x:parent.width-5;y:8;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
+        MenuBar { id:mainMenus; anchors.top:transportBar.bottom; width:parent.width;visible:root.localMenuVisible
+        Menu {
+            title: "Fichier"; width:410
+            Menu {
+                title:"Nouveau"; width:275
+                Action {text:"Bibliothèque vide…";enabled:!backend.busy;onTriggered:newLibraryDialog.open()}
+                Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:backend.catalog.length>0;onTriggered:root.playlistName("new")}
+                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:backend.catalog.length>0;onTriggered:root.openSmartDialog(null,"")}
+                Action {text:"Dossier de listes de lecture…";enabled:backend.catalog.length>0;onTriggered:root.openFolderDialog("createFolder",null,"")}
+                Action{text:"Liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.directRecommendations()}
+            }
+            MenuSeparator {}
+            Action {text:"Ajouter des fichiers à la bibliothèque…";shortcut:"Ctrl+O";enabled:!backend.busy&&backend.catalog.length>0;onTriggered:appendFilePicker.open()}
+            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!backend.busy;onTriggered:if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
+            Menu {
+                title:"Bibliothèque";width:380
+                Action {text:"Changer de bibliothèque…";enabled:!backend.busy;onTriggered:libraryChooser.open()}
+                Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!backend.busy;onTriggered:folderPicker.open()}
+                Action {text:"Ouvrir une bibliothèque…";enabled:!backend.busy;onTriggered:catalogPicker.open()}
+                Action {text:"Importer une liste / bibliothèque XML…";enabled:!backend.busy;onTriggered:xmlPicker.open()}
+                Action {text:"Importer une copie ITL (expérimental)…";enabled:!backend.busy;onTriggered:itlPicker.open()}
+                Action{text:"Afficher les doublons…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("duplicates")}
+                Action{text:"Repérer les références introuvables…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("locations")}
+                Action{text:"Associer les emplacements des morceaux…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
+                Action {text:"Optimiser la recherche…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:optimizeSearchDialog.open()}
+                Action {text:"Importer une liste de lecture XML…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:importPlaylistPicker.open()}
+                Action {text:"Exporter la liste de lecture XML…";enabled:backend.selectedOrdinal>=0&&!backend.busy;onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
+                Action {text:"Exporter la bibliothèque XML…";enabled:!backend.busy&&backend.catalog.length>0;onTriggered:saveXml.open()}
+                MenuSeparator {}
+                Action {text:"Organiser la bibliothèque…";enabled:false}
+            }
+            Menu {
+                title:"Appareils";width:295
+                Action {text:"Gestion des appareils";onTriggered:root.openDevice()}
+                Action {text:"Synchroniser";enabled:false}
+                Action {text:"Sauvegarder";enabled:false}
+                Action {text:"Restaurer à partir d’une sauvegarde";enabled:false}
+            }
+            MenuSeparator {}
+            Action {text:"Quitter";shortcut:StandardKey.Quit;onTriggered:root.close()}
+        }
+        Menu {
+            title:"Édition";width:310
+            Action{text:"Sélectionner les morceaux affichés";enabled:root.activeTracks.length>0&&!root.deviceView;onTriggered:root.selectDisplayed()}
+
+            Action {text:"Annuler la modification de liste";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
+            Action {text:"Annuler le dernier retrait de morceaux…";enabled:!!root.removalUndo.batch&&!backend.busy;onTriggered:root.openTrackRemovalUndo()}
+            Action {text:"Rétablir";enabled:false}
+            MenuSeparator {}
+            Action {text:"Renommer la liste…";enabled:backend.localEditable;onTriggered:root.playlistName("rename")}
+            Action{text:"Déplacer la liste vers un dossier…";enabled:backend.localEditable;onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
+            Action {text:"Retirer la liste du catalogue…";enabled:backend.localEditable;onTriggered:deletePlaylistDialog.open()}
+            MenuSeparator {}
+            Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:root.currentRow!==null;onTriggered:root.openTrackInfo()}
+            MenuSeparator {}
+            Action {text:"Préférences…";shortcut:"Ctrl+,";onTriggered:preferences.open()}
+        }
+        Menu {
+            title:"Morceau";width:350
+            Action{text:"Créer une liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.directRecommendations()}
+            Action{text:"Options des recommandations…";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.openRecommendations()}
+            MenuSeparator {}
+            Action {text:"Lire";enabled:root.currentRow!==null;onTriggered:root.chooseAndPlay(root.activeIndex)}
+            Action {text:"Lire ensuite";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(true)}
+            Action {text:"Ajouter à la file d’attente";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(false)}
+            Action{text:"Afficher dans l’explorateur de fichiers";enabled:root.selectedRows().length===1;onTriggered:root.openSelectedMediaDirectory()}
+            MenuSeparator {}
+            Action {text:"Ajouter à une liste de lecture…";enabled:root.currentRow!==null&&root.editablePlaylists.length>0;onTriggered:addTrackDialog.open()}
+            Action {text:"Copier la liste en liste locale…";enabled:backend.selectedPlaylist;onTriggered:root.playlistName("copy")}
+            Action {text:"Retirer de la liste";enabled:backend.localEditable&&root.currentRow!==null;onTriggered:root.removeSelectedMembers()}
+            Action {text:"Supprimer de la bibliothèque…";enabled:root.selectedRows().length>0&&!backend.busy&&!root.deviceView;onTriggered:root.openTrackRemoval()}
+        }
+        Menu {
+            title:"Affichage";width:310
+            Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
+            Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
+            MenuSeparator {}
+            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.facetView&&!root.deviceView;onTriggered:{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}
+            MenuSeparator {}
+            Menu {
+                title:"Afficher comme";width:225
+                Action {text:"Artistes";onTriggered:root.browse("artists","Artistes")}
+                Action {text:"Albums";onTriggered:root.browse("albums","Albums")}
+                Action {text:"Morceaux";onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("tracks","Morceaux")}
+                Action {text:"Liste de lecture";enabled:backend.selectedPlaylist;onTriggered:root.choosePlaylistPresentation("playlist")}
+                Action {text:"Genres";onTriggered:root.browse("genres","Genres")}
+                Action {text:"Compositeurs";onTriggered:root.browse("composers","Compositeurs")}
+            }
+            Menu {
+                title:"Navigateur par colonnes";width:300
+                Action {text:root.columnBrowser?"Masquer le navigateur par colonnes":"Afficher le navigateur par colonnes";enabled:backend.catalog.length>0;onTriggered:root.toggleColumnBrowser()}
+            }
+            Action {text:"Ordre de la liste de lecture";enabled:backend.selectedPlaylist;onTriggered:backend.sortTracks("position")}
+            Action{text:"Actualiser les pochettes locales";enabled:backend.catalog.length>0;onTriggered:backend.refreshArtwork()}
+            Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;onTriggered:root.showSystemLists=!root.showSystemLists}
+            MenuSeparator {}
+            Action {text:"Bibliothèque";onTriggered:root.browse("tracks","Morceaux")}
+            Action {text:"Gestion des appareils";onTriggered:root.openDevice()}
+        }
+        Menu {
+            title:"Contrôles";width:275
+            Action {text:"Reprendre le dernier morceau";enabled:backend.resumeAvailable;onTriggered:root.resumeBookmarked()}
+            Action {text:"Lire / Pause";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.togglePlay()}
+            Action {text:"Précédent";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(-1)}
+            Action {text:"Suivant";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(1)}
+            MenuSeparator {}
+            Action {text:"Augmenter le volume";enabled:root.masterVolume<1;onTriggered:{root.masterVolume=Math.min(1,root.masterVolume+0.1);volumeSave.restart()}}
+            Action {text:"Réduire le volume";enabled:root.masterVolume>0;onTriggered:{root.masterVolume=Math.max(0,root.masterVolume-0.1);volumeSave.restart()}}
+            Action {text:"Sourdine";checkable:true;checked:audio.muted;onTriggered:audio.muted=!audio.muted}
+            MenuSeparator {}
+            Menu {title:"Lecture aléatoire";width:220;Action{text:"Désactivée";checkable:true;checked:!root.shuffleMode;onTriggered:root.setShuffle(false)} Action {text:"Par morceaux";checkable:true;checked:root.shuffleMode;onTriggered:root.setShuffle(true)} Action {text:"Par albums";enabled:false}}
+            Menu {title:"Répéter";width:240;Action{text:"Désactivé";checkable:true;checked:root.repeatMode==="off";onTriggered:root.repeatMode="off"} Action{text:"Un morceau";checkable:true;checked:root.repeatMode==="one";onTriggered:root.repeatMode="one"} Action{text:"Tous les morceaux";checkable:true;checked:root.repeatMode==="all";onTriggered:root.repeatMode="all"}}
+        }
+        Menu {
+            title:"Compte";width:300
+            Action {text:"Wapititune · bibliothèque locale";enabled:false}
+            Action {text:"Aucun compte Apple requis ou connecté";enabled:false}
+        }
+        Menu {
+            title:"Aide";width:250
+            Action {text:"À propos de Wapititune";onTriggered:about.open()}
+        }
+    }
+    }
+
+    Dialog {
+        id: about
+        anchors.centerIn: parent
+        title: "À propos de Wapititune"; modal: true
+        standardButtons: Dialog.Ok
+        Label {
+            width: 420; wrapMode: Text.WordWrap
+            text: "Wapititune · Qt6 + Rust\n\nConçu par Marc-André Legault et développé avec l’assistance des outils d’IA d’OpenAI : ChatGPT, Codex et Dot.\n\nLicence AGPLv3 uniquement. Projet indépendant, non affilié à Apple."
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill:parent; spacing:0
+        ToolBar {
+            Layout.fillWidth:true; implicitHeight:39
+            RowLayout {
+                anchors.fill:parent; anchors.leftMargin:9;anchors.rightMargin:9
+                ToolButton { text:"‹";enabled:root.navBack.length>0;onClicked:root.navStep(true);ToolTip.text:"Reculer" }
+                ToolButton { text:"›";enabled:root.navForward.length>0;onClicked:root.navStep(false);ToolTip.text:"Avancer" }
+                ComboBox { model:["Musique"]; Layout.preferredWidth:145 }
+                ToolButton { text:"▣"; onClicked:root.openDevice(); ToolTip.visible:hovered; ToolTip.text:"Gestion des appareils" }
+                Item { Layout.fillWidth:true }
+                ToolButton { text:"Bibliothèque"; checked:!root.deviceView; checkable:true; onClicked:root.openLibrary() }
+                Item { Layout.fillWidth:true }
+            }
+        }
+        RowLayout {
+        Layout.fillWidth:true; Layout.fillHeight:true; spacing: 0
+        Rectangle {
+            Layout.preferredWidth: 220; Layout.fillHeight: true;visible:!root.deviceView
+            color: root.palette.alternateBase
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 10; spacing: 7
+                Label { text: "BIBLIOTHÈQUE"; font.bold: true; color: root.palette.mid; topPadding:7 }
+                Repeater {
+                    model:[
+                        {kind:"recent",title:"Ajouts récents",icon:"◷"},
+                        {kind:"artists",title:"Artistes",icon:"♙"},
+                        {kind:"albums",title:"Albums",icon:"◉"},
+                        {kind:"tracks",title:"Morceaux",icon:"♫"},
+                        {kind:"genres",title:"Genres",icon:"♪"},
+                        {kind:"composers",title:"Compositeurs",icon:"♩"}
+                    ]
+                    delegate:ItemDelegate {
+                        required property var modelData
+                        Layout.fillWidth:true; implicitHeight:29
+                        text:modelData.icon+"  "+modelData.title
+                        highlighted:!root.deviceView && backend.heading===modelData.title
+                        onClicked:root.browse(modelData.kind,modelData.title)
+                    }
+                }
+                ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:"▣  Clips vidéo"; enabled:false }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Label { text:"LISTES DE LECTURE"; font.bold:true; color:root.palette.mid; Layout.fillWidth:true }
+                    ToolButton {text:"+";enabled:backend.catalog.length>0;ToolTip.text:"Nouvelle liste ou nouveau dossier";onClicked:newEntryMenu.popup()}
+                }
+                ListView {
+                    id:playlistList
+                    Layout.fillHeight: true; Layout.fillWidth: true; clip: true
+                    model: root.sidebarPlaylistRows
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        width: ListView.view.width; implicitHeight:29
+                        text: (modelData.folder?(root.collapsedPlaylistFolders["o:"+modelData.ordinal]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(modelData.folder?"":" · "+modelData.count)
+                        leftPadding:12+Math.min(8,modelData.depth||0)*13
+                        highlighted: !root.deviceView && backend.selectedOrdinal===Number(modelData.ordinal)
+                        DropArea {
+                            anchors.fill:parent;keys:["rockdock-track"];enabled:modelData.editable&&!modelData.folder&&!modelData.smart
+                            onDropped:function(drop){if(drop.source&&drop.source.trackIds){backend.appendTracks(Number(modelData.ordinal),JSON.stringify(drop.source.trackIds));drop.acceptProposedAction()}}
+                            Rectangle{anchors.fill:parent;visible:parent.containsDrag;color:"transparent";border.color:root.palette.highlight;border.width:2}
+                        }
+                        onClicked:if(modelData.folder)root.togglePlaylistFolder(modelData.ordinal);else root.openPlaylist(Number(modelData.ordinal),modelData.name)
+                        TapHandler{acceptedButtons:Qt.RightButton;onTapped:{root.playlistContextRow=modelData;playlistContextMenu.popup()}}
+                    }
+                    ScrollBar.vertical: ScrollBar {}
+                }
+                Label { text: "APPAREILS"; font.bold: true; color: root.palette.mid }
+                ItemDelegate {
+                    Layout.fillWidth: true; text: "Gestion des appareils"; highlighted: root.deviceView
+                    onClicked:root.openDevice()
+                }
+                Label { text: root.usbStatus; color: root.palette.mid; font.pixelSize: 12 }
+            }
+        }
+        Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.palette.mid }
+        StackLayout {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            currentIndex: root.deviceView ? 1 : 0
+            Item {
+                id:libraryMediaPane
+                Layout.fillWidth: true; Layout.fillHeight: true
+                ColumnLayout{
+                    anchors.fill:parent;spacing:4
+                RowLayout {
+                    id:mediaHeading
+                    Layout.fillWidth: true; Layout.margins: 18;visible:!root.artistView;spacing:16
+                    Rectangle{
+                        id:playlistMosaic
+                        visible:root.playlistArtworkMode;Layout.preferredWidth:80;Layout.preferredHeight:80
+                        color:root.palette.alternateBase;clip:true
+                        Label{anchors.centerIn:parent;text:"♫";font.pixelSize:34;color:root.palette.mid;visible:root.playlistRealCovers.length===0}
+                        Repeater{
+                            model:root.playlistRealCovers
+                            delegate:Image{
+                                required property string modelData;required property int index
+                                readonly property int n:root.playlistRealCovers.length
+                                x:n===1?0:n===3?(index===0?0:parent.width/2):index%2*parent.width/2
+                                y:n<=2?0:n===3?(index===2?parent.height/2:0):Math.floor(index/2)*parent.height/2
+                                width:n===1?parent.width:parent.width/2
+                                height:n<=2||(n===3&&index===0)?parent.height:parent.height/2
+                                source:modelData;fillMode:Image.PreserveAspectCrop;cache:false
+                            }
+                        }
+                    }
+                    ColumnLayout{
+                        Layout.fillWidth:true;spacing:3
+                        Label{text:backend.heading;font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{visible:backend.selectedPlaylist;text:root.playlistSubtitle();Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.7}
+                    }
+                    Label{visible:!!root.currentRecommendation;text:root.currentRecommendation?.source==="local"?"Métadonnées locales":"ListenBrainz";font.pixelSize:11}
+                    ComboBox{id:recommendationSize;visible:!!root.currentRecommendation;model:[25,50,75,100];currentIndex:Math.max(0,model.indexOf(root.currentRecommendation?.limit||25));Layout.preferredWidth:70;ToolTip.text:"Nombre maximum de morceaux"}
+                    Button{text:"Actualiser";visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
+                    Button{text:"Lire";visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
+                    ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?"Afficher comme morceaux":"Afficher comme liste avec pochettes";onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
+                    Label { visible:backend.experimentalItl;text:"ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE";font.bold:true;color:root.palette.mid }
+                }
+                RowLayout {
+                    Layout.fillWidth:true;Layout.fillHeight:true;spacing:0;visible:root.artistView
+                    Rectangle {
+                        Layout.preferredWidth:root.width<1000?185:260;Layout.fillHeight:true;color:root.palette.base
+                        ListView {
+                            id:artistNames;anchors.fill:parent;clip:true;model:root.facetRows
+                            header:Label{width:artistNames.width;height:34;text:"Artistes";font.bold:true;leftPadding:15;verticalAlignment:Text.AlignVCenter}
+                            delegate:ItemDelegate {
+                                required property var modelData
+                                width:artistNames.width;height:48
+                                highlighted:modelData.key===root.selectedArtistKey
+                                onClicked:root.chooseArtist(modelData.key,0)
+                                contentItem:RowLayout{
+                                    spacing:10
+                                    Rectangle{width:32;height:32;radius:16;color:root.palette.alternateBase;Label{anchors.centerIn:parent;text:"♫";color:root.palette.mid}}
+                                    Label{Layout.fillWidth:true;text:modelData.name;elide:Text.ElideRight;color:modelData.key===root.selectedArtistKey?root.palette.highlightedText:root.palette.text}
+                                    Label{text:modelData.count;color:modelData.key===root.selectedArtistKey?root.palette.highlightedText:root.palette.mid;rightPadding:6}
+                                }
+                            }
+                            ScrollBar.vertical:ScrollBar{}
+                        }
+                    }
+                    Rectangle { Layout.preferredWidth:1;Layout.fillHeight:true;color:root.palette.mid }
+                    ColumnLayout{
+                        Layout.fillWidth:true;Layout.fillHeight:true;Layout.margins:16;spacing:5
+                        Label{text:root.artistDetail.artist===undefined?"Choisissez un artiste":root.artistDetail.artist||"Inconnu";font.pixelSize:24;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{text:(root.artistDetail.album_count||0)+((root.artistDetail.album_count===1)?" album":" albums")+" · "+(root.artistDetail.library_count||0)+" morceaux";color:root.palette.mid}
+                        ListView{
+                            id:artistList;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.artistEntries
+                            delegate:Item{
+                                required property var modelData
+                                width:artistList.width;height:modelData.kind==="album"?75:25
+                                Loader{
+                                    anchors.fill:parent;sourceComponent:modelData.kind==="album"?artistAlbumHeader:artistTrackDelegate
+                                    property var itemData:modelData
+                                }
+                            }
+                            ScrollBar.vertical:ScrollBar{}
+                        }
+                        RowLayout{
+                            visible:(root.artistDetail.library_count||0)>500
+                            Button{text:"← Précédent";enabled:(root.artistDetail.offset||0)>0;onClicked:root.chooseArtist(root.selectedArtistKey,Math.max(0,(root.artistDetail.offset||0)-500))}
+                            Label{text:(root.artistDetail.offset||0)+1+"–"+((root.artistDetail.offset||0)+root.artistTracks.length)}
+                            Button{text:"Suivant →";enabled:(root.artistDetail.offset||0)+root.artistTracks.length<(root.artistDetail.library_count||0);onClicked:root.chooseArtist(root.selectedArtistKey,(root.artistDetail.offset||0)+500)}
+                        }
+                    }
+                }
+                Component{
+                    id:artistAlbumHeader
+                    RowLayout{
+                        id:artistAlbumRoot
+                        property var entry:parent?parent.itemData:({})
+                        anchors.fill:parent;anchors.topMargin:9;anchors.bottomMargin:9;spacing:12
+                        Component.onCompleted:if(entry.representative)backend.requestThumbnail(entry.representative)
+                        Connections{target:backend;function onThumbEpochChanged(){if(entry.representative)backend.requestThumbnail(entry.representative)}}
+                        Rectangle{
+                            Layout.preferredWidth:56;Layout.preferredHeight:56;color:root.palette.alternateBase;clip:true
+                            Image{id:artistCover;anchors.fill:parent;source:root.albumThumbs[artistAlbumRoot.entry.representative]||"";fillMode:Image.PreserveAspectCrop;cache:false}
+                            Label{anchors.centerIn:parent;text:"◉";visible:artistCover.status!==Image.Ready;color:root.palette.mid}
+                        }
+                        ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||"Album inconnu";elide:Text.ElideRight;Layout.fillWidth:true}
+                            Label{text:(artistAlbumRoot.entry.genre||"")+(artistAlbumRoot.entry.year?" · "+artistAlbumRoot.entry.year:"");color:root.palette.mid}}
+                        Label{text:(artistAlbumRoot.entry.count||0)+" morceaux";color:root.palette.mid;rightPadding:8}
+                    }
+                }
+                Component{
+                    id:artistTrackDelegate
+                    Rectangle{
+                        id:artistTrackRoot
+                        property var entry:parent?parent.itemData:({})
+                        property var row:entry.row||({})
+                        color:root.isRowSelected(row,entry.index)?root.palette.highlight:root.palette.base
+                        RowLayout{
+                            anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
+                            Label{text:artistTrackRoot.row.track_number||"";Layout.preferredWidth:30;color:root.isRowSelected(artistTrackRoot.row,artistTrackRoot.entry.index)?root.palette.highlightedText:root.palette.mid;horizontalAlignment:Text.AlignRight}
+                            Label{text:artistTrackRoot.row.title||"";Layout.fillWidth:true;elide:Text.ElideRight;color:root.isRowSelected(artistTrackRoot.row,artistTrackRoot.entry.index)?root.palette.highlightedText:root.palette.text}
+                            Label{
+                                text:{let ms=artistTrackRoot.row.duration_ms;return ms==null?"":Math.floor(Math.round(ms/1000)/60)+":"+("0"+Math.round(ms/1000)%60).slice(-2)}
+                                color:root.isRowSelected(artistTrackRoot.row,artistTrackRoot.entry.index)?root.palette.highlightedText:root.palette.text
+                            }
+                        }
+                        TapHandler{acceptedModifiers:Qt.NoModifier
+                            onTapped:root.selectTracks(artistTrackRoot.entry.index,"single")
+                            onDoubleTapped:root.chooseAndPlay(artistTrackRoot.entry.index)
+                        }
+                        TapHandler{acceptedModifiers:Qt.ControlModifier;onTapped:root.selectTracks(artistTrackRoot.entry.index,"toggle")}
+                        TapHandler{acceptedModifiers:Qt.ShiftModifier;onTapped:root.selectTracks(artistTrackRoot.entry.index,"range")}
+                        TapHandler{acceptedButtons:Qt.RightButton;onTapped:{if(!root.isRowSelected(artistTrackRoot.row,artistTrackRoot.entry.index))root.selectTracks(artistTrackRoot.entry.index,"single");else root.artistSelectedIndex=artistTrackRoot.entry.index;trackMenu.popup()}}
+                    }
+                }
+                Rectangle {
+                    Layout.fillWidth:true;Layout.fillHeight:true;visible:root.facetView&&!root.artistView
+                    color:backend.mediaCategory==="albums"?root.palette.base:"transparent"
+                    GridView {
+                        id:facetGrid;anchors.fill:parent;clip:true
+                        property bool albumMode:backend.mediaCategory==="albums"
+                        // Legacy album browser: 186 px square with 24 px
+                        // horizontal gutter at normal scale. On narrow panes
+                        // the square and both captions shrink together.
+                        cellWidth:albumMode?Math.min(210,Math.max(80,width)):170
+                        cellHeight:albumMode?cellWidth+42:190
+                        model:root.facetRows
+                        delegate:ItemDelegate {
+                            id:facetTile;required property var modelData
+                            property alias coverRect:albumCoverRect
+                            property alias coverImage:albumArt
+                            property alias titleCaption:albumTitleCaption
+                            property alias artistCaption:albumArtistCaption
+                            property bool albumMode:facetGrid.albumMode
+                            width:albumMode?facetGrid.cellWidth:162;height:albumMode?facetGrid.cellHeight:182
+                            leftPadding:albumMode?12:6;rightPadding:albumMode?12:6;topPadding:albumMode?8:6;bottomPadding:albumMode?8:6
+                            background:Rectangle{color:facetTile.albumMode?(facetTile.hovered?root.palette.alternateBase:root.palette.base):root.palette.base}
+                            Accessible.name:albumMode?(modelData.name+" · "+(modelData.detail||"Artiste inconnu")):modelData.name
+                            ToolTip.visible:hovered;ToolTip.delay:700;ToolTip.text:albumMode?(modelData.name+"\n"+(modelData.detail||"Artiste inconnu")):modelData.name
+                            Component.onCompleted:if(albumMode)backend.requestThumbnail(modelData.representative||"")
+                            Connections{target:backend;function onThumbEpochChanged(){if(facetTile.albumMode)backend.requestThumbnail(modelData.representative||"")}}
+                            contentItem:Column {
+                                spacing:facetTile.albumMode?2:6
+                                Rectangle {
+                                    id:albumCoverRect;width:facetTile.albumMode?parent.width:134;height:width;radius:2;color:root.palette.alternateBase;clip:true
+                                    Image {id:albumArt;anchors.fill:parent;source:facetTile.albumMode?(root.albumThumbs[modelData.representative]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                                    Label {anchors.centerIn:parent;visible:albumArt.status!==Image.Ready;text:backend.mediaCategory==="artists"?"♙":facetTile.albumMode?"◉":"♫";font.pixelSize:42;color:root.palette.mid}
+                                }
+                                Item{width:parent.width;height:4;visible:facetTile.albumMode}
+                                Label {
+                                    id:albumTitleCaption;width:facetTile.albumMode?parent.width:145;height:facetTile.albumMode?17:implicitHeight
+                                    text:modelData.name;elide:Text.ElideRight;wrapMode:Text.NoWrap;maximumLineCount:1
+                                    font.bold:!facetTile.albumMode;font.pixelSize:facetTile.albumMode?13:root.font.pixelSize
+                                    color:root.palette.text;verticalAlignment:Text.AlignVCenter
+                                }
+                                Label {
+                                    id:albumArtistCaption;width:facetTile.albumMode?parent.width:145;height:facetTile.albumMode?17:implicitHeight
+                                    text:facetTile.albumMode?(modelData.detail||"Artiste inconnu"):(modelData.detail.length?modelData.detail+" · ":"")+modelData.count+" morceaux"
+                                    elide:Text.ElideRight;wrapMode:Text.NoWrap;maximumLineCount:1;font.bold:false;font.pixelSize:facetTile.albumMode?12:root.font.pixelSize
+                                    color:facetTile.albumMode?root.palette.text:root.palette.mid;opacity:facetTile.albumMode?0.76:1;verticalAlignment:Text.AlignVCenter
+                                }
+                            }
+                            onClicked:root.openFacet(backend.mediaCategory,modelData.key,modelData.secondary,modelData.name)
+                        }
+                        ScrollBar.vertical:ScrollBar{}
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true;Layout.preferredHeight:175;Layout.minimumHeight:160;Layout.maximumHeight:190;Layout.fillHeight:false;visible:root.columnBrowser&&!root.facetView;spacing:2
+                    Repeater {
+                        model:root.columnDimensions
+                        delegate:GroupBox {
+                            id:columnPane
+                            required property var modelData
+                            title:modelData.name;Layout.fillWidth:true;Layout.fillHeight:true
+                            property int offset:0
+                            property var dataPage:({})
+                            function reload(){if(root.columnBrowser&&backend.catalog.length)dataPage=JSON.parse(backend.columnGroups(modelData.key,JSON.stringify(root.earlierColumns(modelData.key)),offset))}
+                            Connections {target:root;function onColumnRefreshChanged(){columnPane.offset=0;columnPane.reload()}}
+                            Connections {target:backend;function onRowsChanged(){if(root.columnBrowser)columnPane.reload()}}
+                            Component.onCompleted:reload()
+                            ColumnLayout {
+                                anchors.fill:parent;spacing:2
+                                ItemDelegate {text:"Tous";Layout.fillWidth:true;implicitHeight:24;highlighted:!root.columnFilters.hasOwnProperty(columnPane.modelData.key);onClicked:root.pickColumn(columnPane.modelData.key,null)}
+                                ListView {
+                                    Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:columnPane.dataPage.rows||[]
+                                    delegate:ItemDelegate {
+                                        required property var modelData
+                                        width:ListView.view.width;implicitHeight:24
+                                        text:modelData.name+(columnPane.modelData.key==="album"&&modelData.secondary?" · "+modelData.secondary:"")
+                                        highlighted:root.columnFilters[columnPane.modelData.key]===modelData.key&&(columnPane.modelData.key!=="album"||root.columnFilters.album_artist===modelData.secondary)
+                                        onClicked:root.pickColumn(columnPane.modelData.key,modelData)
+                                    }
+                                    ScrollBar.vertical:ScrollBar{}
+                                }
+                                RowLayout {
+                                    Layout.fillWidth:true
+                                    ToolButton{text:"‹";enabled:columnPane.offset>0;onClicked:{columnPane.offset-=100;columnPane.reload()}}
+                                    Label{Layout.fillWidth:true;text:String(columnPane.dataPage.count||0);horizontalAlignment:Text.AlignHCenter}
+                                    ToolButton{text:"›";enabled:columnPane.offset+100<(columnPane.dataPage.count||0);onClicked:{columnPane.offset+=100;columnPane.reload()}}
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible:!root.facetView&&!root.playlistArtworkMode
+                    Layout.fillWidth:true;Layout.preferredHeight:24;clip:true;color:root.palette.alternateBase
+                    RowLayout {
+                        x:14-songTable.contentX;y:0;width:root.tableContentWidth-24;height:parent.height;spacing:5
+                        Repeater{model:root.visibleTableColumns;delegate:SortHeader{required property var modelData;key:modelData.key;label:modelData.label}}
+                        Item{Layout.fillWidth:true}
+                    }
+                    TapHandler{acceptedButtons:Qt.RightButton;onTapped:viewOptions.open()}
+                }
+                ListView {
+                    id: songTable
+                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; visible:!root.facetView
+                    model: root.trackRows
+                    Keys.priority:Keys.BeforeItem
+                    Keys.onPressed:function(event){root.handleSongKey(event)}
+                    contentWidth:root.playlistArtworkMode?width:root.tableContentWidth;flickableDirection:root.playlistArtworkMode?Flickable.VerticalFlick:Flickable.HorizontalAndVerticalFlick
+                    delegate: Rectangle {
+                        id: rowItem
+                        required property var modelData; required property int index
+                        width:root.playlistArtworkMode?ListView.view.width:root.tableContentWidth;height:root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)
+                        color: root.isRowSelected(modelData,index) ? root.palette.highlight : (root.playlistArtworkMode?root.palette.base:index % 2 ? root.palette.alternateBase : root.palette.base)
+                        function requestCover(){if(root.playlistArtworkMode&&modelData.track_id)backend.requestThumbnail(modelData.track_id)}
+                        Component.onCompleted:requestCover()
+                        Connections{target:root;function onPlaylistArtworkModeChanged(){rowItem.requestCover()}}
+                        Connections{target:backend;function onThumbEpochChanged(){rowItem.requestCover()}}
+                        Loader{anchors.fill:parent;sourceComponent:root.playlistArtworkMode?playlistArtworkRow:denseTrackRow}
+                        Component{id:playlistArtworkRow
+                        RowLayout{
+                            anchors.fill:parent;anchors.leftMargin:18;anchors.rightMargin:18;spacing:12
+                            readonly property color ink:root.isRowSelected(rowItem.modelData,rowItem.index)?root.palette.highlightedText:root.palette.text
+                            Rectangle{
+                                Layout.preferredWidth:43;Layout.preferredHeight:43;color:root.palette.alternateBase;clip:true
+                                Image{id:rowArt;anchors.fill:parent;source:root.playlistArtworkMode?(root.albumThumbs[rowItem.modelData.track_id]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                                Label{anchors.centerIn:parent;text:"♫";visible:rowArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:18}
+                            }
+                            Label{text:(root.playingTrackId===rowItem.modelData.track_id&&player.playbackState!==MediaPlayer.StoppedState?"▶ ":"")+(rowItem.modelData.title||"");color:parent.ink;Layout.fillWidth:true;Layout.minimumWidth:90;elide:Text.ElideRight}
+                            Label{text:rowItem.modelData.artist||"";color:parent.ink;Layout.preferredWidth:Math.max(105,rowItem.width*0.16);elide:Text.ElideRight}
+                            Label{text:rowItem.modelData.album||"";color:parent.ink;Layout.preferredWidth:Math.max(100,rowItem.width*0.14);elide:Text.ElideRight}
+                            Label{visible:rowItem.width>770;text:rowItem.modelData.year||"";color:parent.ink;Layout.preferredWidth:45}
+                            Label{visible:rowItem.width>900;text:rowItem.modelData.genre||"";color:parent.ink;Layout.preferredWidth:90;elide:Text.ElideRight}
+                            Label{text:root.timeText(rowItem.modelData.duration_ms);color:parent.ink;Layout.preferredWidth:43;horizontalAlignment:Text.AlignRight}
+                        }}
+                        Rectangle{visible:root.playlistArtworkMode;anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:1;color:root.palette.mid;opacity:0.22}
+                        Component{id:denseTrackRow
+                        RowLayout{
+                            anchors.fill:parent;anchors.leftMargin:14;anchors.rightMargin:10;spacing:5
+                            Repeater{
+                                model:root.visibleTableColumns
+                                delegate:Label{
+                                    required property var modelData
+                                    visible:root.columnVisible(modelData.key)
+                                    Layout.preferredWidth:root.columnWidth(modelData.key);Layout.minimumWidth:root.columnWidth(modelData.key);Layout.maximumWidth:root.columnWidth(modelData.key)
+                                    color:root.isRowSelected(rowItem.modelData,rowItem.index)?root.palette.highlightedText:root.palette.text
+                                    elide:Text.ElideRight;font.bold:modelData.key==="title"&&rowItem.ListView.isCurrentItem
+                                    text:{
+                                        const r=rowItem.modelData;let key=modelData.key
+                                        if(key==="duration")return r.duration_ms==null?"":root.timeText(r.duration_ms)
+                                        if(key==="rating")return r.rating==null?"":"★".repeat(Math.round(Math.min(100,r.rating)/20))+"☆".repeat(5-Math.round(Math.min(100,r.rating)/20))
+                                        if(key==="plays")return r.play_count==null?"":String(r.play_count)
+                                        if(key==="date_added"||key==="last_played")return r[key]==null?"":String(r[key]).slice(0,10)
+                                        if(key==="size")return r.size==null?"":(Number(r.size)/1048576).toFixed(2)+" Mio"
+                                        if(key==="bit_rate")return r.bit_rate==null?"":String(r.bit_rate)+" kb/s"
+                                        if(key==="sample_rate")return r.sample_rate==null?"":String(r.sample_rate)+" Hz"
+                                        if(key==="title"&&root.playingTrackId===r.track_id&&player.playbackState!==MediaPlayer.StoppedState)return (player.playbackState===MediaPlayer.PlayingState?"▶ ":"Ⅱ ")+r.title
+                                        return r[key]==null?"":String(r[key])
+                                    }
+                                }
+                            }
+                            Item{Layout.fillWidth:true}
+                        }}
+                        Rectangle{
+                            id:trackDrag; width:150;height:28;z:100;visible:dragHandler.active&&root.editablePlaylists.length>0
+                            color:root.palette.highlight
+                            property var trackIds:[]
+                            Drag.active:false
+                            Drag.keys:["rockdock-track"]
+                            Drag.source:trackDrag
+                            Drag.hotSpot.x:10;Drag.hotSpot.y:10
+                            Label{anchors.centerIn:parent;text:trackDrag.trackIds.length>1?trackDrag.trackIds.length+" morceaux":modelData.title;color:root.palette.highlightedText;elide:Text.ElideRight;width:parent.width-8}
+                        }
+                        DragHandler {
+                            id:dragHandler;target:trackDrag;enabled:root.editablePlaylists.length>0;acceptedButtons:Qt.LeftButton
+                            onActiveChanged:{
+                                if(active){songTable.currentIndex=index;trackDrag.trackIds=root.isRowSelected(modelData,index)?root.selectedRows().map(r=>r.track_id):[modelData.track_id];trackDrag.Drag.active=true}
+                                else{trackDrag.Drag.drop();trackDrag.Drag.active=false;trackDrag.x=0;trackDrag.y=0}
+                            }
+                        }
+                        TapHandler {
+                            acceptedModifiers:Qt.NoModifier
+                            onTapped:root.selectTracks(index,"single")
+                            onDoubleTapped: root.chooseAndPlay(index)
+                        }
+                        TapHandler{acceptedModifiers:Qt.ControlModifier;onTapped:root.selectTracks(index,"toggle")}
+                        TapHandler{acceptedModifiers:Qt.ShiftModifier;onTapped:root.selectTracks(index,"range")}
+                        TapHandler { acceptedButtons:Qt.RightButton; onTapped:{if(!root.isRowSelected(modelData,index))root.selectTracks(index,"single");else songTable.currentIndex=index;trackMenu.popup()} }
+                    }
+                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.horizontal:ScrollBar{}
+                }
+                RowLayout {
+                    Layout.fillWidth: true; Layout.margins: 12
+                    Button { text: "← Précédent"; enabled: backend.canPrevious; onClicked: backend.previous() }
+                    Button { text: "Suivant →"; enabled: backend.canNext; onClicked: backend.next() }
+                    Label{visible:backend.pageCount>1;text:"Page"}
+                    SpinBox{visible:backend.pageCount>1;from:1;to:Math.max(1,backend.pageCount);value:backend.pageIndex+1;editable:true;onValueModified:backend.goToPage(value-1)}
+                    Label{visible:backend.pageCount>1;text:"/ "+backend.pageCount}
+                    Item { Layout.fillWidth: true }
+                    Label { text: backend.catalog.length ? "" : "Ajoutez de la musique via le menu Fichier."; color: root.palette.mid }
+                }
+                }
+                DropArea{
+                    id:externalMediaDrop;anchors.fill:parent;z:40
+                    enabled:!root.deviceView&&!backend.busy&&backend.catalog.length>0
+                    onEntered:function(drag){if(drag.hasUrls&&(drag.supportedActions&Qt.CopyAction))drag.accept(Qt.CopyAction);else drag.accepted=false}
+                    onDropped:function(drop){
+                        drop.accepted=false
+                        if(!drop.hasUrls||!(drop.supportedActions&Qt.CopyAction))return
+                        if(backend.appendDroppedPaths(JSON.stringify(drop.urls.map(u=>u.toString()))))drop.accept(Qt.CopyAction)
+                    }
+                    Rectangle{
+                        anchors.fill:parent;visible:externalMediaDrop.containsDrag
+                        color:"transparent";border.width:3;border.color:root.palette.highlight
+                        Label{
+                            anchors.centerIn:parent;padding:12
+                            text:backend.copyMode?"Déposer pour copier dans la bibliothèque":"Déposer pour référencer dans la bibliothèque"
+                            color:root.palette.highlightedText
+                            background:Rectangle{color:root.palette.highlight;radius:5}
+                        }
+                    }
+                }
+            }
+            Pane {
+                Layout.fillWidth:true; Layout.fillHeight:true
+                ColumnLayout {
+                    anchors.fill:parent; spacing:12
+                    RowLayout {
+                        Layout.fillWidth:true
+                        Label { text:"Gestion des appareils"; font.pixelSize:24; font.bold:true }
+                        Item { Layout.fillWidth:true }
+                        Label { text:"●  "+root.usbStatus; color: root.palette.mid }
+                    }
+                    RowLayout {
+                        Layout.fillWidth:true;Layout.fillHeight:true; spacing:18
+                        ColumnLayout {
+                            Layout.preferredWidth:190;Layout.alignment:Qt.AlignTop
+                            Label { text:"RÉGLAGES"; font.bold:true }
+                            Repeater {
+                                model:[{label:"Résumé",key:"summary"},{label:"Musique",key:"music"},{label:"Films"},{label:"Séries TV"},{label:"Podcasts"},{label:"Livres audio"},{label:"Photos"},{label:"Infos"},{label:"Partage de fichiers"}]
+                                delegate: ItemDelegate { required property var modelData; text:modelData.label; enabled:!!modelData.key; highlighted:root.deviceSection===modelData.key; Layout.fillWidth:true; onClicked:root.deviceSection=modelData.key }
+                            }
+                            Label { text:"PARCOURS HORS LIGNE"; font.bold:true }
+                            ItemDelegate { text:"Copie Music iOS (expérimental)";Layout.fillWidth:true;highlighted:root.deviceSection==="iossnapshot";onClicked:root.deviceSection="iossnapshot" }
+                            ItemDelegate { text:"Import des listes iPad";Layout.fillWidth:true; highlighted:root.deviceSection==="bridge";onClicked:root.deviceSection="bridge" }
+                            ItemDelegate { text:"Laboratoire (simulation)";Layout.fillWidth:true; highlighted:root.deviceSection==="lab";onClicked:root.deviceSection="lab" }
+                            Item {Layout.fillHeight:true}
+                        }
+                        ScrollView {
+                            Layout.fillWidth:true;Layout.fillHeight:true;clip:true
+                            ColumnLayout {
+                                width:parent.width; spacing:14
+                                ColumnLayout {
+                                    visible:root.deviceSection==="summary";Layout.fillWidth:true
+                                    Label { text:"Résumé";font.bold:true;font.pixelSize:22 }
+                                    Label { Layout.fillWidth:true; text:"Détection USB explicite, sans appairage ni session. Les options de synchronisation restent bloquées."; wrapMode:Text.WordWrap }
+                                    Button {text:"Rechercher les appareils USB";enabled:!backend.busy;onClicked:backend.discoverUsb()}
+                                    Label{text:root.usbStatus;Layout.fillWidth:true}
+                                    Label{text:root.usbReport.reason||"";visible:root.usbReport.status==="unavailable";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    Repeater {
+                                        model:root.usbReport.devices||[]
+                                        delegate:RowLayout{
+                                            required property var modelData
+                                            Label{text:modelData.label}
+                                            Button{text:"Lire modèle et version";enabled:!backend.busy;onClicked:backend.inspectUsb(modelData.fingerprint)}
+                                        }
+                                    }
+                                    GroupBox {
+                                        title:"Informations de l’appareil";Layout.fillWidth:true
+                                        ColumnLayout {anchors.fill:parent
+                                            Label{text:"Modèle : "+(root.usbModel.product_type||"non disponible")}
+                                            Label{text:"Version du système : "+(root.usbModel.os_version||"non disponible")}
+                                            Label{text:"Capacité : non disponible"}
+                                            Label{text:"Batterie : non disponible"}
+                                            Button{text:"Éjecter";enabled:false}
+                                        }
+                                    }
+                                    CheckBox {text:"Synchroniser par Wi-Fi";enabled:false}
+                                    CheckBox {text:"Sauvegarde locale de l’appareil";enabled:false}
+                                    Label {text:"Informations sans appairage selon le modèle. Synchronisation réelle non validée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                }
+                                ColumnLayout {
+                                    visible:root.deviceSection==="music";Layout.fillWidth:true
+                                    Label {text:"Musique · préparation locale";font.bold:true;font.pixelSize:22}
+                                    Label {text:"Choisissez les listes de votre bibliothèque pour préparer une sélection. Aucun appareil cible ni capacité n’est connu.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                    RadioButton {text:"Toute la bibliothèque musicale";checked:root.syncAll;onClicked:{root.syncAll=true;root.syncDirty=true}}
+                                    RadioButton {text:"Listes, artistes, albums et genres sélectionnés";checked:!root.syncAll;onClicked:{root.syncAll=false;root.syncDirty=true}}
+                                    GroupBox {
+                                        title:"Aperçu local · pas un transfert";Layout.fillWidth:true;visible:!!root.syncPreview.local_only&&!root.syncDirty
+                                        ColumnLayout{
+                                            anchors.fill:parent
+                                            Label{text:root.syncPreview.unique_tracks+" morceaux uniques · "+root.syncPreview.playlist_member_count+" entrées de listes"}
+                                            Label{text:"Taille connue dans le catalogue : "+(Number(root.syncPreview.known_catalog_bytes)/1048576).toFixed(2)+" Mio"}
+                                            Label{text:(root.syncPreview.unknown_size_tracks||0)+" tailles inconnues · "+(root.syncPreview.unresolved_playlist_tracks||0)+" références non résolues"}
+                                            Label{text:"Capacité et espace réellement nécessaire : inconnus sans appareil cible";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                        }
+                                    }
+                                    GridLayout {
+                                        Layout.fillWidth:true;columns:2;rowSpacing:8;columnSpacing:8;enabled:!root.syncAll&&!backend.busy
+                                        GroupBox {
+                                            title:"Listes de lecture";Layout.fillWidth:true;Layout.preferredHeight:151
+                                            ListView {
+                                                anchors.fill:parent;clip:true;model:root.playlistRows.filter(p=>!p.folder&&p.visible!==false)
+                                                delegate:CheckBox {
+                                                    required property var modelData;width:ListView.view.width;text:modelData.name+" ("+modelData.count+")"
+                                                    checked:!!root.selectedSyncPlaylists[modelData.ordinal]
+                                                    onToggled:{let n=Object.assign({},root.selectedSyncPlaylists);if(checked)n[modelData.ordinal]=true;else delete n[modelData.ordinal];root.selectedSyncPlaylists=n;root.syncDirty=true}
+                                                }
+                                                ScrollBar.vertical:ScrollBar{}
+                                            }
+                                        }
+                                        Repeater {
+                                            model:[{kind:"artists",title:"Artistes"},{kind:"genres",title:"Genres"},{kind:"albums",title:"Albums"}]
+                                            delegate:GroupBox {
+                                                id:syncGroup
+                                                required property var modelData
+                                                title:modelData.title;Layout.fillWidth:true;Layout.preferredHeight:151
+                                                property int offset:0
+                                                property var dataPage: ({})
+                                                function reload(){if(root.deviceSection==="music"&&root.deviceView&&backend.catalog.length)dataPage=JSON.parse(backend.syncFacets(modelData.kind,facetSearch.text,offset))}
+                                                Component.onCompleted:reload()
+                                                Connections {
+                                                    target:root
+                                                    function onDeviceSectionChanged(){syncGroup.reload()}
+                                                    function onDeviceViewChanged(){syncGroup.reload()}
+                                                }
+                                                Connections {target:backend;function onCatalogChanged(){syncGroup.offset=0;syncGroup.reload()}}
+                                                ColumnLayout {
+                                                    anchors.fill:parent;spacing:2
+                                                    TextField {id:facetSearch;Layout.fillWidth:true;placeholderText:"Filtrer…";onTextChanged:{syncGroup.offset=0;facetDebounce.restart()}}
+                                                    Timer{id:facetDebounce;interval:180;onTriggered:syncGroup.reload()}
+                                                    ListView {
+                                                        Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:syncGroup.dataPage.rows||[]
+                                                        delegate:CheckBox {
+                                                            required property var modelData
+                                                            property string selectionId:JSON.stringify([syncGroup.modelData.kind,modelData.key,modelData.secondary])
+                                                            width:ListView.view.width;text:modelData.name+(modelData.detail?" · "+modelData.detail:"")+" ("+modelData.count+")"
+                                                            checked:!!root.selectedSyncFacets[selectionId]
+                                                            onToggled:{let n=Object.assign({},root.selectedSyncFacets);if(checked)n[selectionId]={kind:syncGroup.modelData.kind,key:modelData.key,secondary:modelData.secondary};else delete n[selectionId];root.selectedSyncFacets=n;root.syncDirty=true}
+                                                        }
+                                                        ScrollBar.vertical:ScrollBar{}
+                                                    }
+                                                    RowLayout{
+                                                        Button{text:"‹";enabled:syncGroup.offset>0;onClicked:{syncGroup.offset-=100;syncGroup.reload()}}
+                                                        Label{text:(syncGroup.dataPage.count?String(syncGroup.offset+1)+"–"+Math.min(syncGroup.offset+100,syncGroup.dataPage.count):"0")+" / "+(syncGroup.dataPage.count||0);Layout.fillWidth:true}
+                                                        Button{text:"›";enabled:syncGroup.offset+100<(syncGroup.dataPage.count||0);onClicked:{syncGroup.offset+=100;syncGroup.reload()}}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Button{text:"Calculer l’aperçu local";enabled:!backend.busy&&backend.catalog.length>0;onClicked:root.previewSyncSelection()}
+
+                                }
+                                ColumnLayout {
+                                    visible:root.deviceSection==="iossnapshot";Layout.fillWidth:true
+                                    Label{text:"Copie Music iOS · expérimental";font.bold:true;font.pixelSize:22}
+                                    Label{text:"Fournissez uniquement une copie SQLite et son WAL cohérent. Pas d’accès au téléphone. Les identités de morceaux ne sont pas encore vérifiées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    RowLayout{
+                                        Button{text:"Choisir la base…";onClicked:iosDbPicker.open()}
+                                        Button{text:"Choisir le WAL…";enabled:root.iosDbPath.length>0;onClicked:iosWalPicker.open()}
+                                    }
+                                    Label{text:root.iosDbPath.length?"Base choisie":"Aucune base";Layout.fillWidth:true}
+                                    Label{text:root.iosWalPath.length?"WAL choisi":"Aucun WAL choisi";Layout.fillWidth:true}
+                                    CheckBox{id:iosCheckpoint;text:"La copie est checkpointée et ne nécessite pas de WAL";enabled:!root.iosWalPath.length}
+                                    Button{text:"Examiner la copie";enabled:root.iosDbPath.length>0&&(iosCheckpoint.checked||root.iosWalPath.length>0)&&!backend.busy;onClicked:backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,"")}
+                                    Label{text:root.iosReport.status==="unsupported_schema"?"Version ou schéma non pris en charge : "+root.iosReport.user_version:root.iosReport.status==="experimental_readonly"?"Version "+root.iosReport.user_version+" · "+root.iosReport.track_rows+" lignes · copie cohérente, lecture expérimentale":"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    Label{text:(root.iosReport.missing_fields||[]).join(", ");visible:root.iosReport.status==="unsupported_schema";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    ComboBox{id:iosCandidate;Layout.fillWidth:true;model:(root.iosReport.containers||[]).filter(p=>p.ordinary_candidate);textRole:"name";valueRole:"native_container_pid";visible:root.iosReport.status==="experimental_readonly"}
+                                    Button{text:"Voir l’ordre de la liste sélectionnée";enabled:iosCandidate.currentIndex>=0&&!backend.busy;visible:root.iosReport.status==="experimental_readonly";onClicked:backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,iosCandidate.currentValue)}
+                                    GroupBox{
+                                        title:"Membres de la liste · correspondances à confirmer";Layout.fillWidth:true;visible:!!root.iosReport.selected_playlist;Layout.preferredHeight:205
+                                        ListView{
+                                            anchors.fill:parent;clip:true;model:root.iosReport.selected_playlist?root.iosReport.selected_playlist.members:[]
+                                            delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.position+" · "+modelData.title+" — "+modelData.artist+" · "+(modelData.host_pid_candidate?"identité candidate":"sans identité hôte");elide:Text.ElideRight}
+                                            ScrollBar.vertical:ScrollBar{}
+                                        }
+                                    }
+                                    Button{text:"Comparer à la bibliothèque locale ouverte";enabled:!!root.iosReport.selected_playlist&&backend.catalog.length>0&&!backend.busy;onClicked:{root.iosReviewCurrent=true;backend.reviewIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReport.selected_playlist.identity.native_container_pid)}}
+                                    GroupBox{
+                                        title:"Rapprochement candidat · vérification requise";Layout.fillWidth:true;visible:root.iosReviewCurrent&&!!root.iosReview.format
+                                        ColumnLayout{anchors.fill:parent
+                                            Label{text:(root.iosReview.matching_candidates||0)+" correspondances concordantes · "+(root.iosReview.unresolved||0)+" non résolues"}
+                                            Label{text:root.iosReview.host_experimental_itl?"Import bloqué : fidélité ITL non certifiée.":"PID + titre + artiste + album + durée (±2 ms). Aucune identité automatiquement certifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            ListView {
+                                                Layout.fillWidth:true;Layout.preferredHeight:100;clip:true;model:root.iosReview.rows||[]
+                                                delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.title+" → "+(modelData.host_title||"non résolu")+" · "+modelData.review_status;elide:Text.ElideRight}
+                                                ScrollBar.vertical:ScrollBar{}
+                                            }
+                                            Button{text:"Créer une copie locale après vérification…";enabled:root.iosReview.local_import_eligible_after_independent_review===true&&!backend.busy;onClicked:confirmIosImport.open()}
+                                        }
+                                    }
+                                    Label{text:"La synchronisation matérielle reste bloquée. L’import local n’est jamais automatique.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                }
+                                ColumnLayout {
+                                    visible:root.deviceSection==="bridge";Layout.fillWidth:true
+                                    Label {text:"Import des listes iPad · hors ligne";font.bold:true;font.pixelSize:22}
+                                    Label {Layout.fillWidth:true;text:"Copie XML + instantané normalisé. Aucun accès à un iPad réel.";wrapMode:Text.WordWrap}
+                                    Button {text:"1. Choisir la copie XML";onClicked:bridgeXml.open()}
+                                    Button {text:"2. Choisir l’instantané JSON hors ligne";onClicked:bridgeJson.open()}
+                                    Button {text:"3. Prévisualiser";enabled:!backend.busy&&root.bridgeSource.length&&root.bridgeSnapshot.length;onClicked:backend.bridgePreview(root.bridgeSource,root.bridgeSnapshot)}
+                                    Button {text:"4. Importer vers un nouveau catalogue";enabled:!backend.busy&&backend.canImportBridge;onClicked:{root.operation="bridge";saveCatalog.open()}}
+                                    Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.preview.playlist_title?"Liste : "+root.preview.playlist_title+"\nMembres : "+root.preview.member_count+"\nImport : "+root.preview.local_import+"\nMorceaux à transférer (prévision) : "+root.preview.unique_host_tracks_requiring_transfer+"\nAction cible : "+root.preview.target_playlist_action:"Aucun aperçu."}
+                                }
+                                ColumnLayout {
+                                    visible:root.deviceSection==="lab";Layout.fillWidth:true
+                                    Label { text:"Laboratoire de synchronisation";font.bold:true;font.pixelSize:22 }
+                                    Label { text:"SIMULATION UNIQUEMENT · aucun appareil réel";font.bold:true;color:root.palette.text }
+                                    Label { Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Ce banc d’essai utilise des octets générés en mémoire, pas votre musique. Vérifie capacité, réutilisation, ordre, coupure et reprise." }
+                                    GridLayout{
+                                        columns:2;Layout.fillWidth:true;enabled:!backend.busy
+                                        Label{text:"Profil cible fictif"}
+                                        ComboBox{id:labTarget;Layout.fillWidth:true;textRole:"label";valueRole:"key";model:[{label:"iPod touch (simulation)",key:"ipod-touch"},{label:"iPad (simulation)",key:"ipad"},{label:"iPhone (simulation)",key:"iphone"}]}
+                                        Label{text:"Capacité miniature du laboratoire"}
+                                        ComboBox{id:labCapacity;Layout.fillWidth:true;textRole:"label";valueRole:"bytes";model:[{label:"Confortable · 4096 octets fictifs",bytes:4096},{label:"Juste suffisante · 768 octets fictifs",bytes:768},{label:"Insuffisante · 512 octets fictifs",bytes:512}]}
+                                        Label{text:"Interruption volontaire"}
+                                        ComboBox{id:labFault;Layout.fillWidth:true;textRole:"label";valueRole:"key";currentIndex:1;model:[{label:"Aucune interruption",key:"none"},{label:"Pendant la préparation",key:"staging"},{label:"Pendant la publication",key:"publication"},{label:"Après validation de la transaction",key:"after_commit"}]}
+                                    }
+                                    Label{text:"Ces volumes réduits ne représentent ni les capacités ni les protocoles d’appareils Apple réels.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+                                    Button {text:"Exécuter le scénario de transfert";enabled:!backend.busy;onClicked:backend.runLabProfile(labTarget.currentValue,labCapacity.currentValue,labFault.currentValue)}
+                                    GroupBox {title:root.labReport.status==="blocked_capacity"?"Blocage attendu : espace insuffisant (fictionnel)":"Résultat vérifié (fictionnel)";Layout.fillWidth:true;visible:!!root.labReport.lab_only
+                                        ColumnLayout {anchors.fill:parent;spacing:8
+                                            Label{text:"Profil LAB : "+(root.labReport.simulated_device||"")}
+                                            Label{text:root.labReport.verified_tracks+" pistes vérifiées · "+root.labReport.new_unique_tracks+" nouvelles copies"}
+                                            Label{text:"Besoin : "+(root.labReport.bytes_required||0)+" octets · libres au départ : "+(root.labReport.free_before||0)}
+                                            Label{visible:root.labReport.status==="blocked_capacity";text:"Aucun nouveau transfert tenté, aucune révision supplémentaire. Liste existante conservée.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+                                            Label{visible:root.labReport.status!=="blocked_capacity";text:(root.labReport.playlist_members||[]).length+" entrées · ordre et répétitions conservés"}
+                                            Label{visible:root.labReport.status!=="blocked_capacity";text:"Reprise : "+(root.labReport.resumed==="AlreadyCommitted"?"transaction déjà validée, aucune duplication":root.labReport.resumed==="Committed"?"transaction reprise et validée":"non requise")}
+                                            Label{text:"Révision au point de contrôle : "+root.labReport.revision_while_interrupted+" → "+root.labReport.final_revision}
+                                            Label{text:"Liste indépendante conservée : "+(root.labReport.unrelated_playlist_preserved?"oui":"non")}
+                                            ProgressBar {Layout.fillWidth:true;from:0;to:root.labReport.capacity||1;value:root.labReport.used||0}
+                                            Label{text:root.labReport.used+" / "+root.labReport.capacity+" octets fictifs"}
+                                        }
+                                    }
+                                    Label {text:"Le résultat ne valide pas les protocoles Apple.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth:true
+                        Label {text:"Espace appareil : non disponible";color:root.palette.mid}
+                        Item {Layout.fillWidth:true}
+                        Button {text:"Synchroniser";enabled:false}
+                        Button {text:"Terminé";onClicked:root.openLibrary()}
+                    }
+                }
+            }
+        }
+    }
+    }
+    ResizeGrip{id:bodyLeftGrip;anchors.left:parent.left;anchors.top:parent.top;anchors.bottom:parent.bottom;width:5;resizeEdges:Qt.LeftEdge;cursorShape:Qt.SizeHorCursor}
+    ResizeGrip{id:bodyRightGrip;anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;width:5;resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
+    footer: ToolBar {
+        id:chromeFooter
+        ResizeGrip{id:bottomWindowGrip;x:8;y:parent.height-5;width:parent.width-16;height:5;resizeEdges:Qt.BottomEdge;cursorShape:Qt.SizeVerCursor}
+        ResizeGrip{x:0;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.LeftEdge;cursorShape:Qt.SizeBDiagCursor}
+        ResizeGrip{x:parent.width-8;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.RightEdge;cursorShape:Qt.SizeFDiagCursor}
+        ResizeGrip{x:0;y:0;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.LeftEdge;cursorShape:Qt.SizeHorCursor}
+        ResizeGrip{x:parent.width-5;y:0;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
+        RowLayout {
+            anchors.fill: parent; anchors.margins: 8; spacing: 10
+            BusyIndicator { running: backend.busy; visible: backend.busy; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+            Label {Layout.fillWidth:true;text:backend.status;elide:Text.ElideRight;ToolTip.visible:statusHover.hovered;ToolTip.text:backend.status;HoverHandler{id:statusHover}}
+            Button { text: "Annuler"; visible: backend.busy; onClicked: backend.cancel() }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Tracks</key><dict>
+<key>1</key><dict><key>Track ID</key><integer>1</integer><key>Name</key><string>Fictional Rock &amp; Roll</string><key>Rating</key><integer>100</integer><key>Play Count</key><integer>12</integer><key>Date Added</key><date>2020-01-02T00:00:00Z</date><key>Location</key><string>file:///C:/Music/Demo.mp3</string></dict>
+</dict>
+<key>Playlists</key><array>
+<dict><key>Name</key><string>Rock</string><key>Playlist Persistent ID</key><string>FOLDER</string><key>Folder</key><true/></dict>
+<dict><key>Name</key><string>Favorites</string><key>Parent Persistent ID</key><string>FOLDER</string><key>Smart Info</key><data> YWJj </data><key>Playlist Items</key><array><dict><key>Track ID</key><integer>1</integer></dict><dict><key>Track ID</key><integer>2</integer></dict><dict><key>Track ID</key><integer>1</integer></dict></array></dict>
+</array>
+</dict></plist>

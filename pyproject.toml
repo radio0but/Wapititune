@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rockdock"
+version = "0.1.0"
+description = "Read-only iTunes library migration tools for Linux"
+requires-python = ">=3.10"
+license = {text = "AGPL-3.0-only"}
+dependencies = []
+
+[project.scripts]
+rockdock = "rockdock.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["rockdock*"]

@@ -1,0 +1,769 @@
+# Wapititune
+
+A Linux-native music library and device-management project. The long-term
+goal is a simple, offline-capable replacement for legacy iTunes workflows,
+including library migration and USB synchronization where a particular device
+is supported. No Windows VM should be necessary for the eventual supported
+workflow.
+
+**Pre-alpha source in active development. Not ready for production or device
+synchronization.** Wapititune uses an optimized native Rust engine and Qt6
+desktop, with a durable SQLite catalog today. ITL-primary storage is a future
+goal. The Python reference is not the production application.
+
+## Implemented vs tested / Implémenté et testé
+
+Implementation is not equivalent to acceptance testing. Every feature below
+lists the working scope and the evidence/remaining gate.
+
+| Feature | Implemented | Tested |
+|---|---|---|
+| Native Linux Qt6 desktop | Yes: catalog, filters, artwork, menus, playlists | Real Qt tests on isolated desktop, 19-track iTunes export and 40,000 synthetic tracks; physical desktop acceptance ongoing |
+| Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop | Synthetic nested folders, deduplication, cancellation and byte-preservation; large actual read-only collection, 31,996 imported, 781 rejected in initial scan |
+| XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
+| Binary ITL read | Experimental, version-gated, read-only | Genuine empty and populated 19-track ITLs, comparison with exported XML; Date Added discrepancy remains; historic 40k library unverified |
+| Binary ITL write / new ITL master | No production implementation; isolated serializer experiment only | **Failed independent iTunes test:** iTunes renamed output as damaged. Do not open generated test output in a real library. Clean constructor and migration not verified. |
+| Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
+| Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
+| KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
+| Device administration | Yes: inventory/preview, read-only copied database inspection, explicit simulated laboratory | Synthetic and isolated test data only; actual Apple hardware, native playlist acquisition and bidirectional USB sync not verified |
+| USB device writing, Apple Music/iPod synchronization | **Not implemented for production** | **Not tested on physical Apple hardware**. Never erase or reset devices. |
+| Public distribution across Linux distributions | Source under AGPLv3-only; no stable binaries | Built on one Linux/Qt toolchain; portability and packaging on other distributions not yet certified |
+
+No stable release is available. Wapititune is the project formerly developed
+under the working name RockDock. Internal crate, CLI (`rockdock`),
+catalog data fields and existing paths are transitional compatibility names;
+they are intentionally retained so existing test catalogs keep working. Keep original libraries, devices and backups
+intact. See [ITL master storage design and failed writer test](ROADMAP/ITL_MASTER.md)
+and [device compatibility gates](DEVICE_SYNC.md).
+
+## Native Rust engine (new)
+
+Rust 1.92+, Cargo, system libxml2 and SQLite development linker libraries are required. The production engine is in `src/`. Local media access is available; real device synchronization is not implemented. The native command parses an XML
+export and preserves its typed metadata and playlist ordering; `--json`
+returns the original metadata structure, rather than the Python normalized
+report. Binary plist is not yet ported. Explicit legacy ITL path mapping is available.
+
+```sh
+cargo test --offline -j1
+cargo run --offline -- import-xml tests/fixtures/native.xml
+cargo run --offline -- import-xml tests/fixtures/native.xml --json
+cargo run --offline -- cache-build tests/fixtures/native.xml /tmp/rockdock-new.sqlite
+cargo run --offline -- cache-page /tmp/rockdock-new.sqlite Rock
+```
+
+Offline commands require existing cached dependencies. Standard Cargo
+commands can be used on a machine where dependency fetching is approved.
+Benchmarks are documented below. Do not infer hardware- or device-specific performance from synthetic data. See the native architecture in ARCHITECTURE.md and the [Apple device workflow, support evidence and release gates](DEVICE_SYNC.md). The new SQLite cache is indexed for opening the first page without reparsing a large library; it is not a verified ITL implementation.
+
+## Try the Python reference on Linux
+
+Requires Python 3.10+; no runtime dependencies and no installation is needed.
+
+Export a copy of the library as XML from iTunes using File → Library → Export
+Library. The export contains library metadata, not the media itself. Keep the
+original database and media backed up. Then run from this checkout:
+
+```sh
+python3 -m rockdock import-xml /path/to/Library.xml
+python3 -m rockdock import-xml /path/to/Library.xml \
+  --map 'C:/Users/Example/Music=/mnt/music' --json
+python3 -m unittest discover -s tests -v
+```
+
+The report preserves source track and playlist IDs, persistent IDs, playlist
+folder hierarchy, original item order (including repeated tracks), ratings,
+play counts, dates, track metadata and unknown plist fields. Dates and binary
+data are represented by tagged JSON objects. Smart playlist criteria are
+retained as data; rules are not interpreted. Broken references are reported
+rather than silently removed. No URI is fetched; a mapped Linux media path is
+only a logical path, not a verified existing file. Windows paths and UNC
+shares require explicit mappings to Linux; a native absolute Linux path can
+be reported directly. Nothing is copied or modified.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the compatibility roadmap.
+
+## Native Qt6 desktop (Rust, production direction)
+
+Qt is the long-term desktop interface on KDE. The native
+frontend uses [CXX-Qt](https://github.com/KDAB/cxx-qt) and Qt Quick/QML,
+calling the same Rust library, folder scanner and SQLite catalog directly;
+no Python runtime, browser engine or separate database engine.
+
+With Qt6 SDK (Core, Gui, QML, Quick, Quick Controls, Dialogs), qmake,
+a C++ toolchain and Rust already installed:
+
+```sh
+cd qt-desktop
+QMAKE=qmake6 RUSTFLAGS="-C link-arg=-fuse-ld=lld" cargo build -j1
+target/debug/rockdock-qt
+# Or open an existing catalog directly:
+target/debug/rockdock-qt /path/to/catalog.sqlite
+```
+
+From the repository's compiled core CLI, `rockdock gui [catalog.sqlite]`
+launches the available native Qt executable. The Qt GUI includes **Importer
+un dossier…**, XML import/export, real metadata table/search, bounded pages,
+playlists, local device-bridge preview, background import with progress and
+cooperative cancellation. It has familiar menu and toolbar locations,
+preferences categories, local playback with queue/shuffle/repeat, catalog-only
+metadata editing, read-only USB discovery and an explicitly separate device
+simulation/preview. Real device writing/sync and unsupported media controls
+remain disabled. No fabricated device, Apple account, Store or cloud functionality.
+
+The desktop window uses its own compact transport bar instead of additional
+server decorations. Drag empty toolbar space to move through the compositor;
+window buttons reduce, maximize/restore and close, and the outer edges/corners
+request native system resizing. The transport controls keep their own events.
+**KDE Plasma global menu:** RockDock exposes the same application actions
+through Qt's native D-Bus menu when the global-menu registrar and KDE consumer
+are available. The local bar is hidden in automatic mode only after Qt exports
+its own menu; if that consumer disappears, the local bar returns. Press
+**Ctrl+M** to show/hide the in-window bar, even while it is hidden, or use
+**Affichage → Menus automatiques (Plasma)** to restore automatic mode.
+A recovery button is available if no global menu can be confirmed. The manual
+override lasts for this session. Qt may need a restart when the global menu
+widget is first added. Wayland publication, full D-Bus menu layout/action
+activation and service-loss fallback were tested on an isolated virtual KWin
+session with a simulated registrar; the user's physical Plasma widget and
+X11 still require acceptance testing.
+
+Drag local audio files, folders, or a mixture from the desktop file manager
+onto the library's media pane. The current File preferences apply:
+reference existing files or stage and verify organized copies. A folder is
+recursive, duplicate references are skipped, and the source drop is always
+accepted as copy (never move). Hover alone does not start an import. The
+folder-picker confirmation shows the exact absolute source, allows direct
+path editing, and offers the browsed directory or its parent; this avoids
+accidentally importing the first highlighted child. To run the native
+regressions:
+
+```sh
+python3 qt-desktop/tests/folder_source_choice.py
+python3 qt-desktop/tests/external_drop.py
+```
+
+Run a repeatable native Qt integration smoke after building:
+
+```sh
+python3 qt-desktop/tests/smoke.py
+python3 qt-desktop/tests/global_menu.py
+# Optional: private KWin and simulated registrar (dbus-python + PyGObject)
+python3 qt-desktop/tests/global_menu.py --wayland
+```
+
+This test uses generated silence WAVs with fictional local metadata, runs
+the actual Qt renderer offscreen, waits for the Rust worker and checks the
+SQLite catalog, source bytes and genuine frame capture. Qt6 6.12.1 / CXX-Qt
+0.10 was verified locally. Existing GTK4/PyQt5 implementations are UX/history
+references, not alternative production targets. The previous GTK feature
+remains temporarily available as `rockdock gui-gtk-reference` when built
+with `--features gtk4`; it is not the recommended GUI.
+
+## Recommended local playlists (Genius-inspired)
+
+Select a song and use **Fichier → Nouveau → Liste de morceaux similaires**
+(also in Morceau and the context menu). A regular editable playlist named
+after the seed appears immediately with a distinct star in the sidebar,
+using the existing local data/cache. This follows the observed iTunes
+Legacy File/New workflow, without requiring an Apple account. Its heading
+displays the recommendation source, a maximum size (25, 50, 75 or 100), and
+**Actualiser**. Refresh explicitly replaces only the local playlist
+membership, adds an undoable revision and never starts a network request.
+**Options des recommandations…** keeps the preview and network settings
+separate, with review and custom name before creating a playlist.
+
+Offline fallback uses shared genre, artist and era, deterministic artist
+diversity, repeated artist/title avoidance for variety (not identity), and
+excludes known sub-30-second interludes for a seed of normal duration;
+unknown durations remain eligible. Metadata scores are not a community
+similarity metric or acoustic analysis. No music is copied, downloaded,
+deleted or played.
+
+Optional **Utiliser ListenBrainz…** asks for one explicit request. Only the
+selected song's canonical MusicBrainz recording UUID is sent to the public
+[ListenBrainz Labs Similar Recordings JSON API](https://labs.api.listenbrainz.org/similar-recordings).
+There is no account, scrobbling, fingerprinting, library upload, listening
+history upload or automatic request. The optional installed curl HTTPS client
+uses a fixed origin, disabled custom curl settings, bounded timeout/response,
+no redirects, no automatic retries and honors rate limits. The local cache
+stores normalized MBID/score results and timestamp only (at most 1,000 seeds).
+The service is experimental and can change; offline mode remains independent.
+[ListenBrainz's data policy](https://listenbrainz.org/data/) publishes listen
+data under CC0; we use the public recommendation endpoint, not music/audio.
+
+The native importer captures MusicBrainz recording IDs from compatible file
+tags (including Picard), without confusing them with release-track or album
+IDs. Older iTunes XML/ITL libraries and previously imported folders may lack
+these IDs; RockDock never guesses an identity based on a title. Use the manual
+**Associer un MBID…** after independently identifying the exact recording;
+the association is a reversible catalogue metadata edit. An optional
+**Rechercher cet enregistrement sur MusicBrainz…** shows exactly the selected
+song's title, artist and album and requests a separate confirmation before
+one metadata search. The user selects and verifies a candidate; there is no
+automatic MBID association, even for same-title candidates. This is a
+non-commercial personal-use lookup under the [MusicBrainz API policy](https://musicbrainz.org/doc/MusicBrainz_API);
+the server can rate-limit or return unavailable, and manual association
+remains usable. The public test for this separate lookup received a service
+limit/unavailability response; actual success still needs live validation.
+Only exact matching
+MBIDs from available local files enter a ListenBrainz-ranked list; ambiguous
+recording versions are skipped and counted. The number of locally tagged
+tracks is visible in the preview. A future optional local tag index refresh can accelerate older catalogues,
+without bulk network requests. Review of strict title+artist+release candidates
+with manual confirmation is also planned: approximate identity is never
+inserted into a community-ranked playlist automatically. The existing 31,996
+track test catalogue had no imported MBIDs; it therefore uses local metadata
+until IDs are imported or verified, not a claim of 31,996 resolved recordings.
+
+Native CLI and regression:
+```sh
+rockdock recommendations BASE.sqlite ID             # strictly offline
+rockdock recommendations BASE.sqlite ID --online    # explicit one recording query
+rockdock recording-search BASE.sqlite ID --online   # explicit title, artist, album lookup
+python3 qt-desktop/tests/recommendations.py
+```
+The real endpoint was confirmed with the provider's public example MBID and
+silent synthetic media only. Mocked error/429, exact ID mapping, ambiguous
+copies, missing local files, offline cache and ordered editable playlists are
+tested. No affiliation with Apple, and no claim of Apple Genius equivalence.
+
+## Local optimized test bundle (no installation or publication)
+
+Use the existing local build toolchain and cached dependencies only:
+
+```sh
+export CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=1
+cargo build --release --offline -j1
+(cd qt-desktop && QMAKE=qmake6 RUSTFLAGS="-C link-arg=-fuse-ld=lld" cargo build --release --offline -j1)
+python3 scripts/package-local-preview.py /absolute/new/preview-directory --build-commit "$(git rev-parse HEAD)"
+```
+
+The package contains a relative-path launcher `./RockDock` and both native
+optimized binaries, AGPL source archive/license, Cargo third-party notices and
+lock-checksum-verified cached archives for active build dependencies, a runtime
+dependency report, and SHA-256 manifest. The registry index/system SDK are
+not bundled; this is not a standalone offline build environment. It never installs system
+packages, bundles private catalogs/media or publishes a release. It uses
+the host-installed Qt and dynamic libraries, so its Linux distribution
+compatibility must be tested on the target machine; it is **not** a universal
+static Linux build. The source archive is a tracked Git snapshot, not an
+archive of the development or music folders.
+
+Start `./RockDock [path/to/new-catalog.sqlite]`; maintain original iTunes
+library and VM. For a copied ITL, prefer corresponding original XML for full
+metadata and date fidelity; see DEVICE_SYNC.md. No physical synchronization.
+
+An optional genuine release smoke uses bubblewrap to exclude home folders,
+media mounts, the desktop session, physical USB and network. Supply only a
+previously authorized **copy** of an ITL; the copied metadata and new catalog
+are verified by SHA-256 and the native Qt window is rendered offscreen:
+
+```sh
+python3 scripts/test-local-preview.py /path/to/preview /path/to/COPY.itl --expected-tracks 19
+```
+
+A captured screenshot may show private metadata and must not be shared
+publicly without authorization; no screenshot is retained by default.
+
+## Desktop UX reference (Python/PyQt5)
+
+The original interface is preserved as the interaction/layout reference for a native Rust GUI. If PyQt5 is already available on your Linux system, launch the graphical
+prototype with `python3 -m rockdock gui`. It opens with a fictional rock
+music library (metadata only). Import an XML/plist export using the File menu,
+browse tracks, artists, albums and nested playlists, search and sort by
+metadata. Playback and device synchronization remain deliberately disabled.
+No installation is required for the CLI.
+
+## Credits
+
+Wapititune was conceptualized by Marc-André Legault and developed with
+assistance from OpenAI AI tools: ChatGPT, Codex and Dot. Wapititune is an
+independent project, not affiliated with Apple; it does not contain proprietary
+Apple code.
+
+## License
+
+GNU Affero General Public License, version 3 only (AGPL-3.0-only). See
+[LICENSE](LICENSE). Copyright (C) 2026 Marc-André Legault.
+
+### Offline playlist bridge (synthetic snapshot only)
+
+`bridge-preview` compares a normalized snapshot with the local XML library.
+`bridge-import` creates a **new** local SQLite catalog only if the entire
+playlist can be resolved. The target device output is a dry-run preview only.
+
+```sh
+cargo run --offline -- bridge-preview tests/fixtures/bridge.xml tests/fixtures/bridge.json
+cargo run --offline -- bridge-import tests/fixtures/bridge.xml tests/fixtures/bridge.json /tmp/rockdock-bridge-new.sqlite
+```
+
+The example uses fictional devices and tracks; it does not claim actual Apple
+device support. See [DEVICE_SYNC.md](DEVICE_SYNC.md) for the required real
+read-only validation on iPad/iPod touch before any write operation.
+
+### Build a new library from a music folder
+
+No pre-existing iTunes database is required. Import an explicitly selected
+directory recursively into a new RockDock SQLite catalog:
+
+```sh
+cargo run --offline -- import-folder '/path/to/collection' /path/to/NEW.sqlite
+cargo run --offline -- export-xml /path/to/NEW.sqlite /path/to/NEW.xml
+```
+
+RockDock reads embedded local metadata via the [Lofty](https://github.com/Serial-ATA/lofty-rs)
+Rust tagging library. It reads track title, artist, album, genre, recording
+date/year, track/disc numbers, duration, technical properties and location
+without writing tags or copying, decoding or playing audio. Recognized file
+types include MP3, FLAC, M4A, WAV, AAC, Ogg, Opus, AIFF and several others;
+actual format parsing errors are recorded in diagnostics. WAV metadata and
+properties were tested with synthetic silence fixtures; the other formats
+have not yet been individually validated against a representative corpus.
+If no title is stored it uses the filename. Symbolic links are skipped, hard
+link aliases are deduplicated; distinct files with equal titles are retained.
+Persistent IDs derive from canonical folder and relative paths, so rename or
+moving the collection changes identity until a future explicit reconciliation
+feature. Distinct byte-identical copies are not merged automatically. The
+folder path and metadata are local; there is no network access.
+
+The new SQLite catalog and optional iTunes-style XML export are strictly
+new-file-only. They are **not a binary iTunes `.itl` database**. XML
+interoperability round-trip through RockDock is tested; import into real
+iTunes has not yet been tested. Original files are not modified, copied,
+deleted, retagged or fetched.
+
+### Local playback
+
+Select a catalog row and press Play (or double-click) to explicitly open a
+local audio file. The native QtMultimedia transport supports play/pause,
+previous/next, progress and seeking when supported by the format, and
+volume. No media path is opened simply by browsing the table, and remote
+URIs, invalid paths and unavailable tracks are refused. The verified
+offscreen transport smoke uses **muted generated three-second PCM silence**,
+not real musical material:
+
+```sh
+ROCKDOCK_QT_PLAYBACK_TEST=1 python3 qt-desktop/tests/smoke.py
+```
+
+The integration asserts playback actually advances, pause, seek, volume,
+resume and second pause. No real user library or device was used to test.
+
+### Choose whether to reference or copy files
+
+The default is **reference in place**. In Qt, choose Fichier → Ajouter un
+dossier à la bibliothèque; choose the mode before importing. Preferences →
+Avancé saves the reference/copy preference and chosen media-parent folder
+and new media folder name. The application remembers the last opened local
+library, allowing the indexed library to open directly on next startup.
+
+Copy mode creates a **new** media directory organized by artist and album,
+with collision-safe names; no existing media directory or library is ever
+overwritten. The original audio is retained untouched. Space is checked
+before copy, each file is copied into private staging and SHA-256 verified,
+and the new catalog's paths refer to the verified copies. Cancellation before
+publication cleans private staging. If the atomic media-directory publication
+succeeds but a conflicting catalog destination appears, the verified copies
+are left intact and their location is reported instead of deleting visible
+data. The selected folder must be new and outside the original collection.
+No automatic moves/deletes. This is not binary ITL generation.
+
+CLI equivalent:
+
+```sh
+rockdock import-folder-copy /path/to/source '/path/to/NEW RockDock Media' /path/to/NEW.sqlite
+```
+
+Tested on synthetic WAV files only, including identical filenames, byte
+verification, duplicate prevention, no-overwrite and cancellation; a real
+native Qt managed import also verified all copied bytes and updated catalog
+links. Local preferences are stored under the user's XDG config directory.
+
+### Experimental copied ITL import
+
+The original 12.10.11.2 iTunes database should be copied before any test.
+The loader accepts the checked envelope version only for import and never
+modifies the ITL. Other versions can be probed but are not silently migrated.
+
+```sh
+rockdock probe-itl /path/to/COPY.itl
+rockdock import-itl-experimental /path/to/COPY.itl /path/to/NEW.sqlite
+```
+
+Qt: Fichier → Bibliothèque → Importer une copie ITL (expérimental), then
+select a new RockDock library. The optional follow-up location review uses
+multiple explicit rules and presence/size checks before association. Unknown
+source locations remain unmapped. Legacy CLI --map remains a metadata-only
+transformation without presence verification. The catalog has an explicit ITL experimental identity flag that
+blocks sync planning until identity fidelity has been proven on a populated
+real copy. Actual header/envelope of a genuine empty iTunes 12.10.11.2
+library (0 tracks/14 system playlists) tested with source SHA unchanged.
+Synthetic populated binary tests cover field extraction, folder/playlist
+identity and duplicate member order, malformed lengths/counts, and a
+40,000-track unencrypted fixture (debug import/index 1.700 s, cached first
+100 rows 5.87 ms, max child RSS ~333 MiB). This does not certify actual real
+40k-library fidelity or performance. A real populated copy plus an iTunes
+XML export is still required for ground-truth comparison. All ITL tests are
+local/offline; no iTunes binary code is included. Parser source attribution
+and changes: [vendor/itl-rs/ROCKDOCK.md](vendor/itl-rs/ROCKDOCK.md), MIT.
+
+### Local playback queue
+
+Use Morceau → Lire ensuite or Ajouter à la file d’attente, or the
+track's right-click menu. The upper-right queue popover allows moving,
+removing, and clearing explicit pending entries. Playback resumes in
+the original captured filter/sort/playlist context, even if you browse
+another view. Repeat one/all is supported; shuffle remains disabled.
+The catalog is read in bounded pages. Queue/history are for the current
+session; changing libraries stops playback and clears them.
+The muted silent fixture tests include automatic media-end transitions.
+
+```sh
+ROCKDOCK_QT_CAPTURE_MODE=queue-auto python3 qt-desktop/tests/smoke.py
+ROCKDOCK_QT_CAPTURE_MODE=queue-pages python3 qt-desktop/tests/smoke.py
+```
+
+### Shuffle and repeat
+
+The toolbar and **Contrôles → Lecture aléatoire** enable shuffle by songs.
+RockDock captures the current filtered/sorted selection as ordered occurrence
+identities, not the visible 100-row page. The chosen occurrence is first;
+every other occurrence in that snapshot is drawn once per cycle. Intentional
+duplicate entries in playlists remain distinct. Navigation or playlist edits
+do not silently replace an active shuffle snapshot. Manual Up Next additions
+and explicit Previous replay take precedence; repeat one repeats the same
+track on automatic media end without consuming the next shuffled occurrence.
+Repeat all reshuffles after the cycle ends, avoiding an immediate identical
+track at the boundary when another exists. Shuffle-by-album remains disabled.
+
+Only identities/permutation are kept in memory (up to 200,000 occurrences);
+the next 12 rows are loaded by indexed ID, preserving order and duplicates.
+Turning shuffle off resumes the corresponding sequential page if the captured
+row still matches, otherwise does not guess. A missing media file stops at
+that occurrence and reports the error; manual Next continues.
+
+Synthetic 40,000-entry playlist on the development machine: single snapshot
+28.07 ms, shuffle 3.87 ms (including clone in benchmark), 12-row preview 0.45 ms.
+Native Qt tests cover two pages, manual queue priority, full cycle uniqueness,
+repeat-all, duplicate playlist entries, sequential resume and automatic real
+media-end transitions with muted silent WAV fixtures. No device writes or
+physical sync are involved.
+
+```sh
+ROCKDOCK_QT_CAPTURE_MODE=shuffle-pages python3 qt-desktop/tests/smoke.py
+ROCKDOCK_QT_CAPTURE_MODE=shuffle-repeat python3 qt-desktop/tests/smoke.py
+ROCKDOCK_QT_CAPTURE_MODE=shuffle-auto python3 qt-desktop/tests/smoke.py
+```
+
+### Relocating historical iTunes media references
+
+After importing an XML or experimental ITL **copy** into a new catalog,
+choose **Fichier → Bibliothèque → Associer les emplacements des morceaux…**.
+The ITL import offers this review directly. RockDock shows source drive/share
+groups (C:/, D:/, Z:/, UNC) and up to 32 explicit prefix-to-local-folder
+rules. Nothing searches the disk recursively or opens music. The longest
+component-boundary prefix wins; Windows/UNC prefixes are case-insensitive,
+while Linux filenames remain exact (no guessing about relative spelling,
+case or accents). URI escapes are decoded for display and safely re-encoded.
+
+Click **Prévisualiser** to see present, missing, unassociated, unsafe,
+ambiguous, conflicting and size-mismatching references. Presence and size
+(when available) are stat-based, not proof of media content. Equal-specificity
+rules that disagree and collisions between different original paths block the
+whole application. Intentional duplicate references to the same logical
+source are preserved. Existing managed copies are protected. Only eligible
+present regular canonical local files are associated, and replacing an
+already accessible reference requires an additional explicit check.
+Missing or incompatible targets remain unchanged. The review keeps invalid-rule
+errors inline, supports keyboard traversal and Escape, and provides explicit
+local clipboard buttons for the selected source/target path. Nothing copies
+paths automatically.
+
+The preview token binds library identity, catalog inode, rules, reference
+state and candidate stat fingerprints. The write transaction recalculates,
+checks token and revalidates destinations before commit, retains original
+URI, invalidates stale file fingerprints, and changes only copied catalog
+location fields. Cancellation rolls back. **Annuler dernière association…**
+restores just that batch's prior path fields while preserving newer metadata
+edits; unexpected concurrent location changes block undo. No metadata history
+is silently rewritten. The bounded preview displays up to 200 rows (issues
+first); export creates a new 0600 JSON report atomically, containing the full
+review, paths and rules. Treat it as private. Review is bounded to 200,000
+tracks and 64 MiB of extracted path bytes.
+
+CLI equivalents using a UTF-8 JSON array such as
+`[{"source":"C:/Music","destination":"/home/example/Musique"}]`:
+
+```sh
+rockdock preview-locations CATALOG.sqlite RULES.json
+rockdock export-location-report CATALOG.sqlite RULES.json PREVIEW_TOKEN NEW_REPORT.json
+rockdock apply-locations CATALOG.sqlite RULES.json PREVIEW_TOKEN
+rockdock last-location-association CATALOG.sqlite
+rockdock undo-location-association CATALOG.sqlite BATCH_ID
+```
+
+Add `--replace-existing` only after the preview explicitly identifies
+already-accessible references to change. Older import CLI `--map` remains
+a metadata-only compatibility transformation and does **not** validate
+presence; use the new review for supervised migrations.
+
+A genuine copied iTunes 19-track fixture, isolated with no home directory,
+device or network: 19 Z:/ references first unassociated, then 19 deliberately
+missing destinations, apply refused, ITL and catalog hashes unchanged. The
+native Qt smoke uses fictional presence sentinel files (not music), rules
+for two drives, a size mismatch, missing/remote references and blocked
+ambiguity; actual clicks associate two and undo them, leaving the other five
+intact. In the synthetic 40k historical path benchmark, review 0.934 s
+without rules, 1.375 s with explicit missing destinations (unoptimized test
+build; no extrapolation to a real media disk).
+
+Select one track and use **Morceau / clic droit → Afficher dans l’explorateur
+de fichiers**. The app validates the exact regular local file URI and
+requests FileManager1 ShowItems asynchronously (KDE and other compatible
+file managers), or opens its containing folder if that interface is absent.
+A private D-Bus receiver smoke verifies the requested single selected URI;
+the actual user's file manager is not launched by tests.
+
+```sh
+python3 qt-desktop/tests/location_mapping.py
+python3 scripts/test-legacy-location.py /path/to/COPY.itl --expected-tracks 19
+python3 scripts/test-family-migration.py /path/to/COPY.itl /path/to/COPY.xml /path/to/PLAYLIST.xml --expected-tracks 19
+python3 qt-desktop/tests/reveal_directory.py
+cargo test --offline -j1 --test bench_library benchmark_40k_location_mapping -- --ignored --nocapture
+```
+
+### Optional manual resume
+
+In **Édition → Préférences → Lecture**, "Mémoriser la position du dernier
+morceau" is off by default. When enabled, pause/periodic playback/close save
+a local single-track bookmark in private app settings. It is bound to the
+catalog path, library identity, track ID/PID, referenced location and duration.
+The app still opens stopped with an empty player source; only the explicit
+**Contrôles → Reprendre le dernier morceau** action opens and seeks the
+selected local file. It does not restore an old queue or auto-play. Unknown or
+changed catalog references are rejected; normal local file validation still
+applies. Disabling the preference clears the bookmark. No tags or media edits.
+
+```sh
+python3 qt-desktop/tests/resume_bookmark.py
+```
+
+This verifies two separate native Qt processes, an actual paused position,
+stopped startup and explicit resume on muted silent synthetic WAV; original
+source and catalog bytes are unchanged.
+
+### Fast add-only folder imports
+
+Adding a folder to an existing library first reads existing file references, then
+checks inode/device, size and nanosecond modification/change times. Already known
+files are not opened or parsed. A changed reference is reported and its local
+metadata is retained, never silently overwritten. Old catalogs without a reliable
+fingerprint are counted separately as unverified; size changes can still be
+reported. This is a stat-based cache, not a content hash or a full source
+reconciliation. A checked transaction verifies catalog identity and that all
+pre-skipped references still exist before adding new rows. Initial imports still
+read metadata; refresh of existing tags is an explicit future workflow.
+
+A warm-cache synthetic benchmark of 4,000 silent WAV files on the development
+machine measured a full repeated scan at 0.288 s and reference snapshot+skip
+at 0.061 s (4.69×); no extrapolation to the user's HDD or real collection.
+
+```sh
+cargo test --offline -j1 --test folder benchmark_incremental_reference_scan -- --ignored --nocapture
+python3 qt-desktop/tests/append_incremental.py
+```
+
+### Organized copies when adding to an existing library
+
+**Fichier → Ajouter un fichier/dossier** follows the current Files preference,
+with an explicit choice between references in place and organized copies.
+In copy mode only newly discovered files are copied, into a fresh
+`RockDock Media/Ajouts/Lot-…/Artiste/Album` batch (custom media directory
+supported). Original locations and fingerprints are recorded, so repeated
+adds of the same source do not duplicate tracks even if switching to reference
+mode. No content deduplication of unrelated filenames is assumed.
+
+The staging folder is private, with available-space preflight, source stat
+checks, exclusive filenames, byte-for-byte SHA-256 verification and atomic
+no-replace publication. The catalog transaction commits after publication.
+On cancellation before publication no new catalog rows or copies remain;
+on a database commit error RockDock withdraws an unchanged published batch.
+Externally changed batches are retained and reported rather than recursively
+removed. The original files and existing library tracks/playlists are never
+overwritten. A process kill or power loss between filesystem publication and
+SQLite commit may leave a complete unreferenced batch, not broken links;
+RockDock does not automatically delete such recovery folders. The operation
+is supported on Linux filesystems with atomic no-replace rename.
+
+```sh
+rockdock append-folder-copy CATALOG.sqlite SOURCE MEDIA_ROOT
+rockdock append-files-copy CATALOG.sqlite MEDIA_ROOT FILE...
+python3 qt-desktop/tests/append_managed.py
+```
+
+### Multiple libraries
+
+RockDock reopens the last selected local music catalog by default. Choose
+**Fichier → Bibliothèque → Changer de bibliothèque…** or launch:
+
+```sh
+rockdock gui --choose-library
+```
+
+Hold **Ctrl** at startup (Shift also works for previous users) to request the
+chooser. RockDock checks before launch and briefly when the new window first
+receives focus; on Wayland global pre-focus modifier state is intentionally
+not guaranteed by the compositor. The explicit terminal command and menu
+remain available. Cancelling preserves the current library or reopens the
+previous default if startup had skipped it.
+The chooser remembers up to twelve recently opened paths and their independent
+display names. Missing catalog paths are disabled. Existing catalogs can be
+opened, or a new catalog can be created empty, from a local music folder, XML or
+an experimental copied ITL. A successful change never modifies the previous
+catalog. Create an empty library from CLI with:
+
+```sh
+rockdock create-library '/path/to/NEW.sqlite' 'My library'
+```
+
+The new library has independent random persistent IDs and a protected empty
+master list, supports add-only media references, and can be exported to a new XML.
+No binary ITL writing, no Apple account or physical synchronization.
+
+### Listes intelligentes locales / Local smart playlists
+
+Fichier → Nouveau → Liste intelligente : combine 1–20 predicates with all/any.
+Text contains/equals supports title, artist, album, genre and composer (ASCII
+case-insensitive comparison; accents are not normalized). Year, rating 0–100
+and play count support equality, minimum and maximum; a missing year never
+matches a numeric predicate, absent ratings and counts are zero. Membership is
+computed from local metadata. Rule edits are reversible. XML export includes
+the computed playlist and namespaced RockDock rule metadata, **not native
+iTunes Smart Criteria**. Existing unknown imported smart rules remain protected.
+
+### Standalone playlist XML exchange
+
+Select a playlist, then File → Library → Export Playlist XML, or use
+`rockdock export-playlist CATALOG.sqlite ORDINAL NEW.xml`. Only the selected
+playlist and its referenced track records are exported. Source identifiers,
+order and deliberate repeated occurrences are preserved, and unresolved
+track references block writing a misleading incomplete export. No audio file
+is copied or modified. Unknown imported smart criteria remain opaque.
+
+A genuine offline iTunes 12.10.11.2 → RockDock Qt → iTunes roundtrip was verified
+with a disposable library and 3 occurrences of 2 tracks: exact track IDs,
+persistent IDs and order survived, including the duplicate. RockDock preserved
+the original playlist ID and metadata. **iTunes itself created a second
+playlist with the same name, new playlist numeric ID and persistent ID**,
+so standalone import is not a synchronization or replace operation. The final
+copied iTunes library still contained the original 19 tracks. Physical Apple
+device interoperability remains unverified.
+
+Import a standalone XML into an **existing** library through File → Library →
+Import Playlist XML. Preview all persistent-ID and metadata matches before
+creating a separate local playlist; missing/ambiguous/conflicting matches and
+unverified or different library namespaces block import. The same import is
+idempotent; a pre-existing different playlist of the same name requires
+explicit consent. Source XML, audio and existing track records are unchanged.
+CLI: `preview-playlist-import BASE.sqlite LIST.xml`, then
+`apply-playlist-import BASE.sqlite LIST.xml REVIEW_TOKEN [--allow-same-name]`.
+
+Search supports multiple metadata words and quoted phrases (e.g.
+`"Artist 123" rock` matches the phrase and separate word in searchable metadata,
+not a wildcard). The searchable fields are title, artist, album, album artist,
+composer, genre, grouping and sort aliases; accents are case-insensitive but
+not stripped. A legacy RockDock SQLite can be optimized explicitly via
+File → Library → Optimize Search or `rockdock optimize-search BASE.sqlite`;
+this changes only the derived catalog index and supports cancellation rollback,
+without scanning audio or touching source ITL/XML.
+
+### Remove titles from the library without deleting files
+
+**Morceau → Supprimer de la bibliothèque…** (also right-click, or Delete in
+Morceaux) previews a bounded selection of 1–1,000 titles and its exact
+occurrence count across imported, local, smart and system lists. Delete in an
+editable playlist instead removes the selected occurrence(s) from that list
+only; Shift+Delete opens the library-wide confirmation. The preview runs in
+the background, and requires explicit confirmation. There is no option to
+trash/delete media. Neither the source ITL/XML, original/organized media nor
+any Apple device are touched. The running playback scope and manual queue are
+reset only after a successful change; cancelling leaves them unchanged.
+
+The local SQLite removal overlay retains the raw track record, persistent ID,
+playlist parents and exact occurrence data. Hidden tracks no longer appear
+in normal views, search, smart lists, playlist duration/counts, export XML or
+local device selection. Missing unrelated entries are not silently dropped.
+Remaining visible occurrences retain their raw positions, and group reorder
+operates on visible slots without overwriting hidden ones. No removed file is
+read for artwork or playback; existing references reserve their paths and
+are still deduplicated on add/import. Ambiguous persistent IDs stay ambiguous,
+and an older iPad/standalone playlist cannot resurrect a withdrawn track.
+
+**Édition → Annuler le dernier retrait de morceaux…** restores the latest
+batch and any surviving stored occurrences, preserving metadata and playlist
+edits made afterwards. It does not restore independently deleted playlists.
+Further undo can restore earlier batches in reverse order. The confirmation
+also states that playback and the queue reset; no autoplay is introduced.
+Restore uses a transaction and rejects stale batch identity or an incomplete
+history. Removal previews bind catalog inode, library ID, selected raw
+records, and affected playlist revisions/occurrences. Cancellation or stale
+preview rolls back. The first successful removal upgrades the local catalog
+schema to 2 so older desktop releases fail closed rather than silently
+showing withdrawn tracks; the new code still opens existing schema-1 catalogs.
+Always keep a separate original backup when testing such a development build.
+
+```sh
+rockdock preview-track-removal CATALOG.sqlite TRACK_ID [TRACK_ID ...]
+rockdock apply-track-removal CATALOG.sqlite PREVIEW_TOKEN TRACK_ID [TRACK_ID ...]
+rockdock last-track-removal CATALOG.sqlite
+rockdock undo-track-removal CATALOG.sqlite BATCH_ID
+cargo test --offline -j1 --test track_removal
+python3 qt-desktop/tests/track_removal.py
+```
+
+### Inspect duplicate and missing references (read-only)
+
+**Fichier → Bibliothèque → Afficher les doublons…** separates three kinds of
+metadata evidence: same valid 16-hex persistent ID (identity collision), same
+decoded library reference path (Windows/UNC case folding, POSIX exact case),
+and possible matches on nonempty normalized title + artist and known
+verified duration. Within each possible group, all durations are within two
+seconds of the earliest one; this is a conservative heuristic, not an
+exhaustive audio comparison. Different artists/albums/recordings may still
+be intentionally distinct. The same track may appear in different groups;
+no group implies byte identity or safe deletion.
+
+**Repérer les références introuvables…** is explicitly invoked, not an
+automatic background scan at launch. It classifies missing, inaccessible,
+legacy Windows/UNC, unsupported / remote, no location, nonregular / linked
+paths and size disagreements. It never opens audio content or enumerates
+folders: Linux O_PATH pins each parent without following symlinks, then
+fstatat inspects only the final named entry without following it. Old or
+remote URI references are classified without probing a network destination.
+A present file is not proof that its content is correct or playable.
+
+Each review uses a bounded active metadata snapshot (max 200k tracks, 64 MiB
+aggregate extracted field bytes, 16 KiB each field), background processing
+and cancellation, capped pages of 100 visible rows, a direct page jump and case-insensitive contiguous-text
+filter over in-memory metadata (no filesystem work), and releases the report
+on dialog close. Refresh explicitly repeats the review. Choose individual
+titles, never automatic selection, then **Retirer la sélection…** opens the
+separate fresh removal review and its explicit confirmation. Already withdrawn
+tracks do not appear in active diagnostics or get re-added. Export creates a
+complete **private** JSON report snapshot with paths, IDs and the reasons, mode
+0600 and no overwrite, both in Qt and from the CLI:
+
+```sh
+rockdock review-library CATALOG.sqlite duplicates [NEW_REPORT.json]
+rockdock review-library CATALOG.sqlite locations [NEW_REPORT.json]
+cargo test --offline -j1 --test triage
+python3 qt-desktop/tests/triage.py
+```
+
+A one-off unoptimized debug test on 40,000 synthetic metadata rows (20,000
+pairs) measured 556.81 ms duplicate review, 0.85 ms building a 100-row data
+page, 35.43 ms filtering 40,000 report rows in memory, and 390.01 ms auditing
+20,000 deliberately absent path keys. These
+measurements are not a claim about actual media HDDs, actual playback, or
+Apple synchronization.

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+/target/
+/qt-desktop/target/
+/qt-desktop/.qmlls.ini
+/vendor/itl-rs/Cargo.lock
+/vendor/itl-rs/target/

@@ -1,0 +1,11 @@
+{
+  "format":"rockdock-offline-snapshot-v1",
+  "library_persistent_id":"FICTIONAL-LIBRARY",
+  "ipad":{"device_id":"FICTIONAL-IPAD","revision":"ipad-r1","playlist":{"id":"IPAD-MIX-1","title":"Road mix","members":["PAD-77","PAD-19","PAD-77","PAD-19"]}},
+  "ipod":{"device_id":"FICTIONAL-IPOD","revision":"ipod-r1","tracks_complete":true,"playlists_complete":true,"tracks":["POD-987"],"playlists":[]},
+  "verified_mappings":[
+    {"device_id":"FICTIONAL-IPAD","device_track_id":"PAD-77","library_persistent_id":"FICTIONAL-LIBRARY","host_persistent_id":"HOST-B"},
+    {"device_id":"FICTIONAL-IPAD","device_track_id":"PAD-19","library_persistent_id":"FICTIONAL-LIBRARY","host_persistent_id":"HOST-A"},
+    {"device_id":"FICTIONAL-IPOD","device_track_id":"POD-987","library_persistent_id":"FICTIONAL-LIBRARY","host_persistent_id":"HOST-B"}
+  ]
+}
