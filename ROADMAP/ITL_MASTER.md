@@ -206,4 +206,41 @@ native Linux playback.
    ITL does not establish USB sync compatibility, and no device should be
    erased or re-paired to prove it.
 
-No production binary ITL writer or independent ITL creation tool is exposed.
+No production in-place binary ITL writer is exposed. An explicit experimental
+new-file constructor is now exposed in the CLI and native Qt fresh-library
+chooser; all resulting ITLs are read-only in the GUI.
+
+
+## Independent construction: bounded success
+
+The clean 12.10.11.2 constructor now synthesizes the entire record graph,
+including envelope flags, library info, master/system playlists, independent
+track/artist/album identities, and ordered ordinary playlist occurrences.
+No native library seed, music file, or proprietary application code is embedded.
+A genuine independent empty file opened and saved through iTunes; the subsequent
+two-track Rust-generated candidate opened and independently exported exact
+library/track/playlist persistent IDs, both external source locations and A–B–A
+playlist. The management folder was explicitly separate from the media root.
+
+The first mixed-format control lost AAC/ALAC during genuine iTunes re-export.
+A correction based on observed native MP4-specific record flags preserved
+all five MP3/AAC/ALAC/FLAC records, kinds, locations and six occurrences.
+A second mixed control preserved all five MP3/WAV/AIFF/Ogg Vorbis/Opus records,
+kinds and six occurrences. These are metadata reference tests, not audio
+decoding or syncing tests. Scanner distinguishes MP4 AAC/ALAC using Lofty in
+one metadata pass; unknown MP4 codecs and unvalidated containers are refused.
+
+The native Qt OOBE workflow scanned eight generated silent fixtures, recognized
+all eight, created a new ITL, and opened the direct read-only view. SHA-256
+of all eight source files was unchanged. Bit depth/channel metadata was
+reported as not represented, and no full metadata fidelity claim is made.
+A separate fabricated 40,000-track constructor/read-back benchmark completed
+in 6.614 seconds (debug, no media scan): 3,643,449 bytes, 4,000 albums, 200
+artists and 15 playlists. Genuine large-library iTunes acceptance is not
+yet measured; no actual personal collection or hardware was accessed.
+
+Remaining gates: broader metadata fields including rating/play-count/date
+semantics, independent native edit/save/reopen on the new graph across
+formats, large actual iTunes and historic ITL, crash recovery and backups,
+no-copy migration and full bidirectional device acceptance. The current
+explicit experimental file cannot replace the user's old master automatically.

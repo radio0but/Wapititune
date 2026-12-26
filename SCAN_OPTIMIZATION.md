@@ -45,3 +45,47 @@ Integration: `cargo test --release --offline --test folder`: 13 passed,
 deterministic batches, fingerprints, warnings, cancellation and managed copy
 transaction races. The scan remains usable by the existing CLI and Qt backend;
 no live Qt app or persistent format migration was attempted.
+
+## Healthy-file path: buffered seeks
+
+Lofty repeatedly seeks within already-read headers and tag blocks. A plain
+`BufReader::seek` discards the buffer, even for a one-byte rewind, and
+`stream_position` can add an unnecessary underlying seek. The second change
+introduces `MetadataReader`, a small seek-preserving adapter that tracks the
+logical position and reuses the existing buffer via `seek_relative`. It still
+uses the exact same Lofty format sniffing, tag and property parsing, art policy,
+validated descriptor, and before/after fingerprint. The known file length used
+for SeekFrom::End comes from that descriptor; concurrent changes are rejected
+by the same final fstat check. No format shortcuts or metadata fields removed.
+
+Controlled profile of 1,600 generated healthy silent MP3/FLAC fixtures (warm
+cache, same inputs and parser, repeated alternated):
+
+| Stage | old | new |
+|---|---:|---:|
+| Walk/sort | 4.19 ms | shared |
+| Path/stat/canonicalize | 10.69–10.99 ms | 10.77–11.52 ms |
+| Open/fstat | 3.36–3.40 ms | 3.38–3.61 ms |
+| Probe, tags and properties | 22.86–23.20 ms | 9.20–10.07 ms |
+| Final fstat | 0.98–0.99 ms | 0.97–1.02 ms |
+| Underlying reads | 13,600 | 3,200 |
+| Underlying seeks | 27,200 | 4,800 |
+| Bytes passed through underlying reads | 91,888,000 | 19,765,600 |
+
+About 58% less **warm parser time** and 76.5% fewer reads / 82.4% fewer seeks.
+OS calls and bytes are not physical disk head seeks or measured physical disk
+bytes. End-to-end CLI times fluctuated (old 0.399/0.660 seconds, new
+0.167/0.381 seconds; first old 1.093 seconds not comparable). A second
+controlled experiment evicted only the generated files' page caches with
+POSIX_FADV_DONTNEED between scans: 120 files, old 0.649/0.337 seconds, new
+0.447/0.518 seconds. That small cold-ish sample is inconclusive; directory and
+drive caches and other disk workloads remain uncontrolled. No full real
+library scan was run and no iTunes comparison was attempted.
+
+Full raw track metadata matched the prior implementation for all 1,600 healthy
+tracks and separate synthetic tagged AIFF, FLAC, M4A/AAC, MP3, Vorbis, Opus,
+WAV and WavPack examples. The new reader also has cursor-equivalence tests
+(including negative, tail, and beyond-EOF seeks) and a read/seek counter test.
+The folder suite again passes all 13 active tests. To rerun microprofiling on
+the generated fixture only:
+`ROCKDOCK_SYNTHETIC_SCAN_FIXTURE="$PWD/bench/healthy" cargo test --release --offline --lib profile_healthy_synthetic_fixture -- --ignored --nocapture`.

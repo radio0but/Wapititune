@@ -222,6 +222,8 @@ pub mod qobject {
 
 
         #[qinvokable]
+        #[cxx_name = "createItlFromFolder"]
+        fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString);
         #[cxx_name = "importFolder"]
         fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString);
         #[qinvokable]
@@ -1404,6 +1406,16 @@ impl qobject::LibraryController {
             report["unverified"]=serde_json::json!(scan.existing_unverified);report["warning_count"]=serde_json::json!(scan.warnings.len());
             report["warnings"]=serde_json::json!(scan.warnings.into_iter().take(100).collect::<Vec<_>>());
             Ok(Outcome::Appended(dest,report))
+        })
+    }
+    pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
+        let (source,dest)=(local_path(source),local_path(dest));
+        self.start(move|cancel,tx|{
+            let report=rockdock::itl_constructor::scan_to_new_itl(&source,&dest,&cancel,|a,b|{if a%16==0{let _=tx.send(Event::Progress(a,b));}})?;
+            let cache=rockdock::itl::direct_cache_home()?;
+            let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false))?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
+            Ok(Outcome::OpenDirect(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · lecture seule · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"])))
         })
     }
     pub fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString) {

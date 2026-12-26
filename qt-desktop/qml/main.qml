@@ -1724,6 +1724,27 @@ ApplicationWindow {
     Timer { interval: 80; repeat: true; running: backend.busy; onTriggered: backend.poll() }
     Timer { id: debounce; interval: 120; repeat: false; onTriggered: backend.search(searchBox.text) }
     Timer{
+        id:itlCreateSmoke;interval:200;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="itl-create"
+        property int phase:0
+        property int attempts:0
+        property var scenario:({})
+        onTriggered:{
+            if(++attempts>150){stop();Qt.exit(246);return}
+            if(phase===0){
+                if(!libraryChooser.opened)return
+                if(backend.catalog.length||root.recentLibraryRows.length){Qt.exit(247);return}
+                scenario=JSON.parse(backend.smokeFolderChoice())
+                libraryChooser.close();root.chosenSource=scenario.source;experimentalItlWarning.open();phase=1
+            }else if(phase===1&&experimentalItlWarning.opened){
+                experimentalItlWarning.close();phase=2;backend.createItlFromFolder(scenario.source,scenario.dest)
+            }else if(phase===2&&!backend.busy){
+                if(!backend.directReadonly||root.trackRows.length!==scenario.expected){backend.smokeLog("ITL create status: "+backend.status);Qt.exit(248);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:libraryChooserSmoke;interval:200;repeat:true
         running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="library-chooser"||backend.smokeCaptureMode==="library-switch"||backend.smokeCaptureMode==="library-cancel")
         onTriggered:{
@@ -1883,7 +1904,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode.indexOf("direct-itl")===0){
@@ -2922,6 +2943,25 @@ ApplicationWindow {
         }
     }
     FolderDialog {
+        id: experimentalItlSource
+        title:"Choisir le dossier de musique — nouvel ITL expérimental"
+        onAccepted:{root.chosenSource=selectedFolder.toString();experimentalItlWarning.open()}
+    }
+    Dialog{
+        id:experimentalItlWarning;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-32)
+        title:"Créer une bibliothèque ITL expérimentale"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        Label{width:experimentalItlWarning.availableWidth;wrapMode:Text.WordWrap
+            text:"Le dossier sera analysé en entier, en lecture seule. Choisissez un nouveau fichier .itl dans un dossier séparé. Aucun média ne sera copié ou modifié. Ce constructeur 12.10.11.2 est encore expérimental : lecture directe et métadonnées principales, pas de modification ou synchronisation; les formats non vérifiés peuvent bloquer la création."}
+        onAccepted:experimentalItlDest.open()
+    }
+    FileDialog{
+        id:experimentalItlDest
+        title:"Créer un NOUVEL ITL dans un dossier séparé"
+        fileMode:FileDialog.SaveFile;defaultSuffix:"itl";nameFilters:["Bibliothèque ITL (*.itl)"]
+        onAccepted:{backend.createItlFromFolder(root.chosenSource,selectedFile.toString());root.deviceView=false}
+    }
+    FolderDialog {
         id: folderPicker
         title: "Choisir le dossier de musique à importer"
         onAccepted: {
@@ -3067,6 +3107,7 @@ ApplicationWindow {
             }
             GridLayout{
                 columns:2;Layout.fillWidth:true
+                Button{text:"Créer un ITL expérimental…";Layout.fillWidth:true;onClicked:{libraryChooser.close();experimentalItlSource.open()}}
                 Button{text:"Ouvrir une autre…";Layout.fillWidth:true;onClicked:{libraryChooser.close();catalogPicker.open()}}
                 Button{text:"Créer une bibliothèque vide…";Layout.fillWidth:true;onClicked:{libraryChooser.close();newLibraryDialog.open()}}
                 Button{text:"Importer un dossier…";Layout.fillWidth:true;onClicked:{libraryChooser.close();folderPicker.open()}}
@@ -3488,6 +3529,7 @@ ApplicationWindow {
                 title:"Bibliothèque";width:380
                 Action {text:"Changer de bibliothèque…";enabled:!backend.busy;onTriggered:libraryChooser.open()}
                 Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!backend.busy;onTriggered:folderPicker.open()}
+                Action {text:"Créer un ITL expérimental d’un dossier…";enabled:!backend.busy;onTriggered:experimentalItlSource.open()}
                 Action {text:"Ouvrir une bibliothèque…";enabled:!backend.busy;onTriggered:catalogPicker.open()}
                 Action {text:"Importer une liste / bibliothèque XML…";enabled:!backend.busy;onTriggered:xmlPicker.open()}
                 Action {text:"Ouvrir ITL directement (lecture seule)…";enabled:!backend.busy;onTriggered:directItlPicker.open()}

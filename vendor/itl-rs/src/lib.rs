@@ -41,6 +41,20 @@ use header::{ENVELOPE_LENGTH, EnvelopeHeader};
 use parse::ParsedLibrary;
 use std::path::Path;
 
+/// Lab-only envelope wrapper for independently constructed 12.10.11.2
+/// metadata. No Apple seed, original file or audio is accessed.
+pub fn wrap_1210_candidate_experimental(mut header:[u8;ENVELOPE_LENGTH],inner:&[u8])->Result<Vec<u8>>{
+    let mut parsed=EnvelopeHeader::parse(&header)?;
+    if parsed.version()!="12.10.11.2"||parsed.envelope_length()!=144||
+        parsed.max_crypt_size()!=102_400||inner.len()>512*1024*1024{
+        return Err(ItlError::Parse{offset:0,message:"Unsupported constructor envelope".into()})
+    }
+    let payload=crypto::encrypt_payload(inner,parsed.max_crypt_size())?;
+    let len=ENVELOPE_LENGTH.checked_add(payload.len()).and_then(|n|u32::try_from(n).ok()).ok_or(ItlError::Parse{offset:0,message:"ITL candidate too large".into()})?;
+    parsed.set_file_length(len);header.copy_from_slice(parsed.as_bytes());
+    let mut out=Vec::with_capacity(len as usize);out.extend_from_slice(&header);out.extend_from_slice(&payload);Ok(out)
+}
+
 /// Handle to a parsed iTunes Library.itl file.
 ///
 /// Provides access to tracks, playlists, albums, artists, and library

@@ -275,6 +275,13 @@ gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture s
             println!("Bibliothèque vide créée sans écrasement.");
             Ok(())
         }
+        Some("create-itl-experimental")=>{
+            let source=args.next().ok_or("Dossier de musique source requis")?;
+            let dest=args.next().ok_or("Nouveau fichier .itl dans un dossier séparé requis")?;
+            if args.next().is_some(){return Err("Arguments inattendus".into())}
+            let report=rockdock::itl_constructor::scan_to_new_itl(Path::new(&source),Path::new(&dest),&std::sync::atomic::AtomicBool::new(false),|a,b|if a%100==0{eprintln!("{a} fichiers examinés, {b} reconnus")})?;
+            println!("{}",serde_json::to_string_pretty(&report["scan"]).map_err(|e|e.to_string())?);Ok(())
+        }
         Some("import-folder") => {
             let root = args.next().ok_or("Dossier source requis")?;
             let dest = args.next().ok_or("Nouveau chemin SQLite requis")?;

@@ -96,6 +96,7 @@ pub mod folder;
 pub mod ios_discovery;
 pub mod ios_snapshot;
 pub mod itl;
+pub mod itl_constructor;
 pub mod itunes_folder;
 pub mod media_map;
 pub mod settings;

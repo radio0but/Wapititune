@@ -22,7 +22,7 @@ lists the working scope and the evidence/remaining gate.
 | Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop; bounded MP3 fallback recovery | Native Qt synthetic folder/drop/append and byte-preservation tests. Actual earlier read-only collection 31,996 imported, 781 rejected then; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
 | Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty and 19-track ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; historic actual 40k library unverified |
-| Binary ITL write / new ITL master | Laboratory-only version-gated append to an existing ordinary playlist; no production writer or clean constructor | Genuine iTunes 12.10.11.2 accepted corrected Rust-generated ITL and independently re-exported A–B–A–C in XML, 19/19 track and 12/12 playlist persistent IDs preserved. Earlier generic writer failed; numeric playlist IDs recomputed and Normalization values differed. A separate synthetic native-track rewrite/insertion experiment was accepted after preserving intern IDs, but fully synthesized empty/new ITLs were rejected. Other versions, clean creation, migration and recovery not verified. |
+| Binary ITL write / new ITL master | Experimental independent constructor for new 12.10.11.2 candidates; explicit folder scan in Qt, external media references, direct read-only opening; no in-place production writer | Genuine iTunes accepted independent empty and 2-track candidates with fresh persistent IDs, exact external source references and A–B–A playlist, plus two mixed tests (MP3/AAC/ALAC/FLAC and MP3/WAV/AIFF/Ogg/Opus) with all tracks and occurrences retained. This is metadata interoperability, not playback. Rust synthetic 40k creation/read-back: 6.614s debug, 3,643,449 bytes; Qt scan of eight silent fixtures: all recognized, unchanged source SHA-256. Earlier corrected append re-export retained 19/19 track, 12/12 playlist PIDs; numeric IDs/Normalization may differ. Historic files, all metadata fields, crash recovery, actual Apple-device synchronization and permanent ITL master edits not certified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
 | Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
 | KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
@@ -73,9 +73,29 @@ Actual native playlist selection preserved A–B–A repeats and ordered
 items in the first page; no physical media was read. These are isolated
 metadata benchmarks, not a performance or compatibility claim for every
 real ITL, especially a long-maintained historic library. Real device sync,
-binary writing of ordinary edits, and independently created ITLs remain
-separate acceptance gates. The laboratory playlist-write experiment is
+binary writing of ordinary edits, full fidelity and permanent ITL master
+operation remain separate acceptance gates. The laboratory playlist-write experiment is
 not enabled in this reader.
+
+## Create a new experimental ITL from a music folder
+
+At first launch or **File > Library**, choose the explicit experimental ITL
+creation option. Select the source folder, confirm the read-only scan, then
+select a *new* .itl filename in a separate existing management directory.
+No copying, moving, playing or altering media; the old library is untouched.
+The scan reports progress and cancellation before publication; an existing ITL
+is never overwritten. Recognized but unvalidated formats block creation with
+counts. Scanner failures and omitted metadata fields are reported separately,
+so a generated preview must not be assumed to contain every original item.
+The current laboratory scope validates MP3, AAC/ALAC in MP4, FLAC, WAV, AIFF,
+Vorbis and Opus metadata records, not all possible containers or codec variants.
+No arbitrary ITL version or native playback promise is made. The resulting ITL
+opens in direct read-only mode; its private disposable search index is not the
+master. In-place edits and syncing remain blocked. For scripted tests only:
+
+```sh
+rockdock create-itl-experimental SOURCE_MUSIC_FOLDER NEW_SEPARATE_FOLDER/library.itl
+```
 
 ## Existing iTunes folders and future ITL storage
 

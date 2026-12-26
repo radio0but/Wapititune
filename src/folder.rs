@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet,HashMap},
     fs::{self, Metadata, OpenOptions},
-    io::BufReader,
+    io::{self, BufReader, Read, Seek, SeekFrom},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -124,6 +124,44 @@ fn file_uri(path: &Path) -> String {
     }
     result
 }
+// Lofty probes and parsers seek repeatedly within the same small header,
+// ID3 and tail blocks. Plain BufReader::seek discards those buffered bytes,
+// even for a rewind of one byte. Track the logical position and use
+// seek_relative so in-buffer seeks do not trigger additional OS reads/seeks.
+// The source is a validated regular descriptor; its size is snapshotted
+// and the final fingerprint check still rejects any concurrent modification.
+struct MetadataReader<R> {
+    inner: BufReader<R>,
+    pos: u64,
+    len: u64,
+}
+impl<R: Read+Seek> MetadataReader<R> {
+    fn new(inner:R,len:u64)->Self {
+        Self{inner:BufReader::new(inner),pos:0,len}
+    }
+}
+impl<R: Read+Seek> Read for MetadataReader<R> {
+    fn read(&mut self,buf:&mut [u8])->io::Result<usize>{
+        let n=self.inner.read(buf)?;
+        self.pos+=n as u64;
+        Ok(n)
+    }
+}
+impl<R: Read+Seek> Seek for MetadataReader<R>{
+    fn seek(&mut self,from:SeekFrom)->io::Result<u64>{
+        let target=match from{
+            SeekFrom::Start(n)=>Some(n),
+            SeekFrom::Current(n)=>self.pos.checked_add_signed(n),
+            SeekFrom::End(n)=>self.len.checked_add_signed(n),
+        }.ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"invalid seek"))?;
+        let delta=i128::from(target)-i128::from(self.pos);
+        if let Ok(delta)=i64::try_from(delta){ self.inner.seek_relative(delta)?; }
+        else { self.inner.seek(SeekFrom::Start(target))?; }
+        self.pos=target;
+        Ok(target)
+    }
+    fn stream_position(&mut self)->io::Result<u64>{Ok(self.pos)}
+}
 enum MetadataRead {
     Ready(Map<String,Value>),
     Recovery { file: fs::File, actual: Metadata, reason: String },
@@ -142,10 +180,19 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
         return Err("File changed while opening; skipped".into());
     }
     let options = ParseOptions::new().read_cover_art(false);
-    let tagged = match Probe::new(BufReader::new(&f))
+    let mut mp4_codec=None;
+    let tagged = match Probe::new(MetadataReader::new(&f,actual.len()))
         .guess_file_type()
         .map_err(|e| e.to_string())
-        .and_then(|p| p.options(options).read().map_err(|e| e.to_string()))
+        .and_then(|p| {
+            if p.file_type()==Some(lofty::file::FileType::Mp4){
+                let mut reader=p.into_inner();
+                reader.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+                let mp4=lofty::mp4::Mp4File::read_from(&mut reader,options).map_err(|e|e.to_string())?;
+                mp4_codec=mp4.properties().codec().map(|c|format!("{c:?}"));
+                Ok(mp4.into())
+            }else{p.options(options).read().map_err(|e| e.to_string())}
+        })
     {
         Ok(tagged) => tagged,
         Err(e) => {
@@ -254,6 +301,7 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
     m.insert("Size".into(), json!(actual.len()));
     m.insert("Location".into(), json!(file_uri(path)));
     m.insert("Kind".into(), json!(format!("{:?}", tagged.file_type())));
+    if let Some(codec)=mp4_codec{m.insert("RockDock MP4 Codec".into(),json!(codec));}
     if SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=SourceFingerprint::from_metadata(&actual){
         return Err("File changed while parsing; skipped".into());
     }
@@ -1359,4 +1407,117 @@ pub fn expand_dropped_paths(paths:&[PathBuf],cancel:&AtomicBool)->Result<Vec<Pat
     files.sort();files.dedup();
     if files.is_empty(){return Err("No supported audio in dropped folders".into())}
     Ok(files)
+}
+
+#[cfg(test)]
+mod metadata_reader_tests {
+    use super::*;
+    use std::{cell::Cell, io::Cursor, rc::Rc};
+    #[derive(Clone,Default)]
+    struct Counts(Rc<Cell<(usize,usize,usize)>>);
+    impl Counts {
+        fn add(&self,reads:usize,seeks:usize,bytes:usize){
+            let (r,s,b)=self.0.get();
+            self.0.set((r+reads,s+seeks,b+bytes));
+        }
+    }
+    struct Counted<R>{source:R,counts:Counts}
+    impl<R:Read> Read for Counted<R>{
+        fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+            let n=self.source.read(out)?;
+            self.counts.add(1,0,n);
+            Ok(n)
+        }
+    }
+    impl<R:Seek> Seek for Counted<R>{
+        fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{
+            self.counts.add(0,1,0);
+            self.source.seek(pos)
+        }
+    }
+    #[test]
+    fn metadata_reader_matches_cursor_for_rewinds_tail_and_beyond_eof(){
+        let content=(0..100_000).map(|n|(n%251) as u8).collect::<Vec<_>>();
+        let mut plain=Cursor::new(content.clone());
+        let mut cached=MetadataReader::new(Cursor::new(content.clone()),content.len() as u64);
+        for pos in [SeekFrom::Start(8),SeekFrom::Current(13),SeekFrom::Current(-7),
+            SeekFrom::End(-12),SeekFrom::Start(8191),SeekFrom::Current(-512),
+            SeekFrom::Start(99_990),SeekFrom::End(20),SeekFrom::Start(0)]{
+            assert_eq!(cached.seek(pos).unwrap(),plain.seek(pos).unwrap());
+            let mut expected=[0;17];let mut actual=[0;17];
+            // read_exact and read_to_end are allowed to consume partial bytes.
+            let n=(plain.get_ref().len() as u64).saturating_sub(plain.position()).min(17) as usize;
+            plain.read_exact(&mut expected[..n]).unwrap();
+            cached.read_exact(&mut actual[..n]).unwrap();
+            assert_eq!(&actual[..n],&expected[..n]);
+            assert_eq!(cached.stream_position().unwrap(),plain.position());
+        }
+        assert!(cached.seek(SeekFrom::Current(-1000)).is_err());
+    }
+    #[test]
+    fn repeated_short_rewinds_avoid_underlying_reads_and_seeks(){
+        let fixture=vec![0u8;64*1024];
+        fn exercise(r:&mut (impl Read+Seek)){
+            for _ in 0..20 {
+                r.seek(SeekFrom::Start(0)).unwrap();
+                r.read_exact(&mut [0;36]).unwrap();
+                r.seek(SeekFrom::Current(-4)).unwrap();
+                r.read_exact(&mut [0;4]).unwrap();
+                assert_eq!(r.stream_position().unwrap(),36);
+            }
+        }
+        let counts=Counts::default();
+        let mut plain=BufReader::new(Counted{source:Cursor::new(fixture.clone()),counts:counts.clone()});
+        exercise(&mut plain);
+        let old=counts.0.get();
+        let counts=Counts::default();
+        let mut cached=MetadataReader::new(Counted{source:Cursor::new(fixture),counts:counts.clone()},64*1024);
+        exercise(&mut cached);
+        let new=counts.0.get();
+        eprintln!("short rewind sample (reads,seeks,bytes): {old:?} -> {new:?}");
+        assert!(new.0<old.0&&new.1<old.1&&new.2<old.2);
+    }
+
+    #[test]
+    #[ignore = "Synthetic profiling fixture generated explicitly; no personal audio"]
+    fn profile_healthy_synthetic_fixture(){
+        use std::time::{Duration,Instant};
+        let root=PathBuf::from(std::env::var_os("ROCKDOCK_SYNTHETIC_SCAN_FIXTURE").expect("synthetic fixture required"));
+        assert!(root.ends_with("bench/healthy"),"only the generated fixture");
+        fn collect(root:&Path,out:&mut Vec<PathBuf>){
+            let mut entries=fs::read_dir(root).unwrap().map(|e|e.unwrap().path()).collect::<Vec<_>>();
+            entries.sort();
+            for path in entries{
+                if path.is_dir(){collect(&path,out)}else if supported(&path){out.push(path)}
+            }
+        }
+        let t=Instant::now();let mut paths=Vec::new();collect(&root,&mut paths);let walk=t.elapsed();
+        println!("healthy files {}, walk/sort {:.3}ms",paths.len(),walk.as_secs_f64()*1000.);
+        for new in [false,true,true,false,true,false] {
+            let mut path_time=Duration::ZERO;let mut open_time=Duration::ZERO;let mut parse_time=Duration::ZERO;let mut post_time=Duration::ZERO;
+            let counts=Counts::default();
+            for path in &paths {
+                let t=Instant::now();
+                let metadata=fs::symlink_metadata(path).unwrap();let canonical=path.canonicalize().unwrap();
+                path_time+=t.elapsed();
+                let t=Instant::now();
+                let file=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(canonical).unwrap();
+                let actual=file.metadata().unwrap();assert_eq!(SourceFingerprint::from_metadata(&metadata),SourceFingerprint::from_metadata(&actual));
+                open_time+=t.elapsed();
+                let t=Instant::now();let input=Counted{source:&file,counts:counts.clone()};
+                let options=ParseOptions::new().read_cover_art(false);
+                let data=if new {
+                    Probe::new(MetadataReader::new(input,actual.len())).guess_file_type().unwrap().options(options).read().unwrap()
+                }else{
+                    Probe::new(BufReader::new(input)).guess_file_type().unwrap().options(options).read().unwrap()
+                };
+                assert!(data.properties().duration().as_millis()>0);
+                parse_time+=t.elapsed();
+                let t=Instant::now();
+                assert_eq!(SourceFingerprint::from_metadata(&file.metadata().unwrap()),SourceFingerprint::from_metadata(&actual));
+                post_time+=t.elapsed();
+            }
+            println!("reader={} path/stat={:.3}ms open/fstat={:.3}ms probe/tag+properties={:.3}ms final fstat={:.3}ms underlying(read,seek,bytes)={:?}",if new{"new"}else{"old"},path_time.as_secs_f64()*1000.,open_time.as_secs_f64()*1000.,parse_time.as_secs_f64()*1000.,post_time.as_secs_f64()*1000.,counts.0.get());
+        }
+    }
 }
