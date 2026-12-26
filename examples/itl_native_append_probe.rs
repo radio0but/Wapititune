@@ -6,7 +6,7 @@ use rockdock::itl_constructor::{NativeEdit,TrackSpec,LibrarySpec,PlaylistSpec,wr
 use std::{path::PathBuf,fs};
 fn track(n:u32,artist:&str,album:&str,album_artist:&str,format:&str)->TrackSpec{
     let ext=match format{"aac"|"alac"=>"m4a",x=>x};let path=format!("/lab/native-append-fictional/missing-{n}.{ext}");
-    TrackSpec{source_id:n,persistent_id:None,name:format!("Fictional append {n:02}"),artist:artist.into(),album:album.into(),album_artist:album_artist.into(),genre:"Fictional Rock".into(),composer:format!("Fictional composer {n}"),comments:format!("Synthetic note {n}"),location:format!("file://localhost{path}"),native_path:path,format:format.into(),size:1234+n,duration:1000+n*10,year:2000+n as u16,track:n as u16,track_count:10,disc:1,disc_count:1,bitrate:128,sample_rate:44100,play_count:n,rating:80,date_added:None}
+    TrackSpec{source_id:n,persistent_id:None,name:format!("Fictional append {n:02}"),artist:artist.into(),album:album.into(),album_artist:album_artist.into(),genre:"Fictional Rock".into(),composer:format!("Fictional composer {n}"),comments:format!("Synthetic note {n}"),location:format!("file://localhost{path}"),native_path:path,format:format.into(),size:1234+n,duration:1000+n*10,year:2000+n as u16,track:n as u16,track_count:10,disc:1,disc_count:1,bitrate:128,sample_rate:44100,play_count:n,rating:80,date_added:None,audiobook:None}
 }
 fn run()->Result<(),String>{
     let out=PathBuf::from(std::env::args_os().nth(1).ok_or("Choose a new synthetic oracle directory")?);

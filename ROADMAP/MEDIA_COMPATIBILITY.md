@@ -1,11 +1,13 @@
 # Local media categories and format boundaries
 
+**Later narrow exception:** [native AAC-LC audiobook profile](NATIVE_AAC_AUDIOBOOK_PROFILE.md) documents the only generalized file-scanning native audiobook subset validated beyond the earlier historical fixture-only tests below. Other native nonmusic writing remains unverified.
+
 This read-only projection separates local references in an existing iTunes library: Music Videos, Movies, TV Shows, other videos, Podcasts, Audiobooks and Books. XML media flags are preferred; some ITL categories are inferred only from the complete system playlist layout already observed in the iTunes 12.10.11 reference. Descriptive Kind and known suffixes are fallback hints. Ambiguous ordinary playlists are not category evidence; an .mp4 suffix by itself is not sufficient to infer video. The raw import remains the evidence. The combined existing library list/facets may still contain non-music references; the new category views select specific media kinds.
 
 | Format/category | Index/read existing library | Local playback/open | Native ITL creation/sync |
 |---|---|---|---|
 | MP3, AAC, ALAC, FLAC, WAV, AIFF, Vorbis, Opus | existing audio importer | Qt Multimedia, host codecs | Existing experimental audio-reference ITL constructor; physical device sync unverified |
-| Audio books (m4b, explicit XML flag or known system category) | yes, read-only category projection | Qt Multimedia if unprotected and decoder available | audiobook-specific native record writing and device sync not validated |
+| Audio books (m4b, explicit XML flag or known system category) | yes, read-only category projection | Qt Multimedia if unprotected and decoder available | narrow experimental AAC-LC M4B native initial/append only; see verified profile above; device sync not validated |
 | Local MP4/M4V/MOV/MKV/WebM/AVI etc | yes, existing library references + Kind or unambiguous suffix | Qt Multimedia video output, depends on installed codecs | new video-record constructor and device sync not validated |
 | PDF or EPUB | existing local reference; no direct new-folder document import | explicitly open verified local PDF/EPUB signature in system reader, no network URL | book record creation and device sync not validated |
 | Protected media | metadata only, where already in library | refused if indicated by protection metadata/kind/suffix; no DRM handling | unsupported |

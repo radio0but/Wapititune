@@ -15,6 +15,35 @@ pub struct TrackSpec{
     pub size:u32,pub duration:u32,#[serde(default)]pub year:u16,#[serde(default)]pub track:u16,#[serde(default)]pub track_count:u16,
     #[serde(default)]pub disc:u16,#[serde(default)]pub disc_count:u16,#[serde(default)]pub bitrate:u16,#[serde(default)]pub sample_rate:u32,
     #[serde(default)]pub play_count:u32,#[serde(default)]pub rating:u8,#[serde(default)]pub date_added:Option<u32>,
+    /// Not accepted from caller-supplied metadata-only JSON; scanner-only proof.
+    #[serde(skip)]pub audiobook:Option<VerifiedAacBook>,
+}
+#[derive(Clone,Debug)]
+pub struct VerifiedAacBook{
+    timing:crate::aac_book::Timing,source:std::path::PathBuf,fingerprint:crate::folder::SourceFingerprint,
+}
+impl VerifiedAacBook{
+    fn revalidate(&self)->Result<(),String>{
+        use std::os::unix::fs::OpenOptionsExt;
+        let path=&self.source;
+        if path.canonicalize().map_err(|_|"Audiobook source unavailable")?!=*path{return Err("Audiobook source moved; rescan".into())}
+        let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK|libc::O_CLOEXEC).open(path).map_err(|_|"Audiobook source unavailable; rescan")?;
+        let md=f.metadata().map_err(|_|"Audiobook source unavailable; rescan")?;
+        let now=fs::symlink_metadata(path).map_err(|_|"Audiobook source unavailable; rescan")?;
+        if !md.is_file()||!now.is_file()||now.file_type().is_symlink()||
+            crate::folder::SourceFingerprint::from_metadata(&md)!=self.fingerprint||
+            crate::folder::SourceFingerprint::from_metadata(&now)!=self.fingerprint{return Err("Audiobook source changed since validated scan; rescan".into())}
+        Ok(())
+    }
+}
+fn verify_book_sources(sources:&[VerifiedAacBook])->Result<(),String>{for source in sources{source.revalidate()?;}Ok(())}
+fn book_spec_valid(t:&TrackSpec)->bool{
+    let Some(book)=&t.audiobook else{return true};
+    book.timing.valid()&&t.format=="aac"&&t.sample_rate==book.timing.sample_rate&&t.duration==book.timing.duration&&
+        t.bitrate==book.timing.bitrate&&t.size as u64==book.fingerprint.size&&t.play_count==0&&t.rating==0&&
+        t.disc==0&&t.disc_count==0&&!t.name.trim().is_empty()&&!t.artist.trim().is_empty()&&!t.album.trim().is_empty()&&
+        t.album_artist.is_empty()&&t.composer.is_empty()&&
+        Path::new(&t.native_path).extension().is_some_and(|x|x.eq_ignore_ascii_case("m4b"))
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct PlaylistSpec{pub name:String,pub persistent_id:Option<String>,pub members:Vec<u32>}
@@ -87,6 +116,7 @@ fn playlist(pid:u64,numeric:u32,title:&str,flags:u32,dist:u32,intern:u32,date:u3
 }
 fn track(spec:&TrackSpec,id:u32,pid:u64,album:u32,artist:u32,secondary:u32,date:u32,interns:&mut Interns)->Result<Vec<u8>,String>{
     let fmt=format(&spec.format).ok_or("Unsupported reference format; constructor refused")?;
+    if !book_spec_valid(spec){return Err("Unsupported AAC audiobook profile; constructor refused".into())}
     let mut fields=vec![];
     for (k,v) in [(2,spec.name.as_str()),(4,&spec.artist),(0x1b,&spec.album_artist),(3,&spec.album),(5,&spec.genre),(6,fmt.kind),(0xc,&spec.composer),(8,&spec.comments)]{
         if !v.is_empty(){fields.push(text(k,interns.id(k,v),v,false))}
@@ -97,6 +127,11 @@ fn track(spec:&TrackSpec,id:u32,pid:u64,album:u32,artist:u32,secondary:u32,date:
     for (o,v) in [(24,if fmt.aac{0}else{0x10000}),(32,date),(36,spec.size),(40,spec.duration),(80,fmt.tag),(92,u32::MAX),(120,spec.date_added.unwrap_or(date)),(144,0xffff0000),(152,(spec.sample_rate as f32).to_bits()),(200,if fmt.aac{0x100}else{0}),(220,album),(240,if spec.format=="alac"{0}else if fmt.aac{0x400}else{0x210}),(244,0x15d20),(256,if spec.format=="alac"{0}else if fmt.aac{0x378}else{0x450}),(260,fmt.flags),(288,if fmt.aac{0}else{0x73ea}),(296,if spec.format=="alac"{0x102}else if fmt.aac{0x100}else{0x10000}),(324,spec.size),(332,0x80808080),(336,0x8080),(476,if fmt.aac{0x100}else{0}),(480,artist),(500,secondary),(520,if spec.format=="alac"{0}else{0x20000}),(628,1),(736,0x10000),(76,spec.play_count)]{put(&mut b,o,v)}
     put16(&mut b,44,spec.track);put16(&mut b,48,spec.track_count);put16(&mut b,52,spec.year);put16(&mut b,56,spec.bitrate);put16(&mut b,104,spec.disc);put16(&mut b,106,spec.disc_count);
     b[108]=spec.rating;put64(&mut b,128,pid);b[140..144].copy_from_slice(&fmt.code);
+    if let Some(book)=&spec.audiobook{
+        let timing=&book.timing;b[140..144].copy_from_slice(b" B4M");
+        for (o,v) in [(80,0x20033),(200,0x01000100),(232,1),(240,timing.priming),(244,timing.samples),(256,timing.padding),
+            (260,1),(520,(timing.channels as u32)<<16),(628,8),(736,0)]{put(&mut b,o,v)}
+    }
     for f in fields{b.extend(f)}Ok(b)
 }
 const SYSTEM:&[(u32,&str,u32,u32,u32)]=&[
@@ -112,8 +147,15 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
         return Err("Explicit distinct absolute management-folder file URI required".into());
     }
     let mut source_ids=HashSet::new();let mut pids=Pids::new()?;
+    // Same-name cross-category author/album groupings are not verified.
+    let has_books=spec.tracks.iter().any(|t|t.audiobook.is_some());
+    let mut artist_category=HashMap::<String,bool>::new();
     let mut assigned=Vec::with_capacity(spec.tracks.len());
     for t in &spec.tracks{
+        let effective=if t.album_artist.is_empty(){&t.artist}else{&t.album_artist};
+        let category=t.audiobook.is_some();
+        if has_books&&artist_category.insert(effective.clone(),category).is_some_and(|prior|prior!=category){return Err("Cross-category music/audiobook artist group is unverified".into())}
+        if !book_spec_valid(t)||t.audiobook.as_ref().is_some_and(|b|b.source!=Path::new(&t.native_path)){return Err("Unsupported AAC audiobook profile/source".into())}
         if !source_ids.insert(t.source_id)||t.source_id==0||t.name.is_empty()||t.size==0||t.rating>100||
             t.location.starts_with(&spec.management_uri)||!t.location.starts_with("file://localhost/")||t.location.contains(['\0','\n','\r'])||
             t.native_path.contains(['\0','\n','\r'])||t.native_path.is_empty()||format(&t.format).is_none(){
@@ -139,7 +181,9 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
     for ((name,artist),(id,pid)) in &albums{
         let mut fields=vec![text(0x12c,interns.id(0x12c,name),name,false),text(0x12d,interns.id(0x12d,artist),artist,false)];
         if explicit_album_artists.contains(&(name.clone(),artist.clone())){fields.push(text(0x12e,interns.id(0x12e,artist),artist,false));}
-        album_section.extend(association(b"miah",88,*id,*pid,fields,0x10002));
+        let mut a=association(b"miah",88,*id,*pid,fields,0x10002);
+        if artist_category.get(artist)==Some(&true){put(&mut a,40,0x2000)}
+        album_section.extend(a);
     }
     let mut artist_section=master(b"mlih",100,artists.len() as u32);
     for (name,(id,pid)) in &artists{artist_section.extend(association(b"miih",100,*id,*pid,vec![text(0x190,interns.id(0x190,name),name,false)],2));}
@@ -155,7 +199,11 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
     let mut playlist_report=Vec::new();
     for (i,(number,title,flags,dist,intern)) in SYSTEM.iter().enumerate(){
         let mut items=vec![];
-        if i<3{for t in &spec.tracks{items.push(occurrence(track_ids[&t.source_id],next(),pids.create()?));}}
+        if i<3||(i==12&&has_books){for t in &spec.tracks{
+            if i==0||((i==1||i==2)&&t.audiobook.is_none())||(i==12&&t.audiobook.is_some()){
+                items.push(occurrence(track_ids[&t.source_id],next(),pids.create()?));
+            }
+        }}
         lists.extend(playlist(pids.create()?,*number,title,*flags,*dist,*intern,date,items,i==0));
     }
     for l in &spec.playlists{
@@ -189,6 +237,7 @@ pub fn write_new_candidate(spec:&LibrarySpec,dest:&Path)->Result<Value,String>{
 pub fn write_new_candidate_cancellable(spec:&LibrarySpec,dest:&Path,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed){return Err("Construction cancelled".into())}
+    let book_sources=spec.tracks.iter().filter_map(|t|t.audiobook.clone()).collect::<Vec<_>>();verify_book_sources(&book_sources)?;
     let (bytes,report)=build_candidate(spec)?;
     let parent=dest.parent().unwrap_or(Path::new("."));
     if fs::symlink_metadata(dest).is_ok(){return Err("New ITL output already exists; no overwrite".into())}
@@ -198,8 +247,16 @@ pub fn write_new_candidate_cancellable(spec:&LibrarySpec,dest:&Path,cancel:&std:
         f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
         let parsed=crate::itl::import_experimental(&stage)?;
         verify_projection(spec,&report,&parsed)?;
+        if !book_sources.is_empty(){NativeGraph::parse(&bytes)?;verify_book_sources(&book_sources)?;}
         if cancel.load(Ordering::Relaxed){return Err("Construction cancelled; no ITL published".into())}
         fs::hard_link(&stage,dest).map_err(|e|e.to_string())?;
+        if let Err(e)=verify_book_sources(&book_sources){
+            use std::os::unix::fs::MetadataExt;
+            let own=fs::symlink_metadata(&stage).ok().zip(fs::symlink_metadata(dest).ok()).is_some_and(|(a,b)|!b.file_type().is_symlink()&&a.dev()==b.dev()&&a.ino()==b.ino());
+            if own{fs::remove_file(dest).map_err(|r|format!("{e}; cannot withdraw our new read-only candidate: {r}"))?;}
+            else{return Err(format!("{e}; destination identity changed, preserve read-only recovery"))}
+            return Err(e)
+        }
         fs::File::open(parent).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
         Ok(report)
     })();
@@ -220,6 +277,8 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
     for (t,r) in spec.tracks.iter().zip(report["tracks"].as_array().ok_or("Missing track report")?){
         let id=r["track_id"].as_u64().ok_or("Missing generated track ID")?.to_string();
         let row=&parsed["Tracks"][&id];
+        if t.audiobook.is_some()&&(row["RockDock ITL Inferred Category"]!="audiobooks"||
+            row["Kind"]!="AAC audio file"||row["Bit Rate"]!=t.bitrate||row["Sample Rate"]!=t.sample_rate){return Err("Audiobook native category/rates differ on readback".into())}
         if row["Persistent ID"]!=r["persistent_id"]||!same_reference(&row["Location"],&t.location)||row["Name"]!=t.name||row["Size"]!=t.size||row["Total Time"]!=t.duration {
             return Err(format!("Read-back track identity/location/name/size/duration differs (source ID {})",t.source_id))
         }
@@ -228,6 +287,14 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
         }
         for (field,expected) in [("Year",u64::from(t.year)),("Track Number",u64::from(t.track)),("Track Count",u64::from(t.track_count)),("Disc Number",u64::from(t.disc)),("Disc Count",u64::from(t.disc_count)),("Play Count",u64::from(t.play_count)),("Rating",u64::from(t.rating))]{
             if row[field].as_u64().unwrap_or(0)!=expected{return Err(format!("Read-back {field} differs (source ID {})",t.source_id))}
+        }
+    }
+    if spec.tracks.iter().any(|t|t.audiobook.is_some()){
+        let all=report["tracks"].as_array().ok_or("Missing report tracks")?;
+        for i in [0,1,2,12]{
+            let wanted=spec.tracks.iter().zip(all).filter(|(t,_)|i==0||((i==1||i==2)&&t.audiobook.is_none())||(i==12&&t.audiobook.is_some()))
+                .map(|(_,r)|json!({"Track ID":r["track_id"]})).collect::<Vec<_>>();
+            if parsed["Playlists"][i]["Playlist Items"]!=json!(wanted){return Err("Audiobook system membership differs on readback".into())}
         }
     }
     for r in report["playlists"].as_array().ok_or("Missing list report")?{
@@ -261,13 +328,22 @@ fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std:
         // Scanner's typed native ilst evidence is available before generic
         // metadata conversion. A missing/ambiguous field is not proof.
         let media_kind=&row["RockDock MP4 Media Kind"];
-        if ext=="m4b" || (kind=="Mp4" && *media_kind!=json!("absent") && media_kind.as_u64()!=Some(1)){
-            *counts.entry("M4B / catégorie MP4 non musicale ou indéterminée : création ITL native non validée ; lecture locale conservée".into()).or_default()+=1;
+        let audiobook=if ext=="m4b"&&kind=="Mp4"&&media_kind.as_u64()==Some(2)&&row["RockDock MP4 Codec"]=="AAC"{
+            let timing:Option<crate::aac_book::Timing>=serde_json::from_value(row["RockDock AAC Book Timing"].clone()).ok();
+            let binding=timing.zip(serde_json::from_value::<crate::folder::SourceFingerprint>(row["RockDock Source Fingerprint"].clone()).ok())
+                .zip(row["RockDock AAC Book Source"].as_str().and_then(|uri|crate::catalog::decode_local_file_uri(uri).ok()))
+                .map(|((timing,fingerprint),source)|VerifiedAacBook{timing,fingerprint,source});
+            binding.filter(|b|b.timing.valid()&&number("Size")==b.fingerprint.size&&!field("Name").trim().is_empty()&&!field("Artist").trim().is_empty()&&!field("Album").trim().is_empty()&&
+                field("Album Artist").is_empty()&&field("Composer").is_empty()&&number("Disc Number")==0&&number("Disc Count")==0&&number("Play Count")==0&&number("Rating")==0)
+        }else{None};
+        if audiobook.is_none()&&(ext=="m4b" || (kind=="Mp4" && *media_kind!=json!("absent") && media_kind.as_u64()!=Some(1))){
+            *counts.entry("M4B / catégorie MP4 non musicale ou indéterminée : profil natif AAC-LC strict non validé ; lecture locale conservée".into()).or_default()+=1;
             continue
         }
         // Lofty reports container types, not the specific MP4/Ogg codec.
         // The M4A/Ogg labels are intentionally generic reference metadata.
         let fmt=match (kind.as_str(),ext.as_str()){
+            ("Mp4","m4b") if audiobook.is_some()=>"aac",
             ("Mpeg","mp3")=>"mp3",("Flac","flac")=>"flac",
             ("Mp4","m4a"|"mp4") if row["RockDock MP4 Codec"]=="AAC"=>"aac",
             ("Mp4","m4a"|"mp4") if row["RockDock MP4 Codec"]=="ALAC"=>"alac",
@@ -283,10 +359,10 @@ fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std:
         }
         tracks.push(TrackSpec{source_id:number("Track ID") as u32,persistent_id:if retain_pid{row["Persistent ID"].as_str().map(str::to_owned)}else{None},
             name:field("Name"),artist:field("Artist"),album:field("Album"),album_artist:field("Album Artist"),genre:field("Genre"),composer:field("Composer"),comments:field("Comments"),
-            location:loc,native_path:path.to_str().ok_or("Non-UTF8 media path is not yet supported by this ITL writer")?.to_owned(),format:fmt.into(),size:number("Size") as u32,duration:number("Total Time") as u32,
+            location:loc,native_path:path.to_str().ok_or("Non-UTF8 media path is not yet supported by this ITL writer")?.to_owned(),format:fmt.into(),size:number("Size") as u32,duration:audiobook.as_ref().map(|b|b.timing.duration).unwrap_or(number("Total Time") as u32),
             year:u16::try_from(number("Year")).unwrap_or(0),track:u16::try_from(number("Track Number")).unwrap_or(0),track_count:u16::try_from(number("Track Count")).unwrap_or(0),
-            disc:u16::try_from(number("Disc Number")).unwrap_or(0),disc_count:u16::try_from(number("Disc Count")).unwrap_or(0),bitrate:u16::try_from(number("Bit Rate")).unwrap_or(0),sample_rate:number("Sample Rate") as u32,
-            play_count:number("Play Count") as u32,rating:number("Rating") as u8,date_added:None});
+            disc:u16::try_from(number("Disc Number")).unwrap_or(0),disc_count:u16::try_from(number("Disc Count")).unwrap_or(0),bitrate:audiobook.as_ref().map(|b|b.timing.bitrate).unwrap_or(u16::try_from(number("Bit Rate")).unwrap_or(0)),sample_rate:audiobook.as_ref().map(|b|b.timing.sample_rate).unwrap_or(number("Sample Rate") as u32),
+            play_count:number("Play Count") as u32,rating:number("Rating") as u8,date_added:None,audiobook});
     }
     if !counts.is_empty(){return Err(format!("{} tracks scanned; no ITL written because these formats/fields are unverified: {}",scan.imported,json!(counts)))}
     if !retain_pid{tracks.sort_by_key(|t|t.source_id);}
@@ -299,7 +375,7 @@ pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::Atomic
 }
 pub fn scan_to_new_itl_observed(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
     if fs::symlink_metadata(edit_marker(dest)?).is_ok(){return Err("Destination has an existing ownership marker".into())}
-    let mut report=scan_to_new_itl_inner(source,dest,None,false,cancel,progress,observe)?;
+    let (mut report,_)=scan_to_new_itl_inner(source,dest,None,false,cancel,progress,observe)?;
     // A failed marker can never grant edit access. Keep a newly generated
     // valid ITL as read-only with an explicit diagnostic; no silent loss.
     match mark_new_native_library(dest){
@@ -308,7 +384,7 @@ pub fn scan_to_new_itl_observed(source:&Path,dest:&Path,cancel:&std::sync::atomi
     }
     Ok(report)
 }
-fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owned_empty:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
+fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owned_empty:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<(Value,Vec<VerifiedAacBook>),String>{
     use std::sync::atomic::Ordering;
     if dest.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("Choose a new .itl file".into())}
     if fs::symlink_metadata(dest).is_ok(){return Err("Choose a new file; existing library will not be overwritten".into())}
@@ -324,9 +400,10 @@ fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owne
     if tracks.is_empty(){return Err("No recognized media; no ITL created".into())}
     let management_uri=format!("{}/",crate::media_map::uri(&parent).replacen("file:///","file://localhost/",1).trim_end_matches('/'));
     let spec=LibrarySpec{name:if owned_empty{"Wapititune Library".into()}else{dest.file_stem().and_then(|v|v.to_str()).unwrap_or("Wapititune Preview").into()},library_persistent_id:library_pid,management_uri,tracks,playlists:vec![]};
+    let book_sources=spec.tracks.iter().filter_map(|t|t.audiobook.clone()).collect::<Vec<_>>();
     let mut report=write_new_candidate_cancellable(&spec,dest,cancel)?;
     report["scan"]=json!({"imported":scan.imported,"ignored":scan.ignored,"warning_count":scan.warnings.len(),"omitted_metadata_fields":omitted_fields,"complete_metadata_fidelity":false});
-    Ok(report)
+    Ok((report,book_sources))
 }
 
 
@@ -440,7 +517,7 @@ pub fn fill_owned_default_observed(source:&Path,dest:&Path,cancel:&std::sync::at
     let lock=dest.with_file_name(".wapititune-initial-fill.lock");
     let _guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Another initial import is in progress")?;
     let result=(||{
-        let report=scan_to_new_itl_inner(source,&candidate,Some(pid.clone()),true,cancel,progress,observe)?;
+        let (report,book_sources)=scan_to_new_itl_inner(source,&candidate,Some(pid.clone()),true,cancel,progress,observe)?;
         if cancel.load(Ordering::Relaxed){return Err("Import cancelled; initial library intact".into())}
         if owned_empty_pid(dest)?!=pid||file_hash(dest)?!=old_hash{return Err("Initial library changed; candidate not installed".into())}
         let raw=regular_bytes(&candidate)?;NativeGraph::parse(&raw)?;
@@ -452,10 +529,17 @@ pub fn fill_owned_default_observed(source:&Path,dest:&Path,cancel:&std::sync::at
         let a=CString::new(candidate.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
         let b=CString::new(dest.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
         let exchange=||if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())};
+        verify_book_sources(&book_sources)?;
         exchange()?;
         if file_hash(&candidate).ok().as_deref()!=Some(old_hash.as_str()){
             exchange().map_err(|e|format!("Unexpected concurrent change; recover both files: {e}"))?;
             return Err("Initial library changed concurrently; original restored".into())
+        }
+        if let Err(e)=verify_book_sources(&book_sources){
+            if regular_bytes(dest).ok().as_deref()==Some(raw.as_slice())&&file_hash(&candidate).ok().as_deref()==Some(old_hash.as_str()){
+                exchange().map_err(|r|format!("{e}; cannot restore original, retain both files: {r}"))?;
+            }else{return Err(format!("{e}; native revision uncertain, preserve recovery"))}
+            return Err(e)
         }
         if let Err(e)=fs::hard_link(&marker_stage,&owner){
             // Never overwrite a marker. The original empty ITL can be
@@ -663,6 +747,9 @@ pub fn repair_own_candidate_copy(source:&Path,dest:&Path)->Result<Value,String>{
     let mut raw=Vec::new();f.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
     if raw.len() as u64!=md.len(){return Err("Repair source changed".into())}
     let before=crate::itl::import_experimental(source)?;
+    if before["Tracks"].as_object().is_some_and(|rows|rows.values().any(|r|crate::media_categories::category(r).0=="audiobooks")){
+        return Err("Association repair for mixed audiobook libraries is not yet verified".into())
+    }
     let (corrected,mut report)=repair_own_candidate_bytes(&raw)?;
     let mut ids=Pids::new()?;let stage=dest.with_file_name(format!(".wapititune-repair-{:016x}.itl",ids.create()?));
     let result=(||{
@@ -1028,6 +1115,50 @@ struct FolderLayout{
     children:BTreeMap<u64,Vec<u64>>,
     deepest_first:Vec<u64>,
 }
+/// Exact AAC-LC audiobook record category, not a suffix guess.
+fn native_book_record(t:&[u8])->Result<bool,String>{
+    let tag=get32(t,80)?;let mask=get32(t,628)?;let marker=t.get(140..144).ok_or("Invalid track format")?;
+    if tag!=0x20033&&mask!=8&&marker!=b" B4M"{return Ok(false)}
+    let rate=f32::from_bits(get32(t,152)?);let ch=get32(t,520)?;
+    let timing=crate::aac_book::Timing{
+        sample_rate:rate as u32,channels:(ch>>16) as u8,samples:get32(t,244)?,priming:get32(t,240)?,
+        padding:get32(t,256)?,bitrate:u16::from_le_bytes(t.get(56..58).ok_or("Missing bitrate")?.try_into().unwrap()),duration:get32(t,40)?,
+    };
+    let (fields,_)=field_offsets(t,756)?;
+    if t.len()<756||tag!=0x20033||mask!=8||marker!=b" B4M"||!timing.valid()||
+       rate!=timing.sample_rate as f32||ch!=(timing.channels as u32)<<16||
+       get32(t,20)?!=1||get32(t,24)?!=0||get32(t,144)?!=0xffff0000||
+       get32(t,200)?!=0x01000100||get32(t,232)?!=1||get32(t,260)?!=1||get32(t,296)?!=0x100||
+       get32(t,476)?!=0x100||get32(t,736)?!=0||get32(t,36)?!=get32(t,324)?||
+       get32(t,104)?!=0||text_kind(t,&fields,6)?.as_deref()!=Some("AAC audio file")||
+       text_kind(t,&fields,2)?.is_none_or(|s|s.trim().is_empty())||
+       text_kind(t,&fields,4)?.is_none_or(|s|s.trim().is_empty())||
+       text_kind(t,&fields,3)?.is_none_or(|s|s.trim().is_empty())||
+       text_kind(t,&fields,0x1b)?.is_some()||text_kind(t,&fields,0xc)?.is_some()||
+       text_kind(t,&fields,0xd)?.is_none_or(|s|!Path::new(&s).extension().is_some_and(|x|x.eq_ignore_ascii_case("m4b"))){
+        return Err("Unverified native audiobook record; no edit".into())
+    }
+    Ok(true)
+}
+fn native_music_record(t:&[u8])->Result<(),String>{
+    let (fields,_)=field_offsets(t,756)?;let kind=text_kind(t,&fields,6)?.ok_or("Unknown music track kind")?;let tag=get32(t,80)?;
+    let formats=["mp3","aac","m4a","alac","flac","wav","ogg","opus","aiff"].into_iter().filter_map(format);
+    if get32(t,20)?!=1||get32(t,628)?!=1||!formats.into_iter().any(|f|f.tag==tag&&t.get(140..144)==Some(f.code.as_slice())&&kind==f.kind)||
+        text_kind(t,&fields,0xd)?.is_some_and(|s|Path::new(&s).extension().is_some_and(|x|x.eq_ignore_ascii_case("m4b"))){
+        return Err("Unverified music record (including legacy mislabeled M4B); native append refused".into())
+    }
+    Ok(())
+}
+fn expected_native_system_ids(tracks:&[Vec<u8>],mixed:bool)->Result<Vec<Vec<u32>>,String>{
+    let mut ids=vec![Vec::new();SYSTEM.len()];
+    for t in tracks{
+        let book=if mixed{native_book_record(t)?}else{false};
+        if mixed&&!book{native_music_record(t)?;}
+        let id=get32(t,16)?;ids[0].push(id);
+        if book{ids[12].push(id)}else{ids[1].push(id);ids[2].push(id)}
+    }
+    Ok(ids)
+}
 impl NativeGraph{
     fn folder_layout(&self)->Result<FolderLayout,String>{
         let mut indices=BTreeMap::new();let mut children=BTreeMap::<u64,Vec<u64>>::new();
@@ -1155,13 +1286,14 @@ impl NativeGraph{
         let mut pids=Pids::new()?;let mut next=112u32;
         let libpid=u64::from_be_bytes(header[52..60].try_into().unwrap());
         if libpid==0||!pids.used.insert(libpid){return Err("Invalid library PID".into())}
-        let mut seen_tracks=HashSet::new();
+        let mut seen_tracks=HashSet::new();let mut mixed_books=false;
         for t in &tracks{
             let (fields,end)=field_offsets(t,756)?;
             if end!=t.len(){return Err("Unexpected track trailing data".into())}
             // Restrict editable copies to constructor-authored metadata layout;
             // arbitrary imported records, even same version, remain read-only.
             if fields.iter().any(|(_,k)|!matches!(k,2|4|0x1b|3|5|6|0xc|8|0xd|0xb)){return Err("Unsupported track metadata layout".into())}
+            mixed_books|=native_book_record(t)?;
             let id=get32(t,16)?;if id==0||!seen_tracks.insert(id){return Err("Duplicate track ID".into())}
             next=next.max(id).max(get32(t,500)?);
             let pid=get64(t,128)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate track PID".into())}
@@ -1196,11 +1328,16 @@ impl NativeGraph{
             let artist=text_kind(a,&f,0x190)?.ok_or("Missing artist association")?;
             if artist_map.insert(get32(a,16)?,artist).is_some(){return Err("Duplicate artist association ID".into())}
         }
+        let album_flags=if mixed_books{albums.iter().map(|a|Ok((get32(a,16)?,get32(a,40)?))).collect::<Result<HashMap<_,_>,String>>()?}else{HashMap::new()};
+        let mut group_categories=HashMap::<String,bool>::new();
         for t in &tracks{
+            let book=if mixed_books{native_book_record(t)?}else{false};
             verify_interns(t,756)?;let(f,_)=field_offsets(t,756)?;
             let artist=text_kind(t,&f,4)?.unwrap_or_default();let aa=text_kind(t,&f,0x1b)?.unwrap_or_default();
             let effective=if aa.is_empty(){artist}else{aa};
             let album=text_kind(t,&f,3)?.unwrap_or_default();
+            if mixed_books&&group_categories.insert(effective.clone(),book).is_some_and(|v|v!=book){return Err("Unverified cross-category artist group".into())}
+            if book&&album_flags.get(&get32(t,220)?)!=Some(&0x2000){return Err("Unverified audiobook association flags".into())}
             if album_map.get(&get32(t,220)?)!=Some(&(album,effective.clone()))||artist_map.get(&get32(t,480)?)!=Some(&effective){
                 return Err("Broken association reference; repair a new copy before editing".into())
             }
@@ -1217,6 +1354,13 @@ impl NativeGraph{
             for e in entries{
                 next=next.max(get32(&e,16)?).max(get32(&e,32)?);
                 let pid=get64(&e,68)?;if pid==0||!pids.used.insert(pid)||!seen_tracks.contains(&get32(&e,24)?){return Err("Invalid playlist occurrence".into())}
+            }
+        }
+        if mixed_books{
+            let expected=expected_native_system_ids(&tracks,true)?;
+            for (i,l) in lists.iter().take(SYSTEM.len()).enumerate(){
+                let (_,_,entries)=playlist_parts(l)?;let actual=entries.iter().map(|e|get32(e,24)).collect::<Result<Vec<_>,_>>()?;
+                if actual!=expected[i]{return Err("Unverified mixed audiobook system membership".into())}
             }
         }
         let graph=Self{header,sections,track_master,tracks,playlist_master,lists,next,pids};
@@ -1328,8 +1472,18 @@ impl NativeGraph{
         let management_path=crate::catalog::decode_local_file_uri(management)?;
         let library_pid=before["Library Persistent ID"].as_str().ok_or("Missing native library PID")?;
         if !managed_paths.is_empty()&&managed_paths.len()!=specs.len(){return Err("Managed append references differ from verified stage".into())}
+        let mixed_books=specs.iter().any(|t|t.audiobook.is_some())||self.tracks.iter().any(|t|get32(t,80).ok()==Some(0x20033));
+        let mut artist_categories=HashMap::<String,bool>::new();
+        if mixed_books{for old in &self.tracks{
+            let book=native_book_record(old)?;
+            let (f,_)=field_offsets(old,756)?;
+            let artist=text_kind(old,&f,4)?.unwrap_or_default();let aa=text_kind(old,&f,0x1b)?.unwrap_or_default();let effective=if aa.is_empty(){artist}else{aa};
+            if artist_categories.insert(effective,book).is_some_and(|v|v!=book){return Err("Existing cross-category artist group; native append refused".into())}
+        }}
         let mut src_ids=HashSet::new();
         for t in specs{
+            let effective=if t.album_artist.is_empty(){&t.artist}else{&t.album_artist};
+            if (mixed_books&&artist_categories.insert(effective.clone(),t.audiobook.is_some()).is_some_and(|v|v!=t.audiobook.is_some()))||!book_spec_valid(t){return Err("Unverified audiobook/artist grouping; native append refused".into())}
             let path=crate::catalog::decode_local_file_uri(&t.location)?;
             if t.source_id==0||!src_ids.insert(t.source_id)||t.persistent_id.is_some()||t.name.trim().is_empty()||t.size==0||t.rating>100||
                !t.location.starts_with("file://localhost/")||path!=Path::new(&t.native_path)||!path.is_absolute()||(!managed_paths.is_empty()&&!managed_paths.contains(&path))||path.starts_with(&management_path)||(crate::folder::native_batch_path(&path,library_pid).is_some()&&!managed_paths.contains(&path))||
@@ -1358,12 +1512,13 @@ impl NativeGraph{
         for (i,r) in albums.iter().enumerate(){let (f,_)=field_offsets(r,88)?;let key=(text_kind(r,&f,0x12c)?.ok_or("Missing album name")?,text_kind(r,&f,0x12d)?.ok_or("Missing album artist")?);if album_map.insert(key,i).is_some(){return Err("Duplicate album group".into())}}
         for (i,r) in artists.iter().enumerate(){let (f,_)=field_offsets(r,100)?;let key=text_kind(r,&f,0x190)?.ok_or("Missing artist name")?;if artist_map.insert(key,i).is_some(){return Err("Duplicate artist group".into())}}
         let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
-        let old_ids=self.tracks.iter().map(|t|get32(t,16)).collect::<Result<Vec<_>,_>>()?;
+        let old_system=expected_native_system_ids(&self.tracks,mixed_books)?;
         let mut assigned=Vec::with_capacity(specs.len());
         for t in specs{
             let effective=if t.album_artist.is_empty(){&t.artist}else{&t.album_artist};let key=(t.album.clone(),effective.clone());
             let ai=if let Some(&index)=album_map.get(&key){
                 let r=&mut albums[index];let (f,_)=field_offsets(r,88)?;
+                if t.audiobook.is_some()&&get32(r,40)?!=0x2000{return Err("Unverified existing audiobook association".into())}
                 if !t.album_artist.is_empty()&&text_kind(r,&f,0x12e)?.is_none(){
                     r.extend(text(0x12e,interns.id(0x12e,effective),effective,false));let len=r.len() as u32;let n=get32(r,12)?+1;put(r,8,len);put(r,12,n);
                 }
@@ -1372,7 +1527,9 @@ impl NativeGraph{
                 let id=self.next_id()?;let pid=self.pids.create()?;
                 let mut fields=vec![text(0x12c,interns.id(0x12c,&t.album),&t.album,false),text(0x12d,interns.id(0x12d,effective),effective,false)];
                 if !t.album_artist.is_empty(){fields.push(text(0x12e,interns.id(0x12e,effective),effective,false));}
-                album_map.insert(key,albums.len());albums.push(association(b"miah",88,id,pid,fields,0x10002));id
+                let mut record=association(b"miah",88,id,pid,fields,0x10002);
+                if t.audiobook.is_some(){put(&mut record,40,0x2000)}
+                album_map.insert(key,albums.len());albums.push(record);id
             };
             let ar=if let Some(&index)=artist_map.get(effective){get32(&artists[index],16)?}else{
                 let id=self.next_id()?;let pid=self.pids.create()?;
@@ -1381,17 +1538,18 @@ impl NativeGraph{
             let id=self.next_id()?;let pid=self.pids.create()?;let secondary=self.next_id()?;
             self.tracks.push(track(t,id,pid,ai,ar,secondary,date,&mut interns)?);assigned.push((id,pid));
         }
-        // Original system memberships must exactly contain the prior
-        // tracks in native order. Every old occurrence/PID remains intact.
-        for i in 0..3{
+        // Keep prior occurrences byte-identical and append only to the
+        // exact verified category lists.
+        for i in 0..SYSTEM.len(){
+            if !mixed_books&&i>=3{continue}
             let (_,_,entries)=playlist_parts(&self.lists[i])?;
             let actual=entries.iter().map(|e|get32(e,24)).collect::<Result<Vec<_>,_>>()?;
-            if actual!=old_ids{return Err("Unexpected system membership; append refused".into())}
-            let mut changed=self.lists[i].clone();
-            for (id,_) in &assigned{changed.extend(self.new_occurrence(*id)?);}
-            let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,(actual.len()+assigned.len()) as u32);self.lists[i]=changed;
-            let mut members=actual;members.extend(assigned.iter().map(|&(id,_)|id));
-            expected[i]["Playlist Items"]=json!(members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());
+            if actual!=old_system[i]{return Err("Unexpected system membership; append refused".into())}
+            let additions=specs.iter().zip(&assigned).filter(|(t,_)|i==0||((i==1||i==2)&&t.audiobook.is_none())||(i==12&&t.audiobook.is_some())).map(|(_,x)|x.0).collect::<Vec<_>>();
+            if additions.is_empty(){continue}
+            let mut changed=self.lists[i].clone();for id in &additions{changed.extend(self.new_occurrence(*id)?);}
+            let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,(actual.len()+additions.len()) as u32);self.lists[i]=changed;
+            let mut members=actual;members.extend(additions);expected[i]["Playlist Items"]=json!(members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());
         }
         let na=albums.len() as u32;let nr=artists.len() as u32;
         self.sections[2].2=join_records(album_master,albums);self.sections[3].2=join_records(artist_master,artists);
@@ -1423,6 +1581,7 @@ fn matches_projection(after:&Value,before:&Value,mut expected:Vec<Value>,tracks:
     }Ok(())
 }
 fn verify_append_track(t:&TrackSpec,id:u32,pid:u64,row:&Value)->Result<(),String>{
+    if t.audiobook.is_some()&&row["RockDock ITL Inferred Category"]!="audiobooks"{return Err("Appended audiobook category failed independent readback".into())}
     for (label,ok) in [("Track ID",row["Track ID"]==id),("Persistent ID",row["Persistent ID"]==format!("{pid:016X}")),("Location",same_reference(&row["Location"],&t.location)),("Original Location",row["RockDock Original Location"]==t.native_path||same_reference(&row["RockDock Original Location"],&t.location)),("Name",row["Name"]==t.name),("Size",row["Size"]==t.size),("Total Time",row["Total Time"]==t.duration),("Kind",row["Kind"]==format(&t.format).ok_or("Unknown appended kind")?.kind),("Date Added",row["Date Added"].get("value").and_then(Value::as_str).is_some())]{if !ok{return Err(format!("Appended {label} failed readback"))}}
 
     for (field,wanted) in [("Artist",&t.artist),("Album",&t.album),("Album Artist",&t.album_artist),("Genre",&t.genre),("Composer",&t.composer),("Comments",&t.comments)]{if row[field].as_str().unwrap_or("")!=wanted{return Err(format!("Appended {field} fails readback"))}}
@@ -1453,6 +1612,9 @@ fn edit_native_bytes(raw:&[u8],before:&Value,edit:NativeEdit,managed_paths:&Hash
     let mut report=json!({});
     let (old_raw_tracks,old_raw_lists)=if matches!(&edit,NativeEdit::AppendTracks{..}){(g.tracks.clone(),g.lists.clone())}else{(Vec::new(),Vec::new())};
     let old_static_graph=matches!(&edit,NativeEdit::CreateStaticSmartPlaylist{..}).then(||(record_digest(&g.tracks),record_digest(&g.lists),g.lists.len()));
+    let old_book_groups=if matches!(&edit,NativeEdit::AppendTracks{tracks} if tracks.iter().any(|t|t.audiobook.is_some())){
+        Some((split_records(&g.sections[2].2,b"mlah",92,b"miah",88)?.1,split_records(&g.sections[3].2,b"mlih",100,b"miih",100)?.1))
+    }else{None};
     let mut appended:Option<(Vec<TrackSpec>,Vec<(u32,u64)>)>=None;
     match edit{
         NativeEdit::AppendTracks{tracks:specs}=>{
@@ -1546,6 +1708,9 @@ fn edit_native_bytes(raw:&[u8],before:&Value,edit:NativeEdit,managed_paths:&Hash
             if fields.is_empty()||fields.keys().any(|k|!matches!(k.as_str(),"Name"|"Artist"|"Album"|"Album Artist"|"Composer"|"Genre"|"Comments"|"Rating"|"Play Count"|"Year"|"Track Number"|"Track Count"|"Disc Number"|"Disc Count")){
                 return Err("Unsupported native ITL field; supported audio metadata fields only".into())
             }
+            if fields.keys().any(|k|matches!(k.as_str(),"Album"|"Artist"|"Album Artist"|"Composer"))&&g.tracks.iter().any(|t|get32(t,80).ok()==Some(0x20033)){
+                return Err("Association metadata edits in mixed audiobook libraries are not yet verified; no write".into())
+            }
             let mut modified=0;
             for t in &mut g.tracks{
                 let id=get32(t,16)?;if !wanted.contains(&id){continue}
@@ -1594,8 +1759,22 @@ fn edit_native_bytes(raw:&[u8],before:&Value,edit:NativeEdit,managed_paths:&Hash
         if record_digest(&parsed.tracks)!=tracks_sum||parsed.lists.len()!=count+1||record_digest(&parsed.lists[..count])!=lists_sum{return Err("Static smart creation changed existing raw records; no write".into())}
     }
     if let Some((specs,assigned))=appended{
-        if parsed.tracks.get(..old_raw_tracks.len())!=Some(old_raw_tracks.as_slice())||parsed.lists.get(3..)!=old_raw_lists.get(3..){return Err("Existing track/ordinary playlist record changed; no append".into())}
-        for i in 0..3{let (_,_,old)=playlist_parts(&old_raw_lists[i])?;let (_,_,new)=playlist_parts(&parsed.lists[i])?;if new.get(..old.len())!=Some(old.as_slice()){return Err("Existing system occurrences changed; no append".into())}}
+        if let Some((albums,artists))=old_book_groups{
+            let new_albums=split_records(&parsed.sections[2].2,b"mlah",92,b"miah",88)?.1;
+            let new_artists=split_records(&parsed.sections[3].2,b"mlih",100,b"miih",100)?.1;
+            if new_albums.get(..albums.len())!=Some(albums.as_slice())||new_artists.get(..artists.len())!=Some(artists.as_slice()){
+                return Err("Existing association record changed during audiobook append; no write".into())
+            }
+        }
+        if parsed.tracks.get(..old_raw_tracks.len())!=Some(old_raw_tracks.as_slice())||parsed.lists.len()!=old_raw_lists.len(){return Err("Existing track/ordinary playlist record changed; no append".into())}
+        for i in 0..old_raw_lists.len(){
+            if [0,1,2,12].contains(&i){
+                let (_,_,old)=playlist_parts(&old_raw_lists[i])?;let (_,_,new)=playlist_parts(&parsed.lists[i])?;
+                if new.get(..old.len())!=Some(old.as_slice()){return Err("Existing system occurrences changed; no append".into())}
+                let eligible=specs.iter().any(|t|i==0||((i==1||i==2)&&t.audiobook.is_none())||(i==12&&t.audiobook.is_some()));
+                if !eligible&&parsed.lists[i]!=old_raw_lists[i]{return Err("Unrelated system list changed; no append".into())}
+            }else if parsed.lists[i]!=old_raw_lists[i]{return Err("Existing unrelated/ordinary playlist record changed; no append".into())}
+        }
         if after["Tracks"].as_object().map(|v|v.len())!=Some(old_raw_tracks.len()+specs.len()){return Err("Native append count mismatch".into())}
         for (spec,(id,pid)) in specs.iter().zip(assigned){
             let row=&after["Tracks"][id.to_string()];
@@ -1733,6 +1912,224 @@ impl OwnedEmptyRevision{
         Ok(())
     }
 }
+// Explicit one-step undo for newly recorded *library-only* transactions.
+// The current owner + content-addressed receipt and all four exact file
+// identities bind the operation. No timestamp search, media or device I/O.
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct NativeUndoProof{sha:String,id:(u64,u64)}
+impl NativeUndoProof{
+    fn from_artifact(a:&NativeArtifact)->Self{Self{sha:a.sha.clone(),id:a.id}}
+    fn at(&self,path:&Path)->NativeArtifact{NativeArtifact{path:path.to_owned(),id:self.id,sha:self.sha.clone()}}
+}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct NativeUndoReceipt{
+    schema:u32,library_pid:String,parent_id:(u64,u64),action:String,detail:String,
+    current:NativeUndoProof,current_marker:NativeUndoProof,previous:NativeUndoProof,previous_marker:NativeUndoProof,
+    backup_name:String,marker_backup_name:String,ledger_digest:Option<String>,
+}
+fn undo_action(edit:&NativeEdit)->Option<(&'static str,String)>{
+    match edit{
+        NativeEdit::CreatePlaylist{name,members}=>Some(("create-playlist",format!("Création de « {name} » ({} occurrence(s))",members.len()))),
+        NativeEdit::RenamePlaylist{pid,name}=>Some(("rename-playlist",format!("Renommer {pid} en « {name} »"))),
+        NativeEdit::ReplacePlaylistMembers{pid,expected,members}=>Some(("playlist-members",format!("Liste {pid} : {} → {} occurrence(s)",expected.len(),members.len()))),
+        NativeEdit::DeletePlaylist{pid}=>Some(("delete-playlist",format!("Suppression de la liste {pid}"))),
+        NativeEdit::ReorderOccurrences{pid,positions,..}=>Some(("reorder-playlist",format!("Ordre de la liste {pid} ({} occurrence(s))",positions.len()))),
+        NativeEdit::TrackMetadata{ids,patch}=>Some(("track-metadata",format!("Informations : {} piste(s), champs {}",ids.len(),patch.as_object().map(|m|m.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()))),
+        _=>None,
+    }
+}
+fn undo_receipt_path(path:&Path,sha:&str)->Result<std::path::PathBuf,String>{
+    if !valid_digest(sha){return Err("Invalid native undo revision".into())}
+    let name=path.file_name().and_then(|s|s.to_str()).ok_or("Invalid library name")?;
+    Ok(path.with_file_name(format!(".{name}.wapititune-undo-{sha}.json")))
+}
+fn exact_backup_names(r:&NativeUndoReceipt)->bool{
+    let Some(token)=r.backup_name.strip_prefix(".wapititune-edit-backup-").and_then(|x|x.strip_suffix(".itl"))else{return false};
+    token.len()==16&&token.bytes().all(|b|b.is_ascii_hexdigit())&&r.marker_backup_name==format!(".wapititune-edit-marker-{token}.json")
+}
+fn undo_media_identity(projection:&Value)->Result<BTreeMap<String,(u64,String,u64,String)>,String>{
+    let mut result=BTreeMap::new();
+    for t in projection["Tracks"].as_object().ok_or("Missing native tracks")?.values(){
+        let pid=t["Persistent ID"].as_str().filter(|p|valid_pid(p)).ok_or("Missing track PID")?.to_owned();
+        let row=(t["Track ID"].as_u64().ok_or("Missing numeric track ID")?,t["Location"].as_str().ok_or("Missing native location")?.to_owned(),t["Size"].as_u64().ok_or("Missing media size")?,t["Kind"].as_str().ok_or("Missing media kind")?.to_owned());
+        if result.insert(pid,row).is_some(){return Err("Duplicate native track identity".into())}
+    }Ok(result)
+}
+// Bind receipt bytes to the precise owner-marker inode without changing
+// its schema1/2 JSON, SHA or ledger. Ordinary copied/restored owner files
+// intentionally lack this local one-step grant. Unsupported filesystems
+// retain the edit and recovery backups but expose no undo.
+const UNDO_RECEIPT_XATTR:&[u8]=b"user.wapititune.undo-receipt-sha256\0";
+fn undo_marker_fd(mark:&Path,proof:&NativeArtifact)->Result<fs::File,String>{
+    use std::os::unix::fs::MetadataExt;
+    let fd=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(mark).map_err(|e|e.to_string())?;
+    let m=fd.metadata().map_err(|e|e.to_string())?;
+    if !m.is_file()||(m.dev(),m.ino())!=proof.id||!proof.at(mark){return Err("Owner marker changed; undo unavailable".into())}
+    Ok(fd)
+}
+fn undo_receipt_bound(mark:&Path,proof:&NativeArtifact,digest:&str)->bool{
+    use std::os::fd::AsRawFd;
+    let Ok(fd)=undo_marker_fd(mark,proof)else{return false};
+    let mut val=[0u8;64];let n=unsafe{libc::fgetxattr(fd.as_raw_fd(),UNDO_RECEIPT_XATTR.as_ptr().cast(),val.as_mut_ptr().cast(),val.len())};
+    n==64&&val.as_slice()==digest.as_bytes()&&proof.at(mark)
+}
+#[cfg(test)]
+thread_local!{static UNDO_BEFORE_RECEIPT_BIND:std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::RefCell::new(None);}
+fn bind_undo_receipt(mark:&Path,proof:&NativeArtifact,digest:&str)->Result<(),String>{
+    use std::os::fd::AsRawFd;
+    #[cfg(test)] UNDO_BEFORE_RECEIPT_BIND.with(|h|if let Some(f)=h.borrow_mut().take(){f(mark)});
+    let fd=undo_marker_fd(mark,proof)?;
+    if !valid_digest(digest){return Err("Invalid receipt digest".into())}
+    if unsafe{libc::fsetxattr(fd.as_raw_fd(),UNDO_RECEIPT_XATTR.as_ptr().cast(),digest.as_ptr().cast(),digest.len(),libc::XATTR_CREATE)}!=0{
+        return Err(format!("Edition enregistrée; annulation locale indisponible (liaison du reçu : {})",std::io::Error::last_os_error()))
+    }
+    fd.sync_all().map_err(|e|e.to_string())?;
+    if !undo_receipt_bound(mark,proof,digest){return Err("Receipt binding changed after publication; undo unavailable".into())}
+    Ok(())
+}
+fn record_native_undo(path:&Path,backup:&Path,mark:&Path,marker_backup:&Path,parent_id:(u64,u64),
+    action:(&str,String),previous:&NativeArtifact,previous_marker:&NativeArtifact,current:&NativeArtifact,current_marker:&NativeArtifact,
+    before:&Value,after:&Value,digest:Option<&str>)->Result<(),String>{
+    if previous.sha==current.sha||before["Library Persistent ID"]!=after["Library Persistent ID"]||undo_media_identity(before)?!=undo_media_identity(after)?{return Err("No reversible library-only revision".into())}
+    if !previous.at(backup)||!previous_marker.at(marker_backup)||!current.at(path)||!current_marker.at(mark){return Err("Exact library backup or owner changed; no undo receipt".into())}
+    let r=NativeUndoReceipt{schema:1,library_pid:before["Library Persistent ID"].as_str().ok_or("Missing library identity")?.to_owned(),parent_id,
+        action:action.0.to_owned(),detail:action.1,current:NativeUndoProof::from_artifact(current),current_marker:NativeUndoProof::from_artifact(current_marker),
+        previous:NativeUndoProof::from_artifact(previous),previous_marker:NativeUndoProof::from_artifact(previous_marker),
+        backup_name:backup.file_name().and_then(|p|p.to_str()).ok_or("Invalid backup name")?.to_owned(),
+        marker_backup_name:marker_backup.file_name().and_then(|p|p.to_str()).ok_or("Invalid marker backup name")?.to_owned(),ledger_digest:digest.map(str::to_owned)};
+    if !exact_backup_names(&r)||r.detail.len()>16_384{return Err("Invalid native undo receipt details".into())}
+    let raw=serde_json::to_vec(&r).map_err(|e|e.to_string())?;
+    let artifact=write_tracked(&undo_receipt_path(path,&current.sha)?,&raw)?;
+    if let Err(e)=bind_undo_receipt(mark,current_marker,&artifact.sha){artifact.withdraw();return Err(e)}
+    fs::File::open(path.parent().ok_or("Missing library parent")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())
+}
+struct NativeUndoReview{
+    receipt:NativeUndoReceipt,receipt_artifact:NativeArtifact,
+    current:NativeArtifact,current_mark:NativeArtifact,previous:NativeArtifact,previous_mark:NativeArtifact,
+    current_raw:Vec<u8>,previous_raw:Vec<u8>,previous_marker_raw:Vec<u8>,
+    current_projection:Value,previous_projection:Value,token:String,
+}
+fn private_native_receipt(path:&Path)->Result<Vec<u8>,String>{
+    use std::os::unix::fs::MetadataExt;
+    let m=fs::symlink_metadata(path).map_err(|_|"Aucun reçu d’annulation pour cette révision (ancien import, copie ou édition non enregistrée)")?;
+    if !m.is_file()||m.file_type().is_symlink()||m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o777!=0o600||m.len()>64*1024{return Err("Reçu d’annulation privé invalide".into())}
+    regular_bytes(path)
+}
+fn review_native_undo_at(path:&Path,actual:&Path,parent_id:(u64,u64),expected_sha:&str)->Result<NativeUndoReview,String>{
+    let receipt_path=undo_receipt_path(path,expected_sha)?;
+    let receipt_raw=private_native_receipt(&receipt_path)?;
+    let receipt:NativeUndoReceipt=serde_json::from_slice(&receipt_raw).map_err(|_|"Reçu d’annulation invalide")?;
+    if receipt.schema!=1||receipt.parent_id!=parent_id||receipt.current.sha!=expected_sha||receipt.previous.sha==expected_sha||
+      !valid_pid(&receipt.library_pid)||!exact_backup_names(&receipt)||receipt.detail.len()>16_384||
+      !matches!(receipt.action.as_str(),"create-playlist"|"rename-playlist"|"playlist-members"|"delete-playlist"|"reorder-playlist"|"track-metadata"){
+        return Err("Reçu d’annulation non compatible; ne pas sélectionner une sauvegarde arbitraire".into())
+    }
+    let current=receipt.current.at(path);let current_mark=receipt.current_marker.at(&edit_marker(path)?);
+    let previous=receipt.previous.at(&path.with_file_name(&receipt.backup_name));let previous_mark=receipt.previous_marker.at(&path.with_file_name(&receipt.marker_backup_name));
+    let receipt_artifact=NativeArtifact::capture(&receipt_path,&receipt_raw)?;
+    let current_raw=regular_bytes(path)?;let current_marker_raw=regular_bytes(&current_mark.path)?;
+    let previous_raw=regular_bytes(&previous.path)?;let previous_marker_raw=regular_bytes(&previous_mark.path)?;
+    if native_sha(&current_raw)!=current.sha||native_sha(&current_marker_raw)!=current_mark.sha||native_sha(&previous_raw)!=previous.sha||native_sha(&previous_marker_raw)!=previous_mark.sha||
+        [&current,&current_mark,&previous,&previous_mark].iter().any(|a|!a.at(&a.path))||!receipt_artifact.at(&receipt_path)||!undo_receipt_bound(&current_mark.path,&current_mark,&receipt_artifact.sha){return Err("Révision, reçu ou sauvegarde d’annulation modifiée; aucune restauration".into())}
+    NativeGraph::parse(&current_raw)?;NativeGraph::parse(&previous_raw)?;
+    let current_projection=crate::itl::import_experimental_bytes(&current_raw)?;let previous_projection=crate::itl::import_experimental_bytes(&previous_raw)?;
+    if ![&current_projection,&previous_projection].iter().all(|v|v["Library Persistent ID"]==receipt.library_pid&&v["RockDock ITL Warnings"].as_array().is_some_and(|w|w.is_empty()))||undo_media_identity(&current_projection)?!=undo_media_identity(&previous_projection)?{
+        return Err("Révision précédente non reconnue ou références média modifiées; annulation refusée".into())
+    }
+    let state=marker_state(path,&current_raw,&current_projection)?;
+    let previous_owner:Value=serde_json::from_slice(&previous_marker_raw).map_err(|_|"Ancien marqueur invalide")?;
+    if state.digest!=receipt.ledger_digest||previous_owner!=marker_for_digest(marker_data(&previous_raw,&previous_projection),receipt.ledger_digest.as_deref()){
+        return Err("Marqueur ou provenance de copie incompatible".into())
+    }
+    if let Some(ledger)=state.ledger{ledger.validate(&previous_projection)?;}
+    let token=native_sha(&serde_json::to_vec(&json!({"version":"native-undo-review-v1","path":actual,"receipt_sha":receipt_artifact.sha,"receipt_id":receipt_artifact.id,"revision":receipt.current.sha})).map_err(|e|e.to_string())?);
+    Ok(NativeUndoReview{receipt,receipt_artifact,current,current_mark,previous,previous_mark,current_raw,previous_raw,previous_marker_raw,current_projection,previous_projection,token})
+}
+impl NativeUndoReview{
+    fn exact(&self)->bool{
+        [&self.receipt_artifact,&self.current,&self.current_mark,&self.previous,&self.previous_mark].iter().all(|a|a.at(&a.path))
+            &&undo_receipt_bound(&self.current_mark.path,&self.current_mark,&self.receipt_artifact.sha)
+    }
+    fn report(&self)->Value{
+        json!({"review_token":self.token,"sha256":self.receipt.current.sha,"previous_sha256":self.receipt.previous.sha,"library_pid":self.receipt.library_pid,
+            "action":self.receipt.action,"detail":self.receipt.detail,"tracks":self.current_projection["Tracks"].as_object().map(|v|v.len()).unwrap_or(0),
+            "current_playlists":self.current_projection["Playlists"].as_array().map(|v|v.len()).unwrap_or(0),
+            "previous_playlists":self.previous_projection["Playlists"].as_array().map(|v|v.len()).unwrap_or(0),"media_unchanged":true,"one_step":true})
+    }
+}
+fn native_undo_parent(path:&Path)->Result<(std::path::PathBuf,fs::File,(u64,u64)),String>{
+    use std::os::unix::fs::MetadataExt;
+    let actual=path.canonicalize().map_err(|e|e.to_string())?;
+    if actual!=path||!fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()){return Err("Choisir l’ITL local exact".into())}
+    let dir=fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(actual.parent().ok_or("Missing library directory")?).map_err(|e|e.to_string())?;
+    let m=dir.metadata().map_err(|e|e.to_string())?;Ok((actual,dir,(m.dev(),m.ino())))
+}
+pub fn preview_native_undo(path:&Path,expected_sha:&str)->Result<Value,String>{
+    use std::os::{fd::AsRawFd,unix::fs::MetadataExt};
+    let (actual,dir,id)=native_undo_parent(path)?;
+    let pinned=std::path::PathBuf::from(format!("/proc/self/fd/{}",dir.as_raw_fd())).join(actual.file_name().ok_or("Missing library filename")?);
+    let r=review_native_undo_at(&pinned,&actual,id,expected_sha)?;
+    if !r.exact()||!fs::symlink_metadata(actual.parent().ok_or("Missing parent")?).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==id){return Err("Aperçu annulation périmé".into())}
+    Ok(r.report())
+}
+#[cfg(test)]
+thread_local!{static UNDO_AFTER_ITL_EXCHANGE:std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::RefCell::new(None);}
+pub fn apply_reviewed_native_undo(path:&Path,expected_sha:&str,token:&str,confirmed:bool,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    use std::{ffi::CString,os::{fd::AsRawFd,unix::{ffi::OsStrExt,fs::MetadataExt}},sync::atomic::Ordering};
+    if !confirmed||cancel.load(Ordering::Relaxed){return Err("Confirmer explicitement l’annulation après aperçu".into())}
+    let (actual,dir,id)=native_undo_parent(path)?;
+    let parent=actual.parent().ok_or("Missing parent")?;
+    let parent_exact=||fs::symlink_metadata(parent).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==id);
+    let pinned=std::path::PathBuf::from(format!("/proc/self/fd/{}",dir.as_raw_fd())).join(actual.file_name().ok_or("Missing library filename")?);
+    let path=pinned.as_path();let mark=edit_marker(path)?;let lock=mark.with_extension("lock");
+    let guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Native ITL indisponible : édition en cours ou récupération nécessaire")?;
+    let lm=guard.metadata().map_err(|e|e.to_string())?;
+    let lock_exact=||fs::symlink_metadata(&lock).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(lm.dev(),lm.ino()));
+    let result=(||{
+        let r=review_native_undo_at(path,&actual,id,expected_sha)?;
+        if token!=r.token||!r.exact()||!parent_exact()||!lock_exact()||cancel.load(Ordering::Relaxed){return Err("Aperçu annulation périmé ou annulé".into())}
+        let t=Pids::new()?.create()?;let redo=path.with_file_name(format!(".wapititune-undo-redo-{t:016x}.itl"));let redo_mark=path.with_file_name(format!(".wapititune-undo-redo-marker-{t:016x}.json"));
+        let candidate=write_tracked(&redo,&r.previous_raw)?;
+        let next=match write_tracked(&redo_mark,&r.previous_marker_raw){Ok(v)=>v,Err(e)=>{if r.exact()&&parent_exact(){candidate.withdraw();}return Err(e)}};
+        let exchange=|a:&Path,b:&Path|->Result<(),String>{
+            let a=CString::new(a.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;let b=CString::new(b.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;
+            if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())}
+        };
+        let cleanup=||{if r.exact()&&parent_exact(){candidate.withdraw();next.withdraw();}};
+        let rollback=||{
+            // Reverse only the exact two transaction exchanges; retain all
+            // externally replaced or ambiguous bytes for manual recovery.
+            if next.at(&mark)&&r.current_mark.at(&redo_mark){let _=exchange(&redo_mark,&mark);}
+            if candidate.at(path)&&r.current.at(&redo){let _=exchange(&redo,path);}
+            cleanup();
+        };
+        let still_safe=||->Result<(),String>{
+            if !parent_exact()||!lock_exact()||!r.exact()||!candidate.at(&redo)||!next.at(&redo_mark)||cancel.load(Ordering::Relaxed){return Err("Annulation interrompue avant publication".into())}
+            validate_marker(path,&r.current_raw,&r.current_projection)
+        };
+        if let Err(e)=still_safe(){cleanup();return Err(e)}
+        if let Err(e)=exchange(&redo,path){cleanup();return Err(e)}
+        #[cfg(test)] UNDO_AFTER_ITL_EXCHANGE.with(|hook|if let Some(f)=hook.borrow_mut().take(){f(&mark)});
+        if !parent_exact()||!lock_exact()||!candidate.at(path)||!r.current.at(&redo)||!r.current_mark.at(&mark)||!undo_receipt_bound(&mark,&r.current_mark,&r.receipt_artifact.sha)||!next.at(&redo_mark)||!r.previous.at(&r.previous.path)||!r.previous_mark.at(&r.previous_mark.path)||!r.receipt_artifact.at(&r.receipt_artifact.path)||cancel.load(Ordering::Relaxed){
+            rollback();return Err("Annulation interrompue : révision ou marqueur changé; conserver les sauvegardes si état incertain".into())
+        }
+        if let Err(e)=exchange(&redo_mark,&mark){rollback();return Err(format!("Marqueur d’annulation non installé : {e}"))}
+        if !parent_exact()||!lock_exact()||!candidate.at(path)||!next.at(&mark)||!r.current.at(&redo)||!r.current_mark.at(&redo_mark)||!undo_receipt_bound(&redo_mark,&r.current_mark,&r.receipt_artifact.sha)||!r.previous.at(&r.previous.path)||!r.previous_mark.at(&r.previous_mark.path)||!r.receipt_artifact.at(&r.receipt_artifact.path)||validate_marker(path,&r.previous_raw,&r.previous_projection).is_err(){
+            rollback();return Err("Révision d’annulation incertaine; conserver les sauvegardes et rouvrir en lecture seule si marqueur invalide".into())
+        }
+        // After both exact exchanges, the undo is committed. The prior
+        // receipt for the restored SHA deliberately matches another inode;
+        // no implicit chained undo/redo is granted.
+        dir.sync_all().map_err(|e|format!("Annulation publiée, durabilité incertaine; garder les sauvegardes : {e}"))?;
+        Ok(json!({"sha256":r.receipt.previous.sha,"undone_sha256":r.receipt.current.sha,"library_pid":r.receipt.library_pid,"action":r.receipt.action,
+            "redo_backup":parent.join(redo.file_name().ok_or("Missing redo name")?),"redo_marker_backup":parent.join(redo_mark.file_name().ok_or("Missing redo marker name")?),
+            "media_unchanged":true,"undo_available":false}))
+    })();
+    drop(guard);if fs::symlink_metadata(&lock).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(lm.dev(),lm.ino())){let _=fs::remove_file(&lock);}
+    result
+}
 /// Hash-bound optimistic transaction. The original bytes survive as a
 /// unique backup, and a crash or external change invalidates the marker.
 pub fn edit_native_candidate(path:&Path,expected_sha:&str,edit:NativeEdit)->Result<Value,String>{
@@ -1775,6 +2172,22 @@ fn edit_native_candidate_authority(path:&Path,expected_sha:&str,expected_marker_
         if native_sha(&raw)!=expected_sha||expected_marker_sha.is_some_and(|expected|native_sha(state.marker.to_string().as_bytes())!=expected){return Err("Library revision or copy ownership changed; reload before editing".into())}
         let managed_paths=if let Some(stage)=managed.as_ref(){stage.copies.iter().map(|e|checked_local_copy_uri(&e.copy_uri)).collect::<Result<HashSet<_>,_>>()?}else{HashSet::new()};
         if managed.is_some()&&(!matches!(&edit,NativeEdit::AppendTracks{..})||managed_paths.is_empty()){return Err("Invalid staged native copy operation".into())}
+        let undo_before=if empty.is_none()&&managed.is_none(){
+            undo_action(&edit).and_then(|action|Some((action,NativeArtifact::capture(path,&raw).ok()?,NativeArtifact::capture(&mark,&old_marker).ok()?)))
+        }else{None};
+        let mut book_sources=Vec::new();
+        if let NativeEdit::AppendTracks{tracks}= &edit{
+            for track in tracks{if let Some(book)=&track.audiobook{
+                let destination=checked_local_copy_uri(&track.location)?;
+                if let Some(stage)=managed.as_ref(){
+                    if !stage.copies.iter().any(|copy|checked_local_copy_uri(&copy.copy_uri).ok()==Some(destination.clone())&&copy.matches_scanned_source(&book.source,&book.fingerprint)){
+                        return Err("Audiobook source does not match verified managed staging".into())
+                    }
+                }else if book.source!=destination{return Err("Audiobook source/track path mismatch".into())}
+                book_sources.push(book.clone());
+            }}
+        }
+        verify_book_sources(&book_sources)?;
         let VerifiedNativeEdit{bytes:candidate,mut report,projection:after}=edit_native_bytes(&raw,&before,edit,&managed_paths)?;
         let mut ledger=state.ledger;let mut digest=state.digest;
         if let Some(stage)=managed.as_ref(){
@@ -1820,10 +2233,17 @@ fn edit_native_candidate_authority(path:&Path,expected_sha:&str,expected_marker_
             let a=CString::new(a.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;let b=CString::new(b.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;
             if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())}
         };
+        verify_book_sources(&book_sources)?;
         exchange(&backup,path)?;
         if regular_bytes(&backup).ok().as_deref()!=Some(raw.as_slice()){
             exchange(&backup,path).map_err(|e|format!("Concurrent change: preserve both files, rollback error {e}"))?;
             return Err("Concurrent library replacement was restored".into())
+        }
+        if let Err(e)=verify_book_sources(&book_sources){
+            if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){
+                exchange(&backup,path).map_err(|r|format!("{e}; cannot restore original, retain both files: {r}"))?;
+            }else{return Err(format!("{e}; native revision uncertain, preserve recovery"))}
+            return Err(e)
         }
         if let Some(stage)=managed.as_ref(){if let Err(e)=stage.verify_published(){
             if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){let _=exchange(&backup,path);}
@@ -1889,6 +2309,12 @@ fn edit_native_candidate_authority(path:&Path,expected_sha:&str,expected_marker_
         validate_marker(path,&candidate,&after)?;if let Some(stage)=managed.as_ref(){stage.verify_published()?;}dir.sync_all().map_err(|e|e.to_string())?;
         if let Some(stage)=managed.as_mut(){stage.commit()}
         report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(parent.join(backup.file_name().ok_or("Missing backup name")?));report["previous_marker_backup"]=json!(parent.join(next_mark.file_name().ok_or("Missing marker backup name")?));
+        if let Some((action,previous,previous_mark))=undo_before{
+            match record_native_undo(path,&backup,&mark,&next_mark,identity,(action.0,action.1),&previous,&previous_mark,&candidate_file,&next_marker_file,&before,&after,digest.as_deref()){
+                Ok(())=>report["undo_available"]=json!(true),
+                Err(e)=>{report["undo_available"]=json!(false);report["undo_warning"]=json!(e);}
+            }
+        }
         Ok(report)
     })();
     if result.is_err()&&empty.is_some_and(|a|a.check(path).is_ok()){
@@ -2126,6 +2552,45 @@ mod native_managed_commit_tests{
         COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |batch|{fs::write(&changed,b"external authority mutation").unwrap();*path.lock().unwrap()=Some(batch.to_owned());})));
         let e=fill_owned_managed_default_observed(lab.source.parent().unwrap(),&lib,&sha,&lab.media,&AtomicBool::new(false),|_,_,_|{},|_|Ok(())).unwrap_err();
         assert!(e.contains("uncertain"),"{e}");assert_eq!(fs::read(&lib).unwrap(),old);assert_eq!(fs::read(&mark).unwrap(),b"external authority mutation");assert!(!edit_marker(&lib).unwrap().exists());assert!(!is_native_editable(&lib));assert!(captured.lock().unwrap().as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn native_undo_mid_swap_cancel_rolls_back_exactly(){
+        let lab=Lab::new();let r=edit_native_candidate(&lab.library,&lab.sha,NativeEdit::CreatePlaylist{name:"Fiction".into(),members:vec![]}).unwrap();assert_eq!(r["undo_available"],true);
+        let sha=r["sha256"].as_str().unwrap();let old=fs::read(&lab.library).unwrap();let mark=edit_marker(&lab.library).unwrap();let oldmark=fs::read(&mark).unwrap();
+        let preview=preview_native_undo(&lab.library,sha).unwrap();let token=preview["review_token"].as_str().unwrap();let c=Arc::new(AtomicBool::new(false));let cc=c.clone();
+        UNDO_AFTER_ITL_EXCHANGE.with(|h|*h.borrow_mut()=Some(Box::new(move |_|cc.store(true,Ordering::Relaxed))));
+        assert!(apply_reviewed_native_undo(&lab.library,sha,token,true,&c).is_err());
+        assert_eq!(fs::read(&lab.library).unwrap(),old);assert_eq!(fs::read(&mark).unwrap(),oldmark);assert!(preview_native_undo(&lab.library,sha).is_ok());
+        assert_eq!(fs::read(&lab.source).unwrap(),include_bytes!("../tests/fixtures/synthetic-silence.mp3"));
+    }
+    #[test]
+    fn native_undo_mid_swap_foreign_marker_preserves_exact_current_and_external_data(){
+        let lab=Lab::new();let r=edit_native_candidate(&lab.library,&lab.sha,NativeEdit::CreatePlaylist{name:"Fiction".into(),members:vec![]}).unwrap();assert_eq!(r["undo_available"],true);
+        let sha=r["sha256"].as_str().unwrap();let current=fs::read(&lab.library).unwrap();let mark=edit_marker(&lab.library).unwrap();
+        let preview=preview_native_undo(&lab.library,sha).unwrap();
+        UNDO_AFTER_ITL_EXCHANGE.with(|h|*h.borrow_mut()=Some(Box::new(move |path|fs::write(path,b"external owner").unwrap())));
+        assert!(apply_reviewed_native_undo(&lab.library,sha,preview["review_token"].as_str().unwrap(),true,&AtomicBool::new(false)).is_err());
+        assert_eq!(fs::read(&lab.library).unwrap(),current);assert_eq!(fs::read(&mark).unwrap(),b"external owner");assert!(!is_native_editable(&lab.library));assert!(preview_native_undo(&lab.library,sha).is_err());
+        assert_eq!(fs::read(&lab.source).unwrap(),include_bytes!("../tests/fixtures/synthetic-silence.mp3"));
+    }
+
+    #[test]
+    fn native_undo_receipt_binding_failure_is_saved_edit_without_false_grant(){
+        use std::os::fd::AsRawFd;
+        let lab=Lab::new();
+        UNDO_BEFORE_RECEIPT_BIND.with(|h|*h.borrow_mut()=Some(Box::new(move |mark|{
+            let file=fs::File::open(mark).unwrap();let sentinel=b"foreign receipt binding";
+            assert_eq!(unsafe{libc::fsetxattr(file.as_raw_fd(),UNDO_RECEIPT_XATTR.as_ptr().cast(),sentinel.as_ptr().cast(),sentinel.len(),libc::XATTR_CREATE)},0);
+        })));
+        let r=edit_native_candidate(&lab.library,&lab.sha,NativeEdit::CreatePlaylist{name:"Fiction saved".into(),members:vec![]}).unwrap();
+        assert_eq!(r["undo_available"],false);assert!(r["undo_warning"].as_str().is_some());assert!(is_native_editable(&lab.library));
+        let sha=r["sha256"].as_str().unwrap();assert!(preview_native_undo(&lab.library,sha).is_err());
+        assert!(!undo_receipt_path(&lab.library,sha).unwrap().exists());
+        assert_eq!(fs::read(r["backup"].as_str().unwrap()).unwrap(),lab.old);assert_eq!(fs::read(r["previous_marker_backup"].as_str().unwrap()).unwrap(),lab.marker);
+        assert!(crate::itl::import_experimental(&lab.library).unwrap()["Playlists"].as_array().unwrap().iter().any(|v|v["Name"]=="Fiction saved"));
+        let f=fs::File::open(edit_marker(&lab.library).unwrap()).unwrap();let mut bytes=[0u8;64];let n=unsafe{libc::fgetxattr(f.as_raw_fd(),UNDO_RECEIPT_XATTR.as_ptr().cast(),bytes.as_mut_ptr().cast(),bytes.len())};
+        assert_eq!(&bytes[..n as usize],b"foreign receipt binding");
     }
 
 }

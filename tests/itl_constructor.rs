@@ -566,3 +566,153 @@ fn ordinary_alac_m4a_remains_native_when_ffmpeg_available(){
     let row=lib["Tracks"].as_object().unwrap().values().next().unwrap();
     assert_eq!(row["Kind"],"Apple Lossless audio file");assert_eq!(std::fs::read(&file).unwrap(),original);
 }
+
+#[test]
+fn native_undo_new_ordinary_edit_exact_one_step_and_recovery(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_default,edit_native_candidate,preview_native_undo,apply_reviewed_native_undo,NativeEdit};
+    use sha2::{Sha256,Digest};
+    let d=TestDir::new();let src=d.path().join("source");let lib=d.path().join("library");let dest=lib.join("Music.itl");
+    std::fs::create_dir(&src).unwrap();let a=src.join("A.mp3");let b=src.join("B.m4a");std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&b,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    let orig=[std::fs::read(&a).unwrap(),std::fs::read(&b).unwrap()];create_empty_at(&dest).unwrap();fill_owned_default(&src,&dest,&AtomicBool::new(false),|_,_|{}).unwrap();
+    let sha=|p:&std::path::Path|format!("{:x}",Sha256::digest(std::fs::read(p).unwrap()));
+    let sha0=sha(&dest);assert!(preview_native_undo(&dest,&sha0).is_err(),"old first-fill never guesses a backup");
+    let p=rockdock::itl::import_experimental(&dest).unwrap();let ids=p["Tracks"].as_object().unwrap().values().map(|v|v["Track ID"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+    let r=edit_native_candidate(&dest,&sha0,NativeEdit::CreatePlaylist{name:"Synthetic A-B-A".into(),members:vec![ids[0],ids[1],ids[0]]}).unwrap();assert_eq!(r["undo_available"],true);
+    let first=std::fs::read(&dest).unwrap();let first_sha=sha(&dest);let mark=lib.join(".Music.itl.wapititune-edit-owner.json");let first_mark=std::fs::read(&mark).unwrap();
+    let next=edit_native_candidate(&dest,&first_sha,NativeEdit::TrackMetadata{ids:ids.clone(),patch:serde_json::json!({"Genre":"Fictitious","Comments":"Reviewed"})}).unwrap();
+    assert_eq!(next["undo_available"],true);let current=std::fs::read(&dest).unwrap();let current_mark=std::fs::read(&mark).unwrap();let current_sha=sha(&dest);let preview=preview_native_undo(&dest,&current_sha).unwrap();
+    assert_eq!(preview["action"],"track-metadata");assert_eq!(preview["previous_sha256"],first_sha);assert_eq!(preview["media_unchanged"],true);
+    let token=preview["review_token"].as_str().unwrap();assert!(apply_reviewed_native_undo(&dest,&current_sha,token,false,&AtomicBool::new(false)).is_err());
+    assert!(apply_reviewed_native_undo(&dest,&current_sha,token,true,&AtomicBool::new(true)).is_err());assert!(apply_reviewed_native_undo(&dest,&current_sha,"stale",true,&AtomicBool::new(false)).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(),current);assert_eq!(std::fs::read(&mark).unwrap(),current_mark);
+    let result=apply_reviewed_native_undo(&dest,&current_sha,token,true,&AtomicBool::new(false)).unwrap();
+    assert_eq!(result["sha256"],first_sha);assert_eq!(std::fs::read(&dest).unwrap(),first);assert_eq!(std::fs::read(&mark).unwrap(),first_mark);
+    assert_eq!(std::fs::read(result["redo_backup"].as_str().unwrap()).unwrap(),current);assert_eq!(std::fs::read(result["redo_marker_backup"].as_str().unwrap()).unwrap(),current_mark);
+    let p=rockdock::itl::import_experimental(&dest).unwrap();let list=p["Playlists"].as_array().unwrap().iter().find(|v|v["Name"]=="Synthetic A-B-A").unwrap();assert_eq!(list["Playlist Items"][0],list["Playlist Items"][2]);assert_ne!(list["Playlist Items"][0],list["Playlist Items"][1]);
+    assert!(preview_native_undo(&dest,&first_sha).is_err(),"restored SHA has new inode; not a hidden undo chain");
+    assert_eq!(std::fs::read(&a).unwrap(),orig[0]);assert_eq!(std::fs::read(&b).unwrap(),orig[1]);
+}
+
+#[test]
+fn native_undo_schema2_exact_provenance_and_refuses_copy_or_corrupt_receipts(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_managed_default_observed,edit_native_candidate,preview_native_undo,apply_reviewed_native_undo,NativeEdit};
+    use sha2::{Sha256,Digest};
+    let d=TestDir::new();let src=d.path().join("source");let lib=d.path().join("library");let dest=lib.join("Music.itl");let media=d.path().join("media");
+    std::fs::create_dir(&src).unwrap();let a=src.join("A.mp3");let b=src.join("B.m4a");std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&b,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    create_empty_at(&dest).unwrap();let sha=|p:&std::path::Path|format!("{:x}",Sha256::digest(std::fs::read(p).unwrap()));let hash=sha(&dest);
+    let filled=fill_owned_managed_default_observed(&src,&dest,&hash,&media,&AtomicBool::new(false),|_,_,_|{},|_|Ok(())).unwrap();let initial=sha(&dest);assert_eq!(filled["sha256"],initial);assert!(preview_native_undo(&dest,&initial).is_err(),"do not undo first managed fill");
+    let initial_raw=std::fs::read(&dest).unwrap();let mark=lib.join(".Music.itl.wapititune-edit-owner.json");let initial_mark=std::fs::read(&mark).unwrap();let m:serde_json::Value=serde_json::from_slice(&initial_mark).unwrap();let ledger=lib.join(format!(".Music.itl.wapititune-copy-{}.json",m["managed_copy_ledger_sha256"].as_str().unwrap()));let ledger_bytes=std::fs::read(&ledger).unwrap();
+    let proof:serde_json::Value=serde_json::from_slice(&ledger_bytes).unwrap();let copies=proof["entries"].as_array().unwrap().iter().map(|e|{let p=rockdock::catalog::decode_local_file_uri(e["copy_uri"].as_str().unwrap()).unwrap();let bytes=std::fs::read(&p).unwrap();(p,bytes)}).collect::<Vec<_>>();
+    let p=rockdock::itl::import_experimental(&dest).unwrap();let ids=p["Tracks"].as_object().unwrap().values().map(|v|v["Track ID"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+    let r=edit_native_candidate(&dest,&initial,NativeEdit::CreatePlaylist{name:"Synthetic managed A-B-A".into(),members:vec![ids[0],ids[1],ids[0]]}).unwrap();assert_eq!(r["undo_available"],true);
+    let cur=sha(&dest);let review=preview_native_undo(&dest,&cur).unwrap();let token=review["review_token"].as_str().unwrap();
+    let cur_raw=std::fs::read(&dest).unwrap();let cur_marker=std::fs::read(&mark).unwrap();
+    let receipt=lib.join(format!(".Music.itl.wapititune-undo-{cur}.json"));let previous=std::path::PathBuf::from(r["backup"].as_str().unwrap());let previous_mark=std::path::PathBuf::from(r["previous_marker_backup"].as_str().unwrap());
+    for p in [&receipt,&previous,&previous_mark,&ledger,&mark]{
+        let old=std::fs::read(p).unwrap();std::fs::write(p,b"corrupt").unwrap();
+        assert!(preview_native_undo(&dest,&cur).is_err());assert!(apply_reviewed_native_undo(&dest,&cur,token,true,&AtomicBool::new(false)).is_err());assert_eq!(std::fs::read(&dest).unwrap(),cur_raw);
+        std::fs::write(p,old).unwrap();
+    }
+    let moved=receipt.with_extension("hidden");std::fs::rename(&receipt,&moved).unwrap();assert!(preview_native_undo(&dest,&cur).is_err());std::fs::rename(&moved,&receipt).unwrap();
+    // Syntactically valid receipt tamper cannot change the action or select
+    // another backup, because the exact owner inode binds the receipt digest.
+    let receipt_raw=std::fs::read(&receipt).unwrap();let mut altered:serde_json::Value=serde_json::from_slice(&receipt_raw).unwrap();altered["detail"]=serde_json::json!("A different action");
+    std::fs::write(&receipt,serde_json::to_vec(&altered).unwrap()).unwrap();assert!(preview_native_undo(&dest,&cur).is_err());std::fs::write(&receipt,&receipt_raw).unwrap();
+    use std::os::fd::AsRawFd;
+    let fd=std::fs::File::open(&mark).unwrap();let key=b"user.wapititune.undo-receipt-sha256\0";let digest=sha(&receipt);
+    assert_eq!(unsafe{libc::fremovexattr(fd.as_raw_fd(),key.as_ptr().cast())},0);
+    assert!(preview_native_undo(&dest,&cur).is_err());assert!(apply_reviewed_native_undo(&dest,&cur,token,true,&AtomicBool::new(false)).is_err());
+    assert_eq!(unsafe{libc::fsetxattr(fd.as_raw_fd(),key.as_ptr().cast(),digest.as_ptr().cast(),digest.len(),libc::XATTR_CREATE)},0);
+    drop(fd);assert_eq!(std::fs::read(&mark).unwrap(),cur_marker);
+    let refreshed=preview_native_undo(&dest,&cur).unwrap();let result=apply_reviewed_native_undo(&dest,&cur,refreshed["review_token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap();
+    assert_eq!(result["sha256"],initial);assert_eq!(std::fs::read(&dest).unwrap(),initial_raw);assert_eq!(std::fs::read(&mark).unwrap(),initial_mark);assert_eq!(std::fs::read(&ledger).unwrap(),ledger_bytes);for(p,raw)in copies{assert_eq!(std::fs::read(p).unwrap(),raw)}
+}
+
+#[test]
+fn verified_aac_book_actual_initial_append_and_managed_if_supplied(){
+    use rockdock::itl_constructor::{append_native_references,append_native_managed,create_empty_at,fill_owned_default,fill_owned_managed_default_observed,scan_to_new_itl,edit_native_candidate,NativeEdit};
+    use sha2::{Digest,Sha256};
+    use std::fs;
+    let Ok(dir)=std::env::var("WAPITITUNE_BOOK_ORACLE_DIR")else{return};
+    let oracle=std::path::Path::new(&dir);
+    let d=TestDir::new();let music=d.path().join("music");let books=d.path().join("books");let mixed=d.path().join("mixed");
+    let management=d.path().join("management");let own=d.path().join("owned");let own_copy=d.path().join("owned-copy");
+    for path in [&music,&books,&mixed,&management,&own,&own_copy]{fs::create_dir(path).unwrap();}
+    // Only generated silent files, from our exact verified offline iTunes lab.
+    for (name,bytes) in [("a.mp3",include_bytes!("fixtures/synthetic-silence.mp3").as_slice()),("b.flac",include_bytes!("fixtures/synthetic-silence.flac").as_slice())]{
+        fs::write(music.join(name),bytes).unwrap();fs::write(mixed.join(name),bytes).unwrap();
+    }
+    for name in ["bm2.m4b","bs2.m4b"]{fs::copy(oracle.join(name),books.join(name)).unwrap();fs::copy(oracle.join(name),mixed.join(name)).unwrap();}
+    let source_hashes=||[&music,&books,&mixed].into_iter().flat_map(|dir|fs::read_dir(dir).unwrap()).map(|e|e.unwrap().path()).map(|p|(p.clone(),fs::read(p).unwrap())).collect::<std::collections::BTreeMap<_,_>>();
+    let originals=source_hashes();let cancel=AtomicBool::new(false);
+    let verify=|path:&std::path::Path,source_book_count:usize,music_count:usize|{
+        let lib=rockdock::itl::import_experimental(path).unwrap();
+        let rows=lib["Tracks"].as_object().unwrap();
+        let ids=|ord:usize|lib["Playlists"][ord]["Playlist Items"].as_array().unwrap().iter().map(|e|e["Track ID"].as_u64().unwrap().to_string()).collect::<Vec<_>>();
+        let music_ids=ids(2);let books_ids=ids(12);
+        assert_eq!(music_ids.len(),music_count);assert_eq!(books_ids.len(),source_book_count);
+        assert_eq!(ids(0).len(),music_count+source_book_count);assert_eq!(ids(1),music_ids);assert!(music_ids.iter().all(|id|!books_ids.contains(id)));
+        for id in books_ids{
+            let row=&rows[&id];assert_eq!(row["Kind"],"AAC audio file");assert_eq!(row["RockDock ITL Inferred Category"],"audiobooks");assert_eq!(row["Artist"],"Fictional Reader");assert_eq!(row["Album"],"Fictional Volume");
+            if row["Name"]=="Explicit bm Audiobook"{assert_eq!(row["Sample Rate"],22050);assert_eq!(row["Total Time"],2000);assert_eq!(row["Bit Rate"],0);assert_eq!(row["Track Number"],1);}
+            else{assert_eq!(row["Name"],"Explicit bs Audiobook");assert_eq!(row["Sample Rate"],48000);assert_eq!(row["Total Time"],3000);assert_eq!(row["Bit Rate"],2);assert_eq!(row["Track Number"],2);}
+        }
+        lib
+    };
+    let initial=management.join("Initial.itl");
+    scan_to_new_itl(&mixed,&initial,&cancel,|_,_|{}).unwrap();verify(&initial,2,2);
+    assert!(rockdock::itl_constructor::is_native_editable(&initial));
+    let lib=own.join("Native.itl");create_empty_at(&lib).unwrap();fill_owned_default(&music,&lib,&cancel,|_,_|{}).unwrap();
+    let before=verify(&lib,0,2);
+    let ids=before["Playlists"][2]["Playlist Items"].as_array().unwrap().iter().map(|e|e["Track ID"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+    let report=edit_native_candidate(&lib,&format!("{:x}",Sha256::digest(fs::read(&lib).unwrap())),NativeEdit::CreatePlaylist{name:"Preserve A B A".into(),members:vec![ids[0],ids[1],ids[0]]}).unwrap();
+    let list_pid=report["playlist_pid"].clone();
+    let copy_media=d.path().join("Referenced Media");
+    let added=append_native_references(&lib,report["sha256"].as_str().unwrap(),&[books.join("bm2.m4b")],false,&cancel,|_,_|{}).unwrap();
+    assert_eq!(added["added"],1);verify(&lib,1,2);
+    let added=append_native_managed(&lib,added["sha256"].as_str().unwrap(),&[books.join("bs2.m4b")],false,&copy_media,&cancel,|_,_,_|{}).unwrap();
+    assert_eq!(added["added"],1);let after=verify(&lib,2,2);
+    for (id,row) in before["Tracks"].as_object().unwrap(){assert_eq!(&after["Tracks"][id],row);}
+    let list=after["Playlists"].as_array().unwrap().iter().find(|v|v["Playlist Persistent ID"]==list_pid).unwrap();
+    assert_eq!(list["Playlist Items"],serde_json::json!([{"Track ID":ids[0]},{"Track ID":ids[1]},{"Track ID":ids[0]}]));
+    let copy=after["Tracks"].as_object().unwrap().values().find(|r|r["Name"]=="Explicit bs Audiobook").unwrap();
+    let copied=rockdock::catalog::decode_local_file_uri(copy["Location"].as_str().unwrap()).unwrap();
+    assert!(copied.starts_with(&copy_media));assert_eq!(fs::read(copied).unwrap(),fs::read(books.join("bs2.m4b")).unwrap());
+    // Mixed graph association changes are deliberately not generalized.
+    let stable=fs::read(&lib).unwrap();let sha=added["sha256"].as_str().unwrap();
+    assert!(edit_native_candidate(&lib,sha,NativeEdit::TrackMetadata{ids:vec![ids[0]],patch:serde_json::json!({"Artist":"New author"})}).is_err());assert_eq!(fs::read(&lib).unwrap(),stable);
+    let initial_copy=own_copy.join("Native.itl");create_empty_at(&initial_copy).unwrap();
+    let copy_root=d.path().join("Initial Managed Media");let empty_sha=format!("{:x}",Sha256::digest(fs::read(&initial_copy).unwrap()));
+    let result=fill_owned_managed_default_observed(&mixed,&initial_copy,&empty_sha,&copy_root,&cancel,|_,_,_|{},|_|Ok(())).unwrap();assert_eq!(result["added"],4);verify(&initial_copy,2,2);
+    assert_eq!(source_hashes(),originals);
+}
+
+#[test]
+fn verified_aac_book_source_race_and_unsupported_profile_if_supplied(){
+    use rockdock::itl_constructor::{append_native_references,create_empty_at,fill_owned_default,fill_owned_default_observed,scan_to_new_itl};
+    use sha2::{Digest,Sha256};use std::{fs,io::Write,sync::atomic::Ordering};
+    let Ok(dir)=std::env::var("WAPITITUNE_BOOK_ORACLE_DIR")else{return};let oracle=std::path::Path::new(&dir);
+    let d=TestDir::new();let books=d.path().join("books");let music=d.path().join("music");let management=d.path().join("management");
+    for path in [&books,&music,&management]{fs::create_dir(path).unwrap();}
+    fs::copy(oracle.join("bm2.m4b"),books.join("book.m4b")).unwrap();
+    fs::write(music.join("song.mp3"),include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();
+    let file=books.join("book.m4b");let raw=fs::read(&file).unwrap();let cancel=AtomicBool::new(false);
+    let empty=management.join("Native.itl");create_empty_at(&empty).unwrap();let before=fs::read(&empty).unwrap();
+    let changed=AtomicBool::new(false);
+    let e=fill_owned_default_observed(&books,&empty,&cancel,|_,_|{},|row|{
+        if row.is_none()&&!changed.swap(true,Ordering::Relaxed){fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"race").unwrap();}
+        Ok(())
+    }).unwrap_err();assert!(changed.load(Ordering::Relaxed));assert!(e.contains("Audiobook source changed"),"{e}");
+    assert_eq!(fs::read(&empty).unwrap(),before);assert!(rockdock::itl_constructor::is_owned_empty(&empty));
+    fs::write(&file,&raw).unwrap();fill_owned_default(&music,&empty,&cancel,|_,_|{}).unwrap();
+    let before=fs::read(&empty).unwrap();let sha=format!("{:x}",Sha256::digest(&before));let changed=AtomicBool::new(false);
+    let e=append_native_references(&empty,&sha,&[file.clone()],false,&cancel,|a,b|{
+        if a>=1&&b>=1&&!changed.swap(true,Ordering::Relaxed){fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"race").unwrap();}
+    }).unwrap_err();assert!(changed.load(Ordering::Relaxed));assert_eq!(fs::read(&empty).unwrap(),before);assert!(e.contains("changed")||e.contains("non musicale")||e.contains("no ITL"),"{e}");
+    // Suffix only, absent edit list, valid timing but absent album/author all
+    // remain read-only. No output for a batch containing unsupported books.
+    fs::remove_file(&file).unwrap();
+    for n in ["bm.m4b","qd.m4b","qa.m4b"]{fs::copy(oracle.join(n),books.join(n)).unwrap();}
+    let out=management.join("invalid.itl");
+    assert!(scan_to_new_itl(&books,&out,&cancel,|_,_|{}).unwrap_err().contains("catégorie MP4 non musicale"));assert!(!out.exists());
+}

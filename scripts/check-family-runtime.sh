@@ -27,3 +27,56 @@ for module in QtQuick QtQuick/Window QtQuick/Controls QtQuick/Layouts QtQuick/Di
     [ -r "$qml/$module/qmldir" ] || fail "module QML absent: $module"
 done
 printf '%s\n' "Prévol réussi : x86_64, Qt $actual, bibliothèques et modules QML présents. La compatibilité graphique et matérielle reste à tester."
+
+# Advisory only: dynamic plugins are resolved at runtime and may use another
+# backend. Do not initialize Qt, enumerate hardware or alter launch settings.
+# Use known plugin filenames in the configured SDK/system Qt installation only;
+# never inspect arbitrary QT_PLUGIN_PATH or execute external helpers.
+printf '%s\n' 'Diagnostics facultatifs (aucune garantie graphique/audio) :'
+plugins=$("$query" "$flag" QT_INSTALL_PLUGINS 2>/dev/null) || plugins=''
+plugin_status() {
+    label=$1; relative=$2
+    case "$plugins" in /*) ;; *) printf '  %s : emplacement Qt inconnu.\n' "$label"; return;; esac
+    candidate="$plugins/$relative"
+    if [ ! -r "$candidate" ]; then
+        printf '  %s : plugin non trouvé dans le dossier Qt indiqué.\n' "$label"
+    elif result=$(ldd -r "$candidate" 2>&1) && ! printf '%s\n' "$result" | grep -Eqi 'not found|undefined symbol|cannot open shared object'; then
+        printf '  %s : fichier et dépendances liées détectés (chargement non testé).\n' "$label"
+    else
+        printf '  %s : liaison à vérifier, plugin non chargé/testé.\n' "$label"
+    fi
+}
+case "${QT_QPA_PLATFORM:-}" in
+    xcb) plugin_status 'Plateforme demandée X11/xcb' platforms/libqxcb.so;;
+    wayland) plugin_status 'Plateforme demandée Wayland' platforms/libqwayland.so;;
+    offscreen) plugin_status 'Plateforme demandée offscreen' platforms/libqoffscreen.so;;
+    '')
+        if [ -n "${WAYLAND_DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
+            plugin_status 'Plateforme probable Wayland' platforms/libqwayland.so
+            plugin_status 'Alternative X11/xcb' platforms/libqxcb.so
+        elif [ -n "${DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = x11 ]; then
+            plugin_status 'Plateforme probable X11/xcb' platforms/libqxcb.so
+        else
+            printf '%s\n' '  Plateforme graphique : inconnue (aucune session identifiée).'
+        fi;;
+    *) printf '%s\n' '  Plateforme graphique : sélection spéciale ou multiple, non vérifiée.';;
+esac
+case "${QT_MEDIA_BACKEND:-}" in
+    ffmpeg) plugin_status 'Multimédia demandé FFmpeg' multimedia/libffmpegmediaplugin.so;;
+    gstreamer) plugin_status 'Multimédia demandé GStreamer' multimedia/libgstreamermediaplugin.so;;
+    '')
+        plugin_status 'Multimédia FFmpeg (candidat)' multimedia/libffmpegmediaplugin.so
+        plugin_status 'Multimédia GStreamer (candidat)' multimedia/libgstreamermediaplugin.so;;
+    *) printf '%s\n' '  Multimédia : backend spécial, non vérifié.';;
+esac
+for helper in ffmpeg ffprobe curl idevice_id ideviceinfo; do
+    if [ -x "/usr/bin/$helper" ]; then
+        printf '  %s : présent.\n' "$helper"
+    else
+        printf '  %s : absent (fonction facultative seulement).\n' "$helper"
+    fi
+done
+printf '%s\n' '  ffmpeg/ffprobe : extraction CD, remux et secours de lecture de métadonnées.' \
+    '  curl : recherches MusicBrainz/ListenBrainz sur demande.' \
+    '  idevice_id/ideviceinfo : inventaire USB Apple en lecture seule, sur demande.' \
+    'Aucune vérification de lecture, périphérique ou chargement de plugin effectuée.'

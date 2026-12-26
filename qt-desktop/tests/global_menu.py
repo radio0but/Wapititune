@@ -9,12 +9,14 @@ the registrar and consumer, not a real installed panel widget.
 import argparse
 import contextlib
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
 from smoke import ROOT, BIN
+BIN=Path(os.environ.get("WAPITITUNE_QT_TEST_BINARY",str(BIN)))
 
 def registrar():
     import dbus, dbus.service, dbus.mainloop.glib
@@ -69,14 +71,19 @@ def smoke(d,e,mode):
     print(mode,"OK")
     return capture
 
-def verify_native_layout(pid):
+def verify_native_layout(pid,address=None):
     import dbus
     bus=dbus.SessionBus()
     service=bus.get_object("org.freedesktop.DBus","/org/freedesktop/DBus")
     daemon=dbus.Interface(service,"org.freedesktop.DBus")
     names=[n for n in daemon.ListNames() if n.startswith(":")]
-    name=next(n for n in names if int(daemon.GetConnectionUnixProcessID(n))==pid)
-    iface=dbus.Interface(bus.get_object(name,"/MenuBar/1"),"com.canonical.dbusmenu")
+    if address is not None:
+        name,path=address
+        assert int(daemon.GetConnectionUnixProcessID(name))==pid,(name,pid)
+    else:
+        name=next(n for n in names if int(daemon.GetConnectionUnixProcessID(n))==pid)
+        path="/MenuBar/1"
+    iface=dbus.Interface(bus.get_object(name,path),"com.canonical.dbusmenu")
     def labels():
         _,tree=iface.GetLayout(0,-1,["label","type","enabled","toggle-state"])
         result={}
@@ -101,12 +108,59 @@ def verify_native_layout(pid):
     assert int(items[local][1]["toggle-state"])==0 and int(items[auto][1]["toggle-state"])==1
     print("Actual D-Bus layout and action callbacks OK:",len(items),"labels")
 
-def private_test(wayland):
+def menu_export(log,offset=0):
+    # Use the actual compositor-advertised D-Bus path after the Loader is
+    # destroyed/recreated, never assume its object number stays at 1.
+    text=log.read_text(errors="replace")[offset:]
+    addresses=re.findall(r'\.set_address\("([^"]*)",\s*"([^"]*)"\)',text)
+    live=[(name,path) for name,path in addresses if name and path.startswith("/MenuBar/")]
+    return live[-1] if live else None
+
+def wait_menu_export(app,log,offset=0):
+    for _ in range(60):
+        assert app.poll() is None,log.read_text()
+        address=menu_export(log,offset)
+        if address:
+            time.sleep(.5)
+            return address
+        time.sleep(.15)
+    raise RuntimeError("No fresh native menu export after consumer appeared: "+log.read_text()[-5000:])
+
+def private_reconnect(d,e,bus):
+    log=d/"reconnect.log";regargs=[sys.executable,__file__,"--registrar"]
+    with child(regargs,e,d/"registrar-first.log") as first:
+        for _ in range(50):
+            if bus.name_has_owner("com.canonical.AppMenu.Registrar"):break
+            time.sleep(.1)
+        else:raise RuntimeError("Initial registrar unavailable")
+        with child([str(BIN)],e|{"ROCKDOCK_QT_TEST_DEST":str(d/"reconnect.sqlite"),"WAYLAND_DEBUG":"client"},log) as app:
+            address=wait_menu_export(app,log)
+            verify_native_layout(app.pid,address)
+            first.terminate();first.wait(timeout=5)
+            # Two polling intervals ensure the Qt bridge observed actual
+            # consumer loss before the replacement registrar appears.
+            time.sleep(4.5)
+            assert not bus.name_has_owner("com.canonical.AppMenu.Registrar")
+            assert not bus.name_has_owner("org.kde.kappmenuview")
+            assert app.poll() is None
+            offset=len(log.read_text(errors="replace"))
+            with child(regargs,e,d/"registrar-second.log") as second:
+                for _ in range(50):
+                    if bus.name_has_owner("com.canonical.AppMenu.Registrar"):break
+                    time.sleep(.1)
+                else:raise RuntimeError("Replacement registrar unavailable")
+                renewed=wait_menu_export(app,log,offset)
+                verify_native_layout(app.pid,renewed)
+                print("Same running app recovered native menu after consumer reconnection:",address[1],"->",renewed[1])
+    print("Private KWin/D-Bus consumer reconnection verified; no real desktop involved.")
+
+def private_test(wayland,reconnect=False):
     with tempfile.TemporaryDirectory(prefix="rockdock-menu-") as temp:
         d=Path(temp);e=env_for(d)
-        smoke(d,e|{"QT_QPA_PLATFORM":"offscreen"},"global-menu-fallback")
-        smoke(d,e|{"QT_QPA_PLATFORM":"offscreen"},"global-menu-hidden")
-        if not wayland:return
+        if not reconnect:
+            smoke(d,e|{"QT_QPA_PLATFORM":"offscreen"},"global-menu-fallback")
+            smoke(d,e|{"QT_QPA_PLATFORM":"offscreen"},"global-menu-hidden")
+        if not wayland and not reconnect:return
         import dbus
         bus=dbus.SessionBus()
         sock="rockdock-menu-test"
@@ -118,6 +172,9 @@ def private_test(wayland):
                 time.sleep(.15)
             else:raise RuntimeError("Private KWin socket missing")
             e|={"QT_QPA_PLATFORM":"wayland","WAYLAND_DISPLAY":sock,"QT_QPA_PLATFORMTHEME":"kde"}
+            if reconnect:
+                private_reconnect(d,e,bus)
+                return
             with child([sys.executable,__file__,"--registrar"],e,d/"registrar.log") as reg:
                 for _ in range(30):
                     if bus.name_has_owner("com.canonical.AppMenu.Registrar"):break
@@ -143,11 +200,12 @@ def private_test(wayland):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--wayland",action="store_true")
+    p.add_argument("--reconnect",action="store_true",help="Private KWin same-process registrar loss and return (no other smokes)")
     p.add_argument("--private-bus",action="store_true",help=argparse.SUPPRESS)
     p.add_argument("--registrar",action="store_true",help=argparse.SUPPRESS)
     a=p.parse_args()
     if a.registrar:registrar()
-    elif a.private_bus:private_test(a.wayland)
+    elif a.private_bus:private_test(a.wayland,a.reconnect)
     else:
         subprocess.run(["dbus-run-session","--",sys.executable,__file__,"--private-bus"]+
-                       (["--wayland"] if a.wayland else []),check=True)
+                       (["--wayland"] if a.wayland else [])+(["--reconnect"] if a.reconnect else []),check=True)

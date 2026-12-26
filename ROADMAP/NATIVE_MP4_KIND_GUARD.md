@@ -1,5 +1,7 @@
 # Native music-only ITL guard for other MP4 media
 
+**Later narrow exception:** [verified AAC-LC audiobook profile](NATIVE_AAC_AUDIOBOOK_PROFILE.md) enables only that exact, explicit M4B shape. The original guard evidence below remains the behavior for all unsupported inputs.
+
 The production file-scanning paths previously mapped AAC/ALAC in a .m4b
 container to an ordinary music TrackSpec. This is incorrect for audiobooks.
 The genuine version-scoped laboratory proof shows an explicit MP4 `stik=2`

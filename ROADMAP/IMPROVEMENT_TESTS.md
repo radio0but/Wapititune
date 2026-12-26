@@ -177,3 +177,51 @@ Actual direct file/folder/advanced single-rule open, legacy location review
 with preview/copy/keyboard/block/apply/undo, MiniPlayer, nullable native
 Get Info and local private D-Bus MPRIS regressions pass on this same app.
 Physical family library/device and Plasma widget acceptance remain untested.
+
+## Reviewed native undo, ordered selection and narrow AAC audiobook checkpoint
+
+Combined CLI/examples and native Qt build succeeded, full Rust suite with
+the optional synthetic AAC oracle fixtures: **187 passed, zero failed, six
+benchmarks ignored**. Seven additional runtime-advisory Python tests pass.
+No physical hardware, user library, host audio, or external service accessed.
+
+- One-step native undo actual Qt (owned schema1 and schema2): preview and
+  explicit confirmation, cancel/stale-token/foreign historical/unsupported
+  action/tampered backup refused, exact restored ITL + owner marker bytes,
+  displaced revision recovery, repeated A–B–A, prior ledger and source/copy
+  hashes unchanged. The exact new owner-marker inode binds the receipt via
+  local xattr; restored revisions do not confer a chained undo grant. On
+  filesystems without usable xattrs the edit stays saved without undo.
+- Actual Qt New Playlist From Selection: native and legacy catalogs, exact
+  ordered repeated A–B–A, explicit naming, two cancelled selections, stale
+  revision refused, hidden-menu keyboard shortcut Ctrl+Shift+N, one native
+  transaction/legacy commit, original selection and media/ledger intact.
+  Unsupported historical creation and direct-ITL removal controls gated.
+- Narrow native AAC-LC audiobook: genuine isolated iTunes initial/append
+  oracle retained four exact PIDs, paths, twenty metadata/fields, category
+  membership and repeated prior playlist; source/association/occurrence bytes
+  and eleven lab hashes unchanged. Actual integrated Qt corrected smoke
+  confirms current combined All/Morceaux has both the one music and audiobook
+  rows (NOT a music-only view), dedicated Audiobooks contains only the one
+  book/title. Independently read-only reimport confirms native master both,
+  Music/Downloaded only music, Audiobooks only book, original media and
+  pre-edit backup/post-append native ITL SHA exact. General nonmusic writer
+  remains blocked; documented AAC profile constraints, including explicit
+  kind and timing/shape checks, are required.
+- Four actual Qt local transport profiles from newly scanned independent
+  native ITLs: FLAC, Ogg Vorbis, ALAC/M4A, PCM WAV. Play/pause/seek/volume/
+  resume with synthetic silence and unchanged source/ITL hashes; some
+  channels/bit-depth metadata is omitted by the current constructor.
+- Global Menu virtual KWin/private D-Bus simulated consumer disappears and
+  reconnects in the same prior verified app, re-exported menus with all
+  95 labels/callbacks. Actual physical Plasma panel not tested.
+- Optional classic iPod inventory is a separate read-only script using an
+  explicitly supplied exact pinned upstream LGPL parser wheel; no vendored
+  wheel/dependency or hardware integration. Synthetic version 25/48 cases
+  verified independently, not applicable to iPod touch/iOS.
+- Exact combined application reran native batch/first fill/folders/static
+  smart/reference/managed append, historical migration five cases,
+  progressive cancel and explicit muted play, copied Music A–B–A,
+  native mock Genius, Android managed/portable and mock CD/FLAC, compact
+  player and private MPRIS. All pass. No native physical Apple sync, device
+  writes, actual hardware/CD or family historical library acceptance claimed.

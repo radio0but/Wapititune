@@ -30,7 +30,13 @@ Do not propose upgrading, jailbreaking, wiping or replacing the user's
 device merely to make the adapter work.
 
 None of these codebases has been installed or downloaded for this milestone.
-The native binary ITL reader is now implemented as an explicitly experimental read-only adapter; real populated-library metadata and ID fidelity remain unverified, and physical Apple transfer adapters are not implemented.
+The native binary ITL reader is now implemented as an explicitly experimental
+read-only adapter. Genuine isolated iTunes 12.10.11.2 populated-library tests
+and independently checked Wapititune-generated ITL tests cover selected
+metadata, IDs and ordered/repeated playlist members (see README evidence).
+A family's long-maintained historical ITL, arbitrary versions and full
+metadata fidelity remain unverified. Physical Apple transfer adapters are
+not implemented for production.
 USB-only discovery was implemented and exercised on Éléonore with service unavailable; no physical device or pairing has been tested.
 
 ## Intended user experience
@@ -152,8 +158,12 @@ apply command exists; outbound preview is not actual synchronization.
   fallback. Identify exact iTunes version, ITL path, source drive inventory,
   model/product type and OS versions for both target devices. Ask the owner
   to approve read-only access before connecting via RustDesk or using USB.
-- Prefer a copied ITL + optional XML export in a separate local workspace.
-  Record original and copy SHA-256; never alter the live iTunes database.
+- Export the matching XML in iTunes, close iTunes and shut down the VM
+  normally; make an independent stable copy of the ITL folder in a separate
+  local workspace and retain a verified backup of referenced media. Never
+  mount the same raw disk in two systems. Record original and copy SHA-256;
+  never alter the live iTunes database. The first session is consultation
+  only, with all Apple devices unplugged; no new media folder scan is needed.
 - Confirm native Music app currently works on both devices and create a small
   clearly designated playlist manually on the iPad (the owner can do so).
 - With explicit separate trust/pairing permission, only ordinary supported
@@ -569,3 +579,7 @@ copied SQLite/WAL. Physical iPad/iPod transfer remains unavailable.
 The first family appointment can exercise the local import if their copied
 schema and editable ITL qualify, but cannot establish a native iPod write
 or full migration of the long-maintained historical ITL. Keep the VM.
+
+### Optional classic iPod copied binary inventory (experimental)
+
+See [CLASSIC_IPOD_COPY_INVENTORY_FR.md](ROADMAP/CLASSIC_IPOD_COPY_INVENTORY_FR.md) for the separately invoked, pinned pygpod 0.2.3 local-copy inspector. Generated fixtures for uncompressed iTunesDB versions 25/48 pass read-only inventory and repeated ordered membership checks. This is not physical iPod testing, not an iPod touch/iOS adapter, not a device writer, and not a normal runtime dependency.

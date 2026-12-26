@@ -198,7 +198,7 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
         return Err("File changed while opening; skipped".into());
     }
     let options = ParseOptions::new().read_cover_art(false);
-    let mut mp4_codec=None;let mut mp4_kind=None;
+    let mut mp4_codec=None;let mut mp4_kind=None;let mut aac_book_timing=None;
     let tagged = match Probe::new(MetadataReader::new(&f,actual.len()))
         .guess_file_type()
         .map_err(|e| e.to_string())
@@ -209,6 +209,16 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
                 let mp4=lofty::mp4::Mp4File::read_from(&mut reader,options).map_err(|e|e.to_string())?;
                 mp4_codec=mp4.properties().codec().map(|c|format!("{c:?}"));
                 mp4_kind=Some(mp4_media_kind(&mp4));
+                // Only the explicit, unprotected AAC-LC M4B profile is
+                // eligible for exact timing interpretation. Other media
+                // keep their read-only generic metadata as before.
+                if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("m4b"))&&mp4_kind==Some(json!(2))&&
+                    mp4.properties().codec()==Some(lofty::mp4::Mp4Codec::AAC)&&
+                    mp4.properties().audio_object_type()==Some(lofty::mp4::AudioObjectType::AacLowComplexity)&&!mp4.properties().is_drm_protected(){
+                    if let (Some(rate),Some(channels))=(mp4.properties().sample_rate(),mp4.properties().channels()){
+                        aac_book_timing=crate::aac_book::inspect(&mut reader,actual.len(),rate,channels);
+                    }
+                }
                 Ok(mp4.into())
             }else{p.options(options).read().map_err(|e| e.to_string())}
         })
@@ -322,6 +332,10 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
     m.insert("Kind".into(), json!(format!("{:?}", tagged.file_type())));
     if let Some(codec)=mp4_codec{m.insert("RockDock MP4 Codec".into(),json!(codec));}
     if let Some(kind)=mp4_kind{m.insert("RockDock MP4 Media Kind".into(),kind);}
+    if let Some(timing)=aac_book_timing{
+        m.insert("RockDock AAC Book Timing".into(),json!(timing));
+        m.insert("RockDock AAC Book Source".into(),json!(file_uri(path)));
+    }
     if SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=SourceFingerprint::from_metadata(&actual){
         return Err("File changed while parsing; skipped".into());
     }
@@ -1574,6 +1588,11 @@ pub(crate) const NATIVE_COPY_LAYOUT:&str="Ajouts-ITL";
 pub(crate) struct NativeManagedCopy{
     pub original_uri:String,pub copy_uri:String,pub sha256:String,pub size:u64,
     source:PathBuf,fingerprint:SourceFingerprint,
+}
+impl NativeManagedCopy{
+    pub(crate) fn matches_scanned_source(&self,path:&Path,fingerprint:&SourceFingerprint)->bool{
+        self.source==path&&self.fingerprint==*fingerprint
+    }
 }
 pub(crate) fn stable_media_digest(path:&Path,cancel:&AtomicBool)->Result<(String,SourceFingerprint),String>{
     use std::io::Read;

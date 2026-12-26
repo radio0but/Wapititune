@@ -105,6 +105,8 @@ pub mod qobject {
         #[qproperty(bool, experimental_itl, cxx_name = "experimentalItl")]
         #[qproperty(bool, direct_readonly, cxx_name = "directReadonly")]
         #[qproperty(bool, native_editable, cxx_name = "nativeEditable")]
+        #[qproperty(QString, native_undo_review, cxx_name="nativeUndoReview")]
+        #[qproperty(QString, native_undo_result, cxx_name="nativeUndoResult")]
         type LibraryController = super::Controller;
         #[qinvokable]
         fn initialize(self: Pin<&mut Self>);
@@ -192,6 +194,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="createNativeEditableCopy"]
         fn create_native_editable_copy(self:Pin<&mut Self>,dest:&QString);
+        #[qinvokable]
+        #[cxx_name="previewNativeUndo"]
+        fn preview_native_undo(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="applyNativeUndo"]
+        fn apply_native_undo(self:Pin<&mut Self>,token:&QString,confirmed:bool);
 
         #[qinvokable]
         #[cxx_name="createEmptyCatalog"]
@@ -537,6 +545,10 @@ pub mod qobject {
         #[cxx_name = "createLocalPlaylist"]
         fn create_local_playlist(self: Pin<&mut Self>, name: &QString);
         #[qinvokable]
+        #[cxx_name="createSelectionPlaylist"]
+        fn create_selection_playlist(self:Pin<&mut Self>,name:&QString,ids:&QString,expected_catalog:&QString,expected_ordinal:i32,expected_revision:&QString)->bool;
+
+        #[qinvokable]
         #[cxx_name="saveSmartPlaylist"]
         fn save_smart_playlist(self:Pin<&mut Self>,ordinal:i32,name:&QString,parent:&QString,rules:&QString)->bool;
         #[qinvokable]
@@ -659,6 +671,9 @@ enum Outcome {
     OpenDirect(PathBuf,String),
     FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>),
     NativeEdited(PathBuf,String,Option<String>),
+    NativeUndoReview(Value),
+    NativeUndoApplied(Result<PathBuf,String>,Value,Option<String>),
+    NativeUndoFailed(String),
     NativeAppended(PathBuf,Value),
     Appended(PathBuf,Value),
     Report(Value, bool, Option<PathBuf>),
@@ -889,6 +904,8 @@ pub struct Controller {
     experimental_itl: bool,
     direct_readonly: bool,
     native_editable:bool,
+    native_undo_review:QString,
+    native_undo_result:QString,
     settings: rockdock::settings::Settings,
 
     facet_filter: Option<(String, String, String)>,
@@ -1132,6 +1149,7 @@ impl qobject::LibraryController {
                 return;
             }
         }
+        self.as_mut().set_native_undo_review(q(""));self.as_mut().set_native_undo_result(q(""));
         if self.rust().path.as_ref()==Some(&path){
             // This direct source was freshly hashed by direct_index even
             // when its cache key did not change. Recheck the small marker.
@@ -1210,6 +1228,53 @@ impl qobject::LibraryController {
             let r=rockdock::itl::direct_index(&dest,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))?;
             Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),"Copie ITL d’essai éditable · original intact · synchronisation interdite".into()))
         })
+    }
+    fn native_undo_context(&self)->Result<NativeContext,String>{
+        if !*self.native_editable(){return Err("Annulation ITL indisponible : bibliothèque historique ou non détenue par Wapititune.".into())}
+        let path=self.rust().path.as_ref().ok_or("Aucune bibliothèque ouverte")?;
+        let ctx=native_context(path)?;
+        if !ctx.rules.is_empty(){return Err("Annulation ITL indisponible avec un mappage de chemins actif.".into())}
+        Ok(ctx)
+    }
+    fn native_undo_error(mut self:Pin<&mut Self>,e:&str){
+        self.as_mut().set_native_undo_review(q(""));
+        self.as_mut().set_native_undo_result(q(&serde_json::json!({"error":e}).to_string()));
+        self.as_mut().set_status(q(&format!("Annulation ITL : {e}")));
+    }
+    pub fn preview_native_undo(mut self:Pin<&mut Self>){
+        if *self.busy(){return}
+        self.as_mut().set_native_undo_review(q(""));self.as_mut().set_native_undo_result(q(""));
+        let ctx=match self.native_undo_context(){Ok(v)=>v,Err(e)=>{self.as_mut().native_undo_error(&e);return}};
+        self.start(move|cancel,_|{
+            if cancel.load(Ordering::Relaxed){return Ok(Outcome::NativeUndoFailed("Aperçu annulé".into()))}
+            let report=rockdock::itl_constructor::preview_native_undo(&ctx.source,&ctx.sha);
+            if cancel.load(Ordering::Relaxed){return Ok(Outcome::NativeUndoFailed("Aperçu annulé".into()))}
+            Ok(match report{
+                Ok(mut v)=>{v["library_path"]=serde_json::json!(ctx.source);Outcome::NativeUndoReview(v)},
+                Err(e)=>Outcome::NativeUndoFailed(e)
+            })
+        });
+    }
+    pub fn apply_native_undo(mut self:Pin<&mut Self>,token:&QString,confirmed:bool){
+        if *self.busy()||!confirmed{return}
+        let ctx=match self.native_undo_context(){Ok(v)=>v,Err(e)=>{self.as_mut().native_undo_error(&e);return}};
+        let review:Value=serde_json::from_str(&self.native_undo_review().to_string()).unwrap_or_default();
+        let token=token.to_string();
+        if token.is_empty()||review["review_token"]!=token||review["sha256"]!=ctx.sha||review["library_path"].as_str()!=ctx.source.to_str(){
+            self.as_mut().native_undo_error("Aperçu périmé ou confirmation invalide. Recalculez l’aperçu.");return
+        }
+        let ordinal=*self.selected_ordinal();
+        let keep=if *self.selected_playlist(){serde_json::from_str::<Value>(&self.playlists().to_string()).ok().and_then(|v|v.as_array()?.iter().find(|p|p["ordinal"].as_str().and_then(|s|s.parse::<i32>().ok())==Some(ordinal)).and_then(|p|p["persistent_id"].as_str()).map(str::to_owned))}else{None};
+        self.start(move|cancel,_|{
+            let report=match rockdock::itl_constructor::apply_reviewed_native_undo(&ctx.source,&ctx.sha,&token,confirmed,&cancel){
+                Ok(r)=>r,Err(e)=>return Ok(Outcome::NativeUndoFailed(e))
+            };
+            // Authoritative rollback already published: finish refreshing even
+            // when the user requested cancellation after the atomic exchange.
+            let result=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&ctx.source,&cache,&ctx.rules,&AtomicBool::new(false)))
+                .and_then(|v|v["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
+            Ok(Outcome::NativeUndoApplied(result,report,keep))
+        });
     }
     fn submit_native(mut self:Pin<&mut Self>,edit:rockdock::itl_constructor::NativeEdit,select:bool)->bool{
         if *self.busy()||!*self.native_editable(){return false}
@@ -2001,6 +2066,7 @@ impl qobject::LibraryController {
         self.as_mut().set_removal_undo(q(&state.to_string()));
     }
     pub fn preview_track_removal(mut self:Pin<&mut Self>,ids:&QString){
+        if *self.direct_readonly(){self.as_mut().set_status(q("Le retrait de morceaux du catalogue ITL natif ou historique n’est pas disponible."));return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let ids=ids.to_string();self.as_mut().set_removal_preview(q(""));self.as_mut().set_removal_result(q(""));
         self.start(move|cancel,_|{
@@ -2009,7 +2075,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn apply_track_removal(mut self:Pin<&mut Self>,ids:&QString,token:&QString){
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly(){self.as_mut().set_status(q("Retrait indisponible pour une bibliothèque ITL."));return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let (ids,token)=(ids.to_string(),token.to_string());self.as_mut().set_removal_result(q(""));self.as_mut().set_removal_preview(q(""));
         self.start(move|cancel,_|{
@@ -2893,6 +2959,30 @@ impl qobject::LibraryController {
             Err(e)=>{self.as_mut().set_status(q(&e));false}
         }
     }
+    pub fn create_selection_playlist(mut self:Pin<&mut Self>,name:&QString,ids:&QString,expected_catalog:&QString,expected_ordinal:i32,expected_revision:&QString)->bool{
+        if *self.busy(){return false}
+        if *self.direct_readonly()&&!*self.native_editable(){self.as_mut().set_status(q("Bibliothèque historique en lecture seule. Créez une copie ITL détenue par Wapititune."));return false}
+        let Some(path)=self.rust().path.clone()else{return false};
+        if path!=local_path(expected_catalog)||*self.selected_ordinal()!=expected_ordinal||self.playlist_revision().to_string()!=expected_revision.to_string(){
+            self.as_mut().set_status(q("La sélection ou la bibliothèque a changé. Recommencez depuis les morceaux visibles."));return false
+        }
+        let name=name.to_string();let name=name.trim();
+        if name.is_empty()||name.len()>512||name.chars().any(char::is_control){
+            self.as_mut().set_status(q("Nom de liste : 1 à 512 octets, sans caractère de contrôle."));return false
+        }
+        let items:Vec<String>=match serde_json::from_str::<Vec<String>>(&ids.to_string()){
+            Ok(v) if !v.is_empty()&&v.len()<=1000=>v,
+            _=>{self.as_mut().set_status(q("Sélection vide ou trop grande."));return false}
+        };
+        if *self.native_editable(){
+            let members=match native_track_ids(items){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+            return self.submit_native(rockdock::itl_constructor::NativeEdit::CreatePlaylist{name:name.to_owned(),members},true)
+        }
+        match rockdock::catalog::create_local_playlist(&path,name,&items){
+            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste créée à partir de la sélection · occurrences dans l’ordre visible · médias intacts."));true}
+            Err(e)=>{self.as_mut().set_status(q(&e));false}
+        }
+    }
     pub fn create_local_playlist(mut self: Pin<&mut Self>, name: &QString) {
         if *self.native_editable(){self.submit_native(rockdock::itl_constructor::NativeEdit::CreatePlaylist{name:name.to_string(),members:vec![]},true);return}
         if *self.direct_readonly(){return}
@@ -2914,7 +3004,7 @@ impl qobject::LibraryController {
             self.start(move|cancel,_|{let (_,members)=native_ordinary(&path,id)?;native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)});return
         }
 
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly(){self.as_mut().set_status(q("Copie de liste indisponible sur une bibliothèque ITL historique en lecture seule."));return}
         let r = self.rust();
         let (Some(path), Some(ordinal)) = (r.path.clone(), r.ordinal) else {
             return;
@@ -3128,6 +3218,36 @@ impl qobject::LibraryController {
                                 }
                             }
                         }
+                        self.as_mut().set_status(q(&message));
+                    }
+                    Ok(Outcome::NativeUndoReview(report))=>{
+                        self.as_mut().set_native_undo_review(q(&report.to_string()));
+                        self.as_mut().set_status(q("Aperçu de l’annulation ITL vérifié · aucune écriture."));
+                    }
+                    Ok(Outcome::NativeUndoFailed(e))=>{
+                        if e.starts_with("Annulation publiée"){self.as_mut().set_native_editable(false);self.as_mut().set_local_editable(false);}
+                        self.as_mut().native_undo_error(&e)
+                    },
+                    Ok(Outcome::NativeUndoApplied(result,mut report,keep))=>{
+                        let mut message="Révision ITL précédente restaurée · révision remplacée sauvegardée · fichiers média intacts".to_owned();
+                        match result{
+                            Ok(path)=>{
+                                self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
+                                if let Some(pid)=keep{
+                                    if let Ok(lists)=serde_json::from_str::<Value>(&self.playlists().to_string()){
+                                        if let Some(p)=lists.as_array().and_then(|rows|rows.iter().find(|p|p["persistent_id"].as_str()==Some(&pid))){
+                                            if let Some(ord)=p["ordinal"].as_str().and_then(|s|s.parse::<i32>().ok()){self.as_mut().select_playlist(ord,&q(p["name"].as_str().unwrap_or("Liste")))}
+                                        }
+                                    }
+                                }
+                            },
+                            Err(e)=>{
+                                self.as_mut().set_native_editable(false);self.as_mut().set_local_editable(false);
+                                report["index_warning"]=serde_json::json!(e);message+=" · rouvrez la bibliothèque pour reconstruire l’index";
+                            }
+                        }
+                        self.as_mut().set_native_undo_review(q(""));
+                        self.as_mut().set_native_undo_result(q(&report.to_string()));
                         self.as_mut().set_status(q(&message));
                     }
                     Ok(Outcome::NativeAppended(path,report))=>{
