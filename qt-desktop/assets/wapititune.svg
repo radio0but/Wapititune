@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only
+     Original Wapititune artwork; no third-party or Apple assets. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="disc" x1=".14" y1=".05" x2=".86" y2=".95">
+      <stop offset="0" stop-color="#39D5D5"/>
+      <stop offset=".42" stop-color="#3975E8"/>
+      <stop offset="1" stop-color="#6945C9"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".27" cy=".19" r=".82">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".34"/>
+      <stop offset=".62" stop-color="#FFFFFF" stop-opacity=".035"/>
+      <stop offset="1" stop-color="#1B2059" stop-opacity=".22"/>
+    </radialGradient>
+    <linearGradient id="elk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EAF6FF"/>
+    </linearGradient>
+    <g id="antler" fill="none" stroke="url(#elk)" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke-width="12" d="M111 124 C91 112 84 93 76 79 C67 64 53 55 41 56"/>
+      <path stroke-width="10" d="M64 66 C54 64 49 49 49 42 M79 82 C71 70 77 54 74 43 M87 97 C71 92 60 92 50 96 M99 114 C103 97 100 84 96 75"/>
+    </g>
+  </defs>
+  <circle cx="128" cy="128" r="119" fill="#2947A2" fill-opacity=".26"/>
+  <circle cx="128" cy="125" r="116" fill="url(#disc)"/>
+  <circle cx="128" cy="125" r="116" fill="url(#glow)"/>
+  <circle cx="128" cy="125" r="113" fill="none" stroke="#FFFFFF" stroke-opacity=".44" stroke-width="2"/>
+  <g>
+    <use xlink:href="#antler"/>
+    <use xlink:href="#antler" transform="translate(256 0) scale(-1 1)"/>
+    <!-- Upright elk, long pointed ears, narrow muzzle. -->
+    <path d="M105 117 Q128 105 151 117 L165 120
+             Q183 109 197 118 Q193 137 166 147
+             L164 174 Q156 201 144 211 Q128 223 112 211
+             Q100 201 92 174 L90 147
+             Q63 137 59 118 Q73 109 91 120 Z" fill="url(#elk)"/>
+    <path d="M102 159 Q111 154 117 160 M139 160 Q145 154 154 159"
+          fill="none" stroke="#3866C2" stroke-opacity=".63" stroke-width="5" stroke-linecap="round"/>
+    <path d="M112 190 Q128 184 144 190 Q140 202 128 203 Q116 202 112 190Z"
+          fill="#4568C1" fill-opacity=".75"/>
+  </g>
+</svg>

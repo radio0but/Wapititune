@@ -269,3 +269,47 @@ No physical desktop or real media collection was used. The genuine isolated
 iTunes Shift-launch attempt displayed its normal library (the modifier did
 not take effect under Wine); alternate chooser visual equivalence is not
 claimed.
+
+
+## Shared native string tables and bounded repair
+
+A real-size acceptance test exposed a flaw missed by the single-artist,
+single-album controls. Track Artist/Album/Album Artist/Composer textual
+values were correct in the reader, but genuine iTunes indexed the same
+strings via shared cross-section integer intern tables. Earlier constructor
+assigned independent IDs by subtype. A native multi-artist fixture showed
+Track Artist (0x4), Album Artist (0x1b), Composer (0xc), Album Item Artist
+(0x12d/0x12e), Artist Name (0x190) sharing a string namespace; Track Album
+(0x3) and Album Item Name (0x12c) share another. Native artist association
+references select the effective album artist, falling back to track artist
+when unset; explicit album artists add the second album association field.
+
+The corrected graph and raw new-copy repair were independently tested with
+24 generated silent tracks, deliberately shuffled insertions, multiple
+artists/album artists, homonymous albums, Unicode, composer/comment/rating/
+play count and six ordered playlist occurrences. Genuine iTunes XML
+matched all 24 track persistent IDs, 17 checked fields, library persistent
+ID and playlist persistent ID/order. The repair verified the entire
+projected Tracks/Playlists unchanged and left source bytes untouched,
+including a flawed candidate built by the older constructor.
+
+A separately authorized 32,755-track ITL was repaired in 9.911 s without
+rescanning or playing any media. All projected tracks and 14 internal
+playlists, library and track/playlist persistent IDs, and original file SHA
+were preserved. 66,526 intern values and 758 artist references were
+surgically corrected; 1,354 album-artist association fields added. Effective
+artist associations changed from 2,905 to 2,623, preserving existing
+reusable artist record PIDs and creating only necessary associations.
+Genuine iTunes was opened in an offline isolated environment with media
+paths inaccessible; a 49 MB XML export independently matched all 32,755
+track PIDs and source paths exactly. All checked core and numeric metadata
+fields matched. Native XML changed 55 comments by whitespace normalization,
+truncated 14 after whitespace normalization, and replaced invalid XML
+control characters in 5 with spaces. Original comments remain intact in
+the binary candidate. Exported Date Added differs by +18,000 seconds in
+this Wine timezone (a previously observed native-reader/export disparity);
+no arbitrary timestamp rewrite was applied. All 11 exported internal
+playlist persistent IDs and ordered memberships matched. iTunes omits
+three empty internal media categories. No personal files, media, XML,
+screenshots, paths or detailed raw records are distributed. This bounded
+new-copy repair does not authorize in-place writing or physical syncing.

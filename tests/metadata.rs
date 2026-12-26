@@ -210,3 +210,33 @@ fn local_album_artwork_sidecars_are_bounded_nofollow_and_revalidated(){
     assert_eq!(fs::read(&media).unwrap(),silent);assert_eq!(fs::read(&manual).unwrap(),blue);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn album_cover_fallback_uses_same_album_only_and_preserves_track_semantics(){
+    let d=std::env::temp_dir().join(format!("wapititune-album-fallback-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let a=d.join("disc1");let b=d.join("disc2");fs::create_dir(&a).unwrap();fs::create_dir(&b).unwrap();
+    let silent=include_bytes!("fixtures/synthetic-silence.flac");
+    let first=a.join("one.flac");let second=b.join("two.flac");
+    fs::write(&first,silent).unwrap();fs::write(&second,silent).unwrap();
+    fs::write(b.join("folder.png"),tiny_png([20,140,230])).unwrap();
+    let db=d.join("catalog.sqlite");
+    build_catalog(&json!({"Tracks":{
+        "1":{"Track ID":1,"Name":"First","Artist":"A","Album":"Fictional Album","Album Artist":"A","Location":format!("file://{}",first.display())},
+        "2":{"Track ID":2,"Name":"Second","Artist":"B","Album":"Fictional Album","Album Artist":"A","Location":format!("file://{}",second.display())},
+        "3":{"Track ID":3,"Name":"Other","Artist":"C","Album":"Fictional Album","Album Artist":"C","Location":format!("file://{}",first.display())},
+        "4":{"Track ID":4,"Name":"Unknown","Album":"","Location":format!("file://{}",first.display())},
+        "5":{"Track ID":5,"Name":"Unrelated unknown","Album":"","Location":format!("file://{}",second.display())}
+    }}),&db).unwrap();
+    let mut cache=SidecarCache::default();
+    assert!(artwork_data_uri_cached(&db,"1",&mut cache).unwrap().is_empty());
+    let cover=album_artwork_data_uri_cached(&db,"1",&mut cache).unwrap();
+    assert!(cover.starts_with("data:image/png;base64,"));
+    assert_eq!(cover,artwork_data_uri_cached(&db,"2",&mut cache).unwrap());
+    assert!(artwork_data_uri_cached(&db,"1",&mut cache).unwrap().is_empty());
+    assert!(album_artwork_data_uri_cached(&db,"3",&mut cache).unwrap().is_empty());
+    assert!(album_artwork_data_uri_cached(&db,"4",&mut cache).unwrap().is_empty());
+    assert_eq!(fs::read(&first).unwrap(),silent);
+    assert_eq!(fs::read(&second).unwrap(),silent);
+    fs::remove_dir_all(d).unwrap();
+}

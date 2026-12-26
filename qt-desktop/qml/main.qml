@@ -9,10 +9,29 @@ import life.rockdock.desktop
 
 ApplicationWindow {
     id: root
-    width: 1360; height: 790; visible: true
+    // Size a frameless window against available work area, not raw display.
+    // Leave margins for compositor panels; maximizing remains native.
+    width: Math.min(1360, Math.max(640, (Screen.desktopAvailableWidth||1360)-24))
+    height: Math.min(790, Math.max(420, (Screen.desktopAvailableHeight||790)-32))
+    visible: true
     flags:Qt.Window|Qt.FramelessWindowHint
     readonly property bool windowMaximized:visibility===Window.Maximized||visibility===Window.FullScreen
     readonly property bool windowResizeEnabled:visibility===Window.Windowed
+    // Gentle transparent corners only for the normal frameless window.
+    readonly property int windowCornerRadius:windowMaximized?0:8
+    property bool nativeShadowReady:false
+    // Retry once the compositor surface exists and refresh on state changes.
+    Timer{id:shadowUpdate;interval:300;repeat:false;onTriggered:root.nativeShadowReady=backend.nativeWindowShadow()}
+    onVisibilityChanged:shadowUpdate.restart()
+    Component.onCompleted:shadowUpdate.restart()
+    // In the absence of KDE's native shadow support, a one-pixel palette
+    // outline provides separation without consuming any window space.
+    Rectangle{
+        parent:Overlay.overlay;anchors.fill:parent;enabled:false;z:1000
+        visible:root.windowResizeEnabled&&!root.nativeShadowReady
+        radius:root.windowCornerRadius;color:"transparent";border.width:1;border.color:root.palette.mid
+        antialiasing:radius>0
+    }
     function toggleMaximized(){if(windowMaximized)showNormal();else showMaximized()}
     // The compositor performs movement/resizing (especially Wayland); no
     // manual global coordinates or X11-only window positioning.
@@ -21,6 +40,50 @@ ApplicationWindow {
         visible:root.windowResizeEnabled;enabled:visible;z:20
         hoverEnabled:true;acceptedButtons:Qt.LeftButton
         onPressed:root.startSystemResize(resizeEdges)
+    }
+    // Palette-aware vector glyphs with consistent stroke and target geometry.
+    component ChromeButton:ToolButton{
+        id:chromeButton
+        required property string glyph
+        property int targetSize:34
+        property bool emphasis:false
+        Layout.preferredWidth:targetSize;Layout.minimumWidth:targetSize;Layout.maximumWidth:targetSize
+        Layout.preferredHeight:targetSize;Layout.minimumHeight:targetSize;Layout.maximumHeight:targetSize
+        Layout.alignment:Qt.AlignVCenter
+        padding:0;hoverEnabled:true
+        background:Rectangle{
+            radius:6
+            color:chromeButton.down?root.palette.mid:chromeButton.hovered?root.palette.alternateBase:"transparent"
+            border.width:chromeButton.visualFocus?1:0;border.color:root.palette.highlight
+        }
+        contentItem:Canvas{
+            id:chromeIcon
+            property color ink:root.palette.buttonText
+            onInkChanged:requestPaint()
+            onWidthChanged:requestPaint()
+            onHeightChanged:requestPaint()
+            Connections{target:chromeButton;function onGlyphChanged(){chromeIcon.requestPaint()}function onEnabledChanged(){chromeIcon.requestPaint()}}
+            onPaint:{
+                const c=getContext("2d")
+                c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,width,height)
+                const size=chromeButton.emphasis?22:18
+                c.translate((width-size)/2,(height-size)/2);c.scale(size/24,size/24)
+                c.strokeStyle=ink;c.fillStyle=ink;c.globalAlpha=chromeButton.enabled?1:0.43
+                c.lineCap="round";c.lineJoin="round";c.lineWidth=2
+                function segment(x1,y1,x2,y2){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke()}
+                function triangle(x1,y1,x2,y2,x3,y3){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.lineTo(x3,y3);c.closePath();c.fill()}
+                switch(chromeButton.glyph){
+                case "previous":segment(4,5,4,19);triangle(18,5,7,12,18,19);break
+                case "next":triangle(6,5,17,12,6,19);segment(20,5,20,19);break
+                case "play":triangle(7,4,20,12,7,20);break
+                case "pause":c.fillRect(7,5,4,14);c.fillRect(14,5,4,14);break
+                case "minimize":segment(5,16,19,16);break
+                case "maximize":c.strokeRect(5,5,14,14);break
+                case "restore":c.strokeRect(5,8,11,11);c.beginPath();c.moveTo(8,5);c.lineTo(19,5);c.lineTo(19,16);c.stroke();break
+                case "close":segment(6,6,18,18);segment(18,6,6,18);break
+                }
+            }
+        }
     }
     property int smokeTransportDrags:0
     property bool startupModifierProbe:true
@@ -34,9 +97,15 @@ ApplicationWindow {
         }else if(++startupModifierTicks>=12)startupModifierProbe=false
     }
     Timer{interval:80;repeat:true;running:root.startupModifierProbe&&backend.smokeCapture.length===0;onTriggered:root.probeStartupLibraryModifier()}
-    minimumWidth: 840; minimumHeight: 540
+    minimumWidth: Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
+    minimumHeight: Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
     title: "Wapititune · "+(backend.libraryName||"Bibliothèque musicale")
-    color: root.palette.window
+    color: "transparent"
+    background:Rectangle{
+        color:root.palette.window
+        radius:root.windowCornerRadius
+        antialiasing:radius>0
+    }
     onClosing:root.rememberCurrentPosition()
     // Auto only suppresses the local menu after Qt has actually exported it.
     property string menuPreference:"auto"
@@ -1724,6 +1793,27 @@ ApplicationWindow {
     Timer { interval: 80; repeat: true; running: backend.busy; onTriggered: backend.poll() }
     Timer { id: debounce; interval: 120; repeat: false; onTriggered: backend.search(searchBox.text) }
     Timer{
+        id:customItlSmoke;interval:200;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="itl-custom-empty"
+        property int phase:0
+        property int attempts:0
+        property var scenario:({})
+        onTriggered:{
+            if(++attempts>150){stop();Qt.exit(250);return}
+            if(phase===0){
+                if(!libraryChooser.opened)return
+                scenario=JSON.parse(backend.smokeFolderChoice())
+                libraryChooser.close();backend.createCustomEmptyItl(scenario.directory);phase=1
+            }else if(phase===1&&!backend.busy){
+                if(!root.initialOwnedEmpty){backend.smokeLog("Custom empty state: "+backend.status);Qt.exit(251);return}
+                backend.createItlFromFolder(scenario.source,"");phase=2
+            }else if(phase===2&&!backend.busy){
+                if(!backend.directReadonly||root.trackRows.length!==scenario.expected){backend.smokeLog("Custom fill state: "+backend.status);Qt.exit(252);return}
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:itlCreateSmoke;interval:200;repeat:true
         running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="itl-create"||backend.smokeCaptureMode==="itl-oobe-default")
         property int phase:0
@@ -1875,7 +1965,7 @@ ApplicationWindow {
         onTriggered:{
             if(++retries>35){stop();Qt.exit(232);return}
             if(phase===0){
-                if(!(root.flags&Qt.FramelessWindowHint)||!topWindowGrip.visible||!bottomWindowGrip.visible||!bodyLeftGrip.visible||!bodyRightGrip.visible){stop();Qt.exit(231);return}
+                if(root.windowCornerRadius!==8||!(root.flags&Qt.FramelessWindowHint)||!topWindowGrip.visible||!bottomWindowGrip.visible||!bodyLeftGrip.visible||!bodyRightGrip.visible){stop();Qt.exit(231);return}
                 const spacer=transportSpacerLeft.width>8?transportSpacerLeft:transportSpacerRight
                 const point=spacer.mapToItem(null,spacer.width/2,spacer.height/2)
                 if(spacer.width<=8||!backend.smokeClick(point.x,point.y,0)||root.smokeTransportDrags!==1){stop();Qt.exit(230);return}
@@ -1884,14 +1974,22 @@ ApplicationWindow {
                 phase=1
             }else if(phase===1){
                 if(!root.windowMaximized)return
-                if(topWindowGrip.visible||bottomWindowGrip.visible){stop();Qt.exit(228);return}
+                if(root.windowCornerRadius!==0||topWindowGrip.visible||bottomWindowGrip.visible){stop();Qt.exit(228);return}
                 windowMaximize.clicked();phase=2
             }else if(phase===2){
                 if(root.windowMaximized||!root.windowResizeEnabled)return
                 root.width=900;root.height=600;phase=3
             }else{
-                const closeAt=windowClose.mapToItem(null,windowClose.width,windowClose.height/2)
-                if(closeAt.x>root.width||windowClose.contentItem.width<20||windowMaximize.contentItem.width<20||!topWindowGrip.visible||!bottomWindowGrip.visible){stop();Qt.exit(227);return}
+                const closeX=transportContents.x+windowClose.x+windowClose.width
+                const bottom=chromeFooter.mapToItem(null,0,chromeFooter.height)
+                const center=transportPlay.y+transportPlay.height/2
+                const aligned=[transportPrevious,transportNext,transportVolume,windowMinimize,windowMaximize,windowClose].every(item=>Math.abs(item.y+item.height/2-center)<2)
+                if(root.windowCornerRadius!==8||!aligned||bottom.y>root.height||chromeFooter.height<38){stop();Qt.exit(253);return}
+                if(closeX>transportBar.width+0.75||windowClose.contentItem.width<20||windowMaximize.contentItem.width<20||!topWindowGrip.visible||!bottomWindowGrip.visible){
+                    backend.smokeLog("window geometry "+JSON.stringify({rootW:root.width,rootH:root.height,barW:transportBar.width,closeX:closeX,closeW:windowClose.contentItem.width,maxW:windowMaximize.contentItem.width,resize:root.windowResizeEnabled,top:topWindowGrip.visible,bottom:bottomWindowGrip.visible}))
+                    if(retries<30)return
+                    stop();backend.captureSmoke();Qt.exit(227);return
+                }
                 stop();root.endSmoke()
             }
         }
@@ -1910,7 +2008,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode.indexOf("direct-itl")===0){
@@ -1936,6 +2034,8 @@ ApplicationWindow {
                 if(!backend.smokeUrlDrop(p.x,p.y,urls,false)||backend.busy||backend.appendReport.length){Qt.exit(223);return}
                 if(!backend.smokeUrlDrop(p.x,p.y,urls,true)){Qt.exit(222);return}
                 externalDropSmoke.start()
+            }else if(backend.smokeCaptureMode==="thumbnail-queue"){
+                root.width=1363;root.height=795;root.browse("albums","Albums");thumbnailQueueSmoke.start()
             }else if(backend.smokeCaptureMode==="window-chrome"){
                 windowChromeSmoke.start()
             }else if(backend.smokeCaptureMode==="folder-source-selection"||backend.smokeCaptureMode==="folder-source-import"){
@@ -2806,6 +2906,49 @@ ApplicationWindow {
         capturePopup.start()
     }}
     Timer{
+        id:thumbnailQueueSmoke;interval:120;repeat:true
+        property int phase:0
+        property int ticks:0
+        property int offset:0
+        property string firstKey:""
+        function visibleLoaded(){
+            let n=0,ready=0
+            for(let i=0;i<root.facetRows.length;i++){
+                const tile=facetGrid.itemAtIndex(i)
+                if(tile&&tile.inViewport){n++;if(tile.coverImage.status===Image.Ready)ready++}
+            }
+            return n>0&&n===ready
+        }
+        onTriggered:{
+            if(++ticks>450){console.error("thumbnail queue timeout",phase,offset,Object.keys(root.albumThumbs).length);stop();Qt.exit(254);return}
+            if(!facetGrid.visible||!root.facetRows.length)return
+            if(phase===0){
+                if(root.facetRows.length!==100){Qt.exit(255);return}
+                firstKey="album:"+root.facetRows[0].representative
+                root.facetRows.forEach(row=>backend.requestAlbumThumbnail(row.representative))
+                facetGrid.positionViewAtIndex(97,GridView.Beginning)
+                phase=1;return
+            }
+            if(phase===1){
+                if(!visibleLoaded())return
+                phase=2;offset=0
+            }
+            if(phase===2||phase===3){
+                if(backend.thumbsPending)return
+                if(offset<root.facetRows.length){
+                    for(const r of root.facetRows.slice(offset,offset+16))backend.requestAlbumThumbnail(r.representative)
+                    offset+=16;return
+                }
+                if(phase===2){backend.next();phase=3;offset=0;facetGrid.positionViewAtBeginning();return}
+                if(Object.prototype.hasOwnProperty.call(root.albumThumbs,firstKey)){Qt.exit(249);return}
+                backend.previous();facetGrid.positionViewAtBeginning();phase=4;return
+            }
+            if(phase===4&&visibleLoaded()&&Object.prototype.hasOwnProperty.call(root.albumThumbs,firstKey)){
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:albumCaptionSmoke;interval:120;repeat:true;property int ticks:0;property bool geometryChecked:false;property int readyTicks:0
         onTriggered:{
             ticks++
@@ -3125,17 +3268,30 @@ ApplicationWindow {
             }
             GridLayout{
                 columns:2;Layout.fillWidth:true
-                Button{text:"Créer un ITL expérimental…";Layout.fillWidth:true;onClicked:{libraryChooser.close();experimentalItlSource.open()}}
-                Button{text:"Ouvrir une autre…";Layout.fillWidth:true;onClicked:{libraryChooser.close();catalogPicker.open()}}
-                Button{text:"Créer une bibliothèque vide…";Layout.fillWidth:true;onClicked:{libraryChooser.close();newLibraryDialog.open()}}
-                Button{text:"Importer un dossier…";Layout.fillWidth:true;onClicked:{libraryChooser.close();folderPicker.open()}}
-                Button{text:"Importer XML…";Layout.fillWidth:true;onClicked:{libraryChooser.close();xmlPicker.open()}}
-                Button{text:"Ouvrir ITL directement…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlPicker.open()}}
-                Button{text:"Ouvrir un dossier iTunes…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlFolderPicker.open()}}
+                Button{text:"Choisir un fichier ITL…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlPicker.open()}}
+                Button{text:"Choisir un dossier iTunes…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlFolderPicker.open()}}
+                Button{text:"Créer une bibliothèque…";Layout.fillWidth:true;highlighted:true;onClicked:{libraryChooser.close();customItlDirectory.open()}}
                 Button{text:"Annuler";Layout.fillWidth:true;onClicked:{libraryChooser.close();backend.dismissLibraryChooser()}}
+            }
+            Button{
+                text:"Importer / anciens aperçus…";Layout.fillWidth:true
+                onClicked:legacyLibraryMenu.popup()
+                Menu{
+                    id:legacyLibraryMenu
+                    MenuItem{text:"Importer une bibliothèque XML…";onTriggered:{libraryChooser.close();xmlPicker.open()}}
+                    MenuItem{text:"Importer une copie ITL dans un index…";onTriggered:{libraryChooser.close();itlPicker.open()}}
+                    MenuItem{text:"Ouvrir un ancien aperçu SQLite…";onTriggered:{libraryChooser.close();catalogPicker.open()}}
+                    MenuItem{text:"Créer un ancien catalogue SQLite (test)…";onTriggered:{libraryChooser.close();newLibraryDialog.open()}}
+                    MenuItem{text:"Importer un dossier dans un ancien aperçu SQLite…";onTriggered:{libraryChooser.close();folderPicker.open()}}
+                }
             }
             Label{text:"Chaque bibliothèque a son propre catalogue. Les fichiers audio et les bibliothèques d’origine restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
         }
+    }
+    FolderDialog{
+        id:customItlDirectory
+        title:"Choisir le dossier de la nouvelle bibliothèque"
+        onAccepted:{backend.createCustomEmptyItl(selectedFolder.toString());root.deviceView=false}
     }
     Dialog{
         id:newLibraryDialog;anchors.centerIn:parent;modal:true;width:Math.min(480,root.width-30);title:"Créer une bibliothèque vide"
@@ -3415,6 +3571,10 @@ ApplicationWindow {
         ToolBar {
         id:transportBar; anchors.top:parent.top;width:parent.width;height:implicitHeight
         implicitHeight: 62
+        // Only these two chrome surfaces touch the physical window corners.
+        // Their matching rounded backgrounds leave the alpha corners clear;
+        // middle content remains rectangular over the window background.
+        background:Rectangle{color:root.palette.button;radius:root.windowCornerRadius;antialiasing:radius>0}
         MouseArea {
             id:transportDragArea;anchors.fill:parent;acceptedButtons:Qt.LeftButton
             // Behind the controls: buttons, search, seek and volume retain
@@ -3426,11 +3586,17 @@ ApplicationWindow {
             id:transportContents
             anchors.fill: parent; anchors.margins: 6; spacing: root.width<1250?3:6
             ToolButton {id:recoverLocalMenu;text:"☰";visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:"Afficher les menus";ToolTip.text:"Afficher les menus (Ctrl+M)";onClicked:root.menuPreference="window"}
-            ToolButton { text: "⏮"; enabled: root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.stepTrack(-1); ToolTip.text:"Morceau précédent" }
-            ToolButton { text: player.playbackState===MediaPlayer.PlayingState ? "Ⅱ" : "▶"; enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.togglePlay(); ToolTip.text:"Lecture / pause" }
-            ToolButton { text: "⏭"; enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0; onClicked:root.stepTrack(1); ToolTip.text:"Morceau suivant" }
-            Slider { Layout.minimumWidth:50;Layout.preferredWidth:root.width<1000?55:root.width<1250?70:105; from:0; to:1; value:root.masterVolume; onMoved:{root.masterVolume=value;volumeSave.restart()}
-                ToolTip.text:"Volume" }
+            ChromeButton {id:transportPrevious;glyph:"previous";text:"Précédent";Accessible.name:"Morceau précédent";ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(-1)}
+            ChromeButton {id:transportPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:40;emphasis:true;text:"Lecture / pause";Accessible.name:text;ToolTip.text:text;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.togglePlay()}
+            ChromeButton {id:transportNext;glyph:"next";text:"Suivant";Accessible.name:"Morceau suivant";ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(1)}
+            Slider{
+                id:transportVolume;Layout.alignment:Qt.AlignVCenter;Layout.minimumWidth:60;Layout.preferredWidth:root.width<1000?65:root.width<1250?85:112;Layout.preferredHeight:34
+                from:0;to:1;value:root.masterVolume;onMoved:{root.masterVolume=value;volumeSave.restart()}
+                Accessible.name:"Volume";ToolTip.text:Accessible.name
+                background:Rectangle{x:transportVolume.leftPadding;y:transportVolume.topPadding+(transportVolume.availableHeight-height)/2;width:transportVolume.availableWidth;height:5;radius:2.5;color:root.palette.mid
+                    Rectangle{height:parent.height;width:transportVolume.visualPosition*parent.width;radius:parent.radius;color:root.palette.highlight}}
+                handle:Rectangle{x:transportVolume.leftPadding+transportVolume.visualPosition*(transportVolume.availableWidth-width);y:transportVolume.topPadding+(transportVolume.availableHeight-height)/2;width:13;height:13;radius:6.5;color:root.palette.base;border.color:root.palette.mid;border.width:1}
+            }
             Item { id:transportSpacerLeft;Layout.fillWidth: true }
             Rectangle {
                 Layout.minimumWidth:150;Layout.preferredWidth:root.width<1000?180:root.width<1250?220:390; Layout.preferredHeight: 43; Layout.maximumHeight:43; Layout.alignment:Qt.AlignVCenter; radius: 5
@@ -3512,21 +3678,9 @@ ApplicationWindow {
                 Keys.onEscapePressed:{text="";debounce.stop();backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
                 onTextChanged: debounce.restart()
             }
-            ToolButton{
-                id:windowMinimize;text:"−";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
-                Accessible.name:"Réduire la fenêtre";ToolTip.text:"Réduire";onClicked:root.showMinimized()
-                contentItem:Text{text:windowMinimize.text;color:root.palette.buttonText;font.pixelSize:20;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
-            }
-            ToolButton{
-                id:windowMaximize;text:root.windowMaximized?"❐":"□";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
-                Accessible.name:root.windowMaximized?"Restaurer la fenêtre":"Agrandir la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()
-                contentItem:Text{text:windowMaximize.text;color:root.palette.buttonText;font.pixelSize:17;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
-            }
-            ToolButton{
-                id:windowClose;text:"×";padding:0;Layout.preferredWidth:30;Layout.minimumWidth:30;Layout.maximumWidth:30;Layout.preferredHeight:30
-                Accessible.name:"Fermer la fenêtre";ToolTip.text:"Fermer";onClicked:root.close()
-                contentItem:Text{text:windowClose.text;color:root.palette.buttonText;font.pixelSize:23;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
-            }
+            ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:"Réduire";Accessible.name:"Réduire la fenêtre";ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
+            ChromeButton{id:windowMaximize;glyph:root.windowMaximized?"restore":"maximize";targetSize:32;text:root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
+            ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:"Fermer";Accessible.name:"Fermer la fenêtre";ToolTip.text:Accessible.name;onClicked:root.close()}
         }
     }
         ResizeGrip{id:topWindowGrip;x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
@@ -3843,11 +3997,16 @@ ApplicationWindow {
                         id:artistAlbumRoot
                         property var entry:parent?parent.itemData:({})
                         anchors.fill:parent;anchors.topMargin:9;anchors.bottomMargin:9;spacing:12
-                        Component.onCompleted:if(entry.representative)backend.requestThumbnail(entry.representative)
-                        Connections{target:backend;function onThumbEpochChanged(){if(entry.representative)backend.requestThumbnail(entry.representative)}}
+                        readonly property string coverKey:"album:"+entry.representative
+                        readonly property bool inViewport:visible&&parent&&parent.parent&&parent.parent.y+height>artistList.contentY&&parent.parent.y<artistList.contentY+artistList.height
+                        // Retry bounded queue capacity and eviction while the tile
+                        // exists; negative results are cached, not retried.
+                        Timer{interval:450;repeat:true;triggeredOnStart:true;running:artistAlbumRoot.inViewport&&!Object.prototype.hasOwnProperty.call(root.albumThumbs,artistAlbumRoot.coverKey)
+                            onTriggered:if(entry.representative)backend.requestAlbumThumbnail(entry.representative)}
+                        Connections{target:backend;function onThumbEpochChanged(){if(entry.representative&&artistAlbumRoot.inViewport)backend.requestAlbumThumbnail(entry.representative)}}
                         Rectangle{
                             Layout.preferredWidth:56;Layout.preferredHeight:56;color:root.palette.alternateBase;clip:true
-                            Image{id:artistCover;anchors.fill:parent;source:root.albumThumbs[artistAlbumRoot.entry.representative]||"";fillMode:Image.PreserveAspectCrop;cache:false}
+                            Image{id:artistCover;anchors.fill:parent;source:root.albumThumbs[artistAlbumRoot.coverKey]||"";fillMode:Image.PreserveAspectCrop;cache:false}
                             Label{anchors.centerIn:parent;text:"◉";visible:artistCover.status!==Image.Ready;color:root.palette.mid}
                         }
                         ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||"Album inconnu";elide:Text.ElideRight;Layout.fillWidth:true}
@@ -3904,13 +4063,21 @@ ApplicationWindow {
                             background:Rectangle{color:facetTile.albumMode?(facetTile.hovered?root.palette.alternateBase:root.palette.base):root.palette.base}
                             Accessible.name:albumMode?(modelData.name+" · "+(modelData.detail||"Artiste inconnu")):modelData.name
                             ToolTip.visible:hovered;ToolTip.delay:700;ToolTip.text:albumMode?(modelData.name+"\n"+(modelData.detail||"Artiste inconnu")):modelData.name
-                            Component.onCompleted:if(albumMode)backend.requestThumbnail(modelData.representative||"")
-                            Connections{target:backend;function onThumbEpochChanged(){if(facetTile.albumMode)backend.requestThumbnail(modelData.representative||"")}}
+                            readonly property string coverKey:"album:"+String(modelData.representative||"")
+                            readonly property bool inViewport:visible&&y+height>facetGrid.contentY&&y<facetGrid.contentY+facetGrid.height
+                            // Queue full/evicted is different from a resolved
+                            // negative result. Only visible tiles retry.
+                            Timer{interval:300;repeat:true;triggeredOnStart:true
+                                running:facetTile.albumMode&&facetTile.inViewport&&!Object.prototype.hasOwnProperty.call(root.albumThumbs,facetTile.coverKey)
+                                onTriggered:backend.requestAlbumThumbnail(modelData.representative||"")
+                            }
+                            onInViewportChanged:if(inViewport&&albumMode)backend.requestAlbumThumbnail(modelData.representative||"")
+                            Connections{target:backend;function onThumbEpochChanged(){if(facetTile.albumMode&&facetTile.inViewport)backend.requestAlbumThumbnail(modelData.representative||"")}}
                             contentItem:Column {
                                 spacing:facetTile.albumMode?2:6
                                 Rectangle {
                                     id:albumCoverRect;width:facetTile.albumMode?parent.width:134;height:width;radius:2;color:root.palette.alternateBase;clip:true
-                                    Image {id:albumArt;anchors.fill:parent;source:facetTile.albumMode?(root.albumThumbs[modelData.representative]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                                    Image {id:albumArt;anchors.fill:parent;source:facetTile.albumMode?(root.albumThumbs[facetTile.coverKey]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
                                     Label {anchors.centerIn:parent;visible:albumArt.status!==Image.Ready;text:backend.mediaCategory==="artists"?"♙":facetTile.albumMode?"◉":"♫";font.pixelSize:42;color:root.palette.mid}
                                 }
                                 Item{width:parent.width;height:4;visible:facetTile.albumMode}
@@ -4334,16 +4501,18 @@ ApplicationWindow {
     ResizeGrip{id:bodyRightGrip;anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;width:5;resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
     footer: ToolBar {
         id:chromeFooter
+        background:Rectangle{color:root.palette.button;radius:root.windowCornerRadius;antialiasing:radius>0}
+        implicitHeight:Math.max(42,footerContents.implicitHeight+12)
         ResizeGrip{id:bottomWindowGrip;x:8;y:parent.height-5;width:parent.width-16;height:5;resizeEdges:Qt.BottomEdge;cursorShape:Qt.SizeVerCursor}
         ResizeGrip{x:0;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.LeftEdge;cursorShape:Qt.SizeBDiagCursor}
         ResizeGrip{x:parent.width-8;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.RightEdge;cursorShape:Qt.SizeFDiagCursor}
         ResizeGrip{x:0;y:0;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.LeftEdge;cursorShape:Qt.SizeHorCursor}
         ResizeGrip{x:parent.width-5;y:0;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
         RowLayout {
-            anchors.fill: parent; anchors.margins: 8; spacing: 10
+            id:footerContents;anchors.fill: parent; anchors.leftMargin:8;anchors.rightMargin:8;anchors.topMargin:6;anchors.bottomMargin:6;spacing:10
             BusyIndicator { running: backend.busy; visible: backend.busy; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
             Label {Layout.fillWidth:true;text:backend.status;elide:Text.ElideRight;ToolTip.visible:statusHover.hovered;ToolTip.text:backend.status;HoverHandler{id:statusHover}}
-            Button { text: "Annuler"; visible: backend.busy; onClicked: backend.cancel() }
+            Button {id:cancelScanButton; text: "Annuler"; visible: backend.busy; onClicked: backend.cancel() }
         }
     }
 }

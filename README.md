@@ -22,7 +22,7 @@ lists the working scope and the evidence/remaining gate.
 | Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop; bounded MP3 fallback recovery | Native Qt synthetic folder/drop/append and byte-preservation tests. Actual earlier read-only collection 31,996 imported, 781 rejected then; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
 | Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty and 19-track ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; historic actual 40k library unverified |
-| Binary ITL write / new ITL master | Experimental independent constructor for new 12.10.11.2 candidates; explicit folder scan in Qt, external media references, direct read-only opening; no in-place production writer | Genuine iTunes accepted independent empty and 2-track candidates with fresh persistent IDs, exact external source references and A–B–A playlist, plus two mixed tests (MP3/AAC/ALAC/FLAC and MP3/WAV/AIFF/Ogg/Opus) with all tracks and occurrences retained. This is metadata interoperability, not playback. Rust synthetic 40k creation/read-back: 6.614s debug, 3,643,449 bytes; Qt scan of eight silent fixtures: all recognized, unchanged source SHA-256. Earlier corrected append re-export retained 19/19 track, 12/12 playlist PIDs; numeric IDs/Normalization may differ. Historic files, all metadata fields, crash recovery, actual Apple-device synchronization and permanent ITL master edits not certified. |
+| Binary ITL write / new ITL master | Experimental independent 12.10.11.2 constructor, new-file scan and new-copy repair of its earlier shared-string-table bug; no general in-place writer | Genuine iTunes accepted empty and mixed-format synthetic candidates, then 24 shuffled multi-artist/album tracks with exact metadata, PIDs and repeated playlist items after correction. Private 32,755-track corrected-copy re-export: all track PIDs, locations and core metadata matched, 74 comments normalized/truncated by native XML, Date Added +5h in Wine; all 11 exposed playlist memberships exact. Rust synthetic 40k build/read-back 6.614s debug. Full historical version coverage, general in-place edits, recovery and Apple device sync not certified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
 | Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
 | KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
@@ -95,6 +95,22 @@ The scan reports progress and cancellation before publication; an existing ITL
 is never overwritten. Recognized but unvalidated formats block creation with
 counts. Scanner failures and omitted metadata fields are reported separately,
 so a generated preview must not be assumed to contain every original item.
+A later large genuine-iTunes metadata round-trip exposed a shared string
+table that the first independent constructor had numbered separately. The
+corrected constructor uses shared native artist/album-artist/composer and
+album/association intern tables and album-artist reference graph. A separate,
+version-gated repair can produce a new copy of a known generated candidate
+without rescanning media or changing its library/track/playlist identities
+or projected metadata. A private real-sized 32,755-track candidate was
+independently exported by genuine iTunes: 32,755 track PIDs, locations, titles,
+artists, albums, album artists, genres, composers, kinds and numeric fields
+matched. The 11 exported system playlist PIDs and memberships matched; three
+empty internal categories were omitted. Native XML normalized whitespace or
+truncated 69 comments and replaced invalid XML control characters in five;
+the original comment strings remain in the ITL. Date Added export differs
+by five hours in the tested Wine timezone. Neither issue was arbitrarily
+rewritten. Earlier generated candidates are not fully interoperable until
+repaired; do not overwrite original libraries.
 The current laboratory scope validates MP3, AAC/ALAC in MP4, FLAC, WAV, AIFF,
 Vorbis and Opus metadata records, not all possible containers or codec variants.
 No arbitrary ITL version or native playback promise is made. The resulting ITL
@@ -104,6 +120,27 @@ master. In-place edits and syncing remain blocked. For scripted tests only:
 ```sh
 rockdock create-itl-experimental SOURCE_MUSIC_FOLDER NEW_SEPARATE_FOLDER/library.itl
 ```
+
+### Desktop presentation and album artwork
+
+The Qt window uses native compositor moves/resizes, rounded alpha corners
+when windowed, square corners when maximized, and explicit work-area sizing
+and footer height. If KF6 KWindowSystem development files are available,
+the build also uses its public compositor shadow API; otherwise an unobtrusive
+palette outline is used. Set `WAPITITUNE_KDE_SHADOW=0` to build without this
+optional dependency. The Wayland desktop-file app ID is
+`io.github.radio0but.Wapititune`; the original SVG and matching freedesktop
+entry are provided as resources and included in private test bundles. They
+are not automatically installed into a user's desktop environment.
+
+Album thumbnails use a bounded queue, visible-tile retries and a bounded
+128-entry recency cache; resolved missing images are distinct from unattempted
+requests. If a representative track has no cover, the album view may check
+up to 12 additional tracks from the exact same identified album/album artist,
+without scanning the whole collection. Unknown albums are never combined.
+Embedded valid JPEG/PNG and local named sidecar images are read without
+modification. Native iTunes proprietary artwork-cache ingestion remains
+unverified and separate from embedded/sidecar support.
 
 ## Existing iTunes folders and future ITL storage
 

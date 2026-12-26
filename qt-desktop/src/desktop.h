@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#pragma once
+#ifndef WAPITITUNE_DESKTOP_H
+#define WAPITITUNE_DESKTOP_H
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QQuickWindow>
+#include <QIcon>
+#include <QPlatformSurfaceEvent>
+#include <cmath>
+#include <algorithm>
+#ifdef WAPITITUNE_KDE_SHADOW
+#include <KWindowShadow>
+#endif
 #include <QClipboard>
 #include <QQmlApplicationEngine>
 #include <QDesktopServices>
@@ -55,6 +64,83 @@ inline QString test_offscreen_clipboard_text() {
 
 // The embedded qrc root is synchronously loaded. Fail rather than leaving an
 // invisible event loop alive if QML has a syntax/module/startup error.
+// Request an alpha surface before any QQuickWindow is constructed. The
+// compositor handles the transparent corners; no shape masks or manual
+// window positioning are required, and resize hit targets remain intact.
+// Wayland app-id must match the installed freedesktop desktop-entry
+// basename. The resource icon supplies the Qt/Awayland fallback too.
+inline void set_wapititune_application_identity(){
+    QCoreApplication::setApplicationName("Wapititune");
+    QGuiApplication::setApplicationDisplayName("Wapititune");
+    QGuiApplication::setDesktopFileName("io.github.radio0but.Wapititune");
+    QGuiApplication::setWindowIcon(QIcon(":/wapititune/icons/app.svg"));
+}
+inline void enable_window_alpha(){QQuickWindow::setDefaultAlphaBuffer(true);}
+
+// Native optional KDE/Wayland/X11 compositor shadow, outside the window
+// surface (so it cannot consume layout space or intercept mouse input).
+#ifdef WAPITITUNE_KDE_SHADOW
+class WapitituneNativeShadow final : public QObject {
+    QWindow* target;
+    KWindowShadow* shadow;
+    static constexpr int pad=14, radius=8, extent=pad+radius;
+    static KWindowShadowTile::Ptr makeTile(bool corner,int flipX,int flipY,bool vertical){
+        const int w=corner||vertical?extent:1;
+        const int h=corner||!vertical?extent:1;
+        QImage image(w,h,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            const double px=flipX? w-1-x:x, py=flipY?h-1-y:y;
+            const double distance=corner?std::max(0.0,std::hypot(extent-0.5-px,extent-0.5-py)-radius)
+                :std::max(0.0,pad-0.5-(vertical?px:py));
+            const int alpha=int(108.0*std::exp(-distance*distance/(2*5.0*5.0)));
+            image.setPixelColor(x,y,QColor(0,0,0,alpha));
+        }
+        auto tile=KWindowShadowTile::Ptr::create();tile->setImage(image);return tile;
+    }
+public:
+    explicit WapitituneNativeShadow(QWindow* w):QObject(w),target(w),shadow(new KWindowShadow(this)){
+        setObjectName("WapitituneNativeShadow");
+        shadow->setWindow(target);
+        shadow->setPadding(QMargins(pad,pad,pad,pad));
+        shadow->setTopLeftTile(makeTile(true,0,0,false));
+        shadow->setTopRightTile(makeTile(true,1,0,false));
+        shadow->setBottomLeftTile(makeTile(true,0,1,false));
+        shadow->setBottomRightTile(makeTile(true,1,1,false));
+        shadow->setTopTile(makeTile(false,0,0,false));
+        shadow->setBottomTile(makeTile(false,0,1,false));
+        shadow->setLeftTile(makeTile(false,0,0,true));
+        shadow->setRightTile(makeTile(false,1,0,true));
+        target->installEventFilter(this);
+    }
+    bool update(){
+        const bool normal=target->isVisible()&&target->visibility()==QWindow::Windowed;
+        if(!normal){if(shadow->isCreated())shadow->destroy();return false;}
+        return shadow->isCreated()||shadow->create();
+    }
+protected:
+    bool eventFilter(QObject* watched,QEvent* event) override{
+        if(watched==target&&event->type()==QEvent::PlatformSurface){
+            auto *e=static_cast<QPlatformSurfaceEvent*>(event);
+            if(e->surfaceEventType()==QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed&&shadow->isCreated())shadow->destroy();
+        }
+        return QObject::eventFilter(watched,event);
+    }
+};
+#endif
+inline bool refresh_native_shadow(){
+#ifdef WAPITITUNE_KDE_SHADOW
+    for(auto* window:QGuiApplication::topLevelWindows()){
+        if(!qobject_cast<QQuickWindow*>(window)||!window->title().startsWith("Wapititune"))continue;
+        // No private Qt ABI, no manually enlarged transparent hitbox. A
+        // compositor without the KDE protocol simply returns false.
+        auto* holder=window->findChild<QObject*>("WapitituneNativeShadow",Qt::FindDirectChildrenOnly);
+        auto* manager=holder?static_cast<WapitituneNativeShadow*>(holder):new WapitituneNativeShadow(window);
+        return manager->update();
+    }
+#endif
+    return false;
+}
+
 inline bool load_qml_checked(QQmlApplicationEngine& engine, const QUrl& url) {
     engine.load(url);
     return !engine.rootObjects().isEmpty();
@@ -79,3 +165,5 @@ inline bool native_menu_exported() {
         if (bus.objectRegisteredAt(QString("/MenuBar/%1").arg(i))) return true;
     return false;
 }
+
+#endif // WAPITITUNE_DESKTOP_H

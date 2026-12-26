@@ -2123,6 +2123,25 @@ pub fn artwork_data_uri_cached(path:&Path,id:&str,cache:&mut SidecarCache)->Resu
     let Some(data)=get_artwork_cached(path,id,cache)?else{return Ok(String::new())};
     Ok(format!("data:{};base64,{}",art_dimensions(&data)?,base64_art(&data)))
 }
+/// Album artwork only: keep track-specific edits separate, and try a
+/// bounded number of additional tracks in the same identified album when
+/// the representative lacks artwork. Never mix unrelated unknown albums.
+pub fn album_artwork_data_uri_cached(path:&Path,representative:&str,cache:&mut SidecarCache)->Result<String,String>{
+    let direct=artwork_data_uri_cached(path,representative,cache).unwrap_or_default();
+    if !direct.is_empty(){return Ok(direct)}
+    let db=Db::open(path,1)?;verify_catalog(&db)?;
+    let group=db.prepare(r#"SELECT album,COALESCE(NULLIF(json_extract(raw,'$."Album Artist"'),''),artist) FROM tracks WHERE track_id=?"#)?.run(&[representative],2)?;
+    let Some(group)=group.first()else{return Ok(String::new())};
+    if group[0].is_empty(){return Ok(String::new())}
+    let sql=format!(r#"SELECT t.track_id FROM tracks t WHERE album=? AND COALESCE(NULLIF(json_extract(raw,'$."Album Artist"'),''),artist)=? AND track_id<>? AND {} ORDER BY CAST(COALESCE(json_extract(raw,'$."Disc Number"'),0) AS INTEGER),CAST(COALESCE(json_extract(raw,'$."Track Number"'),0) AS INTEGER),CAST(track_id AS INTEGER) LIMIT 12"#,active_clause(&db,"t.track_id")?);
+    let candidates=db.prepare(&sql)?.run(&[&group[0],&group[1],representative],1)?;
+    for row in candidates{
+        if let Ok(art)=artwork_data_uri_cached(path,&row[0],cache){
+            if !art.is_empty(){return Ok(art)}
+        }
+    }
+    Ok(String::new())
+}
 pub fn artwork_data_uri(path:&Path,id:&str)->Result<String,String>{
     artwork_data_uri_cached(path,id,&mut SidecarCache::default())
 }

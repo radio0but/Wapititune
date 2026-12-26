@@ -55,6 +55,16 @@ pub fn wrap_1210_candidate_experimental(mut header:[u8;ENVELOPE_LENGTH],inner:&[
     let mut out=Vec::with_capacity(len as usize);out.extend_from_slice(&header);out.extend_from_slice(&payload);Ok(out)
 }
 
+/// Laboratory-only raw payload extraction for version-gated repair of a
+/// separately copied constructor candidate. Does not modify input bytes.
+pub fn unwrap_1210_candidate_experimental(raw:&[u8])->Result<([u8;ENVELOPE_LENGTH],Vec<u8>)>{
+    let header=EnvelopeHeader::parse(raw)?;
+    if header.version()!="12.10.11.2"||header.envelope_length()!=144||header.max_crypt_size()!=102_400||header.file_length() as usize!=raw.len(){
+        return Err(ItlError::Parse{offset:0,message:"Unsupported repair envelope".into()})
+    }
+    Ok((*header.as_bytes(),crypto::decrypt_payload(&raw[ENVELOPE_LENGTH..],header.max_crypt_size())?))
+}
+
 /// Handle to a parsed iTunes Library.itl file.
 ///
 /// Provides access to tracks, playlists, albums, artists, and library

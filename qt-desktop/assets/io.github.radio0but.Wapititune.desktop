@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Wapititune
+GenericName=Music Library
+GenericName[fr]=Bibliothèque musicale
+Comment=Local music and playlist library for Linux
+Comment[fr]=Bibliothèque musicale et listes de lecture locales pour Linux
+Exec=rockdock gui
+Icon=io.github.radio0but.Wapititune
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupNotify=true
+StartupWMClass=Wapititune

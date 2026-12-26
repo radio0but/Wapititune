@@ -3,6 +3,8 @@ mod backend;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 fn main() {
     let mut app = QGuiApplication::new();
+    backend::qobject::enable_window_alpha();
+    backend::qobject::set_wapititune_application_identity();
     let mut engine = QQmlApplicationEngine::new();
     let loaded=engine.as_mut().is_some_and(|engine|backend::qobject::load_qml_checked(engine,&QUrl::from(
         "qrc:/qt/qml/life/rockdock/desktop/qml/main.qml",

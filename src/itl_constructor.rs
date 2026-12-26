@@ -53,7 +53,16 @@ fn text(kind:u32,intern:u32,value:&str,uri:bool)->Vec<u8>{
 }
 #[derive(Default)]
 struct Interns(HashMap<u32,HashMap<String,u32>>);
-impl Interns{fn id(&mut self,kind:u32,v:&str)->u32{let m=self.0.entry(kind).or_default();let n=m.len() as u32+1;*m.entry(v.to_owned()).or_insert(n)}}
+impl Interns{
+    fn id(&mut self,kind:u32,v:&str)->u32{
+        // Native iTunes shares the text table between tracks and their
+        // album/artist association records. Separate fresh numbering for
+        // each mhoh subtype is invalid when order differs.
+        let namespace=match kind{0x12c=>3,0x190=>4,0x12d|0x12e|0x1b|0xc=>4,_=>kind};
+        let m=self.0.entry(namespace).or_default();let n=m.len() as u32+1;
+        *m.entry(v.to_owned()).or_insert(n)
+    }
+}
 struct Pids{random:fs::File,used:HashSet<u64>}
 impl Pids{
     fn new()->Result<Self,String>{Ok(Self{random:fs::File::open("/dev/urandom").map_err(|e|e.to_string())?,used:HashSet::new()})}
@@ -78,7 +87,7 @@ fn playlist(pid:u64,numeric:u32,title:&str,flags:u32,dist:u32,intern:u32,date:u3
 fn track(spec:&TrackSpec,id:u32,pid:u64,album:u32,artist:u32,secondary:u32,date:u32,interns:&mut Interns)->Result<Vec<u8>,String>{
     let fmt=format(&spec.format).ok_or("Unsupported reference format; constructor refused")?;
     let mut fields=vec![];
-    for (k,v) in [(2,spec.name.as_str()),(4,&spec.artist),(3,&spec.album),(6,fmt.kind),(5,&spec.genre),(0x1b,&spec.album_artist),(0xc,&spec.composer),(8,&spec.comments)]{
+    for (k,v) in [(2,spec.name.as_str()),(4,&spec.artist),(0x1b,&spec.album_artist),(3,&spec.album),(5,&spec.genre),(6,fmt.kind),(0xc,&spec.composer),(8,&spec.comments)]{
         if !v.is_empty(){fields.push(text(k,interns.id(k,v),v,false))}
     }
     fields.push(text(0xd,1,&spec.native_path,false));fields.push(text(0xb,2,&spec.location,true));
@@ -116,17 +125,20 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
     let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
     let mut numeric=150u32;let mut next=||{numeric+=1;numeric};
     let mut track_ids=HashMap::new();for t in &spec.tracks{track_ids.insert(t.source_id,next());}
-    let mut albums:BTreeMap<(String,String),(u32,u64)>=BTreeMap::new();let mut artists:BTreeMap<String,(u32,u64)>=BTreeMap::new();
+    let mut albums:BTreeMap<(String,String),(u32,u64)>=BTreeMap::new();let mut artists:BTreeMap<String,(u32,u64)>=BTreeMap::new();let mut explicit_album_artists=HashSet::new();
     for t in &spec.tracks{
         let album_artist=if t.album_artist.is_empty(){&t.artist}else{&t.album_artist};
         let k=(t.album.clone(),album_artist.clone());
+        if !t.album_artist.is_empty(){explicit_album_artists.insert(k.clone());}
         if !albums.contains_key(&k){albums.insert(k,(next(),pids.create()?));}
-        if !artists.contains_key(&t.artist){artists.insert(t.artist.clone(),(next(),pids.create()?));}
+        if !artists.contains_key(album_artist){artists.insert(album_artist.clone(),(next(),pids.create()?));}
     }
     let mut interns=Interns::default();
     let mut album_section=master(b"mlah",92,albums.len() as u32);put(&mut album_section,12,1);
     for ((name,artist),(id,pid)) in &albums{
-        album_section.extend(association(b"miah",88,*id,*pid,vec![text(0x12c,interns.id(0x12c,name),name,false),text(0x12d,interns.id(0x12d,artist),artist,false)],0x10002));
+        let mut fields=vec![text(0x12c,interns.id(0x12c,name),name,false),text(0x12d,interns.id(0x12d,artist),artist,false)];
+        if explicit_album_artists.contains(&(name.clone(),artist.clone())){fields.push(text(0x12e,interns.id(0x12e,artist),artist,false));}
+        album_section.extend(association(b"miah",88,*id,*pid,fields,0x10002));
     }
     let mut artist_section=master(b"mlih",100,artists.len() as u32);
     for (name,(id,pid)) in &artists{artist_section.extend(association(b"miih",100,*id,*pid,vec![text(0x190,interns.id(0x190,name),name,false)],2));}
@@ -135,7 +147,7 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
     for (t,pid) in spec.tracks.iter().zip(assigned){
         let k=(t.album.clone(),if t.album_artist.is_empty(){t.artist.clone()}else{t.album_artist.clone()});
         let id=track_ids[&t.source_id];let secondary=next();
-        track_section.extend(track(t,id,pid,albums[&k].0,artists[&t.artist].0,secondary,date,&mut interns)?);
+        track_section.extend(track(t,id,pid,albums[&k].0,artists[&k.1].0,secondary,date,&mut interns)?);
         track_report.push(json!({"source_id":t.source_id,"track_id":id,"persistent_id":format!("{pid:016X}"),"location":t.location}));
     }
     let mut lists=master(b"mlph",92,(SYSTEM.len()+spec.playlists.len()) as u32);
@@ -209,6 +221,12 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
         let row=&parsed["Tracks"][&id];
         if row["Persistent ID"]!=r["persistent_id"]||!same_reference(&row["Location"],&t.location)||row["Name"]!=t.name||row["Size"]!=t.size||row["Total Time"]!=t.duration {
             return Err(format!("Read-back track identity/location/name/size/duration differs (source ID {})",t.source_id))
+        }
+        for (field,expected) in [("Artist",&t.artist),("Album",&t.album),("Album Artist",&t.album_artist),("Genre",&t.genre),("Composer",&t.composer),("Comments",&t.comments)]{
+            if row[field].as_str().unwrap_or("")!=expected{return Err(format!("Read-back {field} differs (source ID {})",t.source_id))}
+        }
+        for (field,expected) in [("Year",u64::from(t.year)),("Track Number",u64::from(t.track)),("Track Count",u64::from(t.track_count)),("Disc Number",u64::from(t.disc)),("Disc Count",u64::from(t.disc_count)),("Play Count",u64::from(t.play_count)),("Rating",u64::from(t.rating))]{
+            if row[field].as_u64().unwrap_or(0)!=expected{return Err(format!("Read-back {field} differs (source ID {})",t.source_id))}
         }
     }
     for r in report["playlists"].as_array().ok_or("Missing list report")?{
@@ -344,6 +362,13 @@ pub fn is_owned_empty(dest:&Path)->bool{owned_empty_pid(dest).is_ok()}
 pub fn open_or_create_default_empty()->Result<std::path::PathBuf,String>{
     let dest=crate::itunes_folder::default_itl_path()?;
     if fs::symlink_metadata(&dest).is_ok(){return Ok(dest)}
+    create_empty_at(&dest)
+}
+/// Explicit custom-library creation. Existing files are never opened as new,
+/// overwritten or touched; the caller may choose Open separately.
+pub fn create_empty_at(dest:&Path)->Result<std::path::PathBuf,String>{
+    if dest.extension().and_then(|s|s.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("New .itl file required".into())}
+    if fs::symlink_metadata(dest).is_ok(){return Err("That ITL already exists; open it or use a different folder".into())}
     let parent=dest.parent().ok_or("Missing library folder")?;
     let mut created=Vec::new();
     let result=(||{
@@ -355,7 +380,7 @@ pub fn open_or_create_default_empty()->Result<std::path::PathBuf,String>{
         let v=json!({"sha256":file_hash(&dest)?,"library_persistent_id":report["library_persistent_id"]});
         let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(marker(&dest)).map_err(|e|e.to_string())?;
         f.write_all(v.to_string().as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
-        Ok(dest.clone())
+        Ok(dest.to_owned())
     })();
     if result.is_err()&&!dest.exists(){for p in created.iter().rev(){let _=fs::remove_dir(p);}}
     result
@@ -395,4 +420,220 @@ pub fn fill_owned_default(source:&Path,dest:&Path,cancel:&std::sync::atomic::Ato
         if file_hash(dest).ok().as_deref()==Some(old_hash.as_str()){let _=fs::remove_file(&candidate);}
     }
     result
+}
+
+
+// Strict raw edit of our own synthesized 12.10.11.2 graph, not a generic
+// native iTunes editor. Preserve every track and playlist record except
+// the known shared intern/artist-reference fields; no metadata reconstruction.
+fn get32(b:&[u8],o:usize)->Result<u32,String>{b.get(o..o+4).and_then(|v|v.try_into().ok()).map(u32::from_le_bytes).ok_or("Truncated record".into())}
+fn get64(b:&[u8],o:usize)->Result<u64,String>{b.get(o..o+8).and_then(|v|v.try_into().ok()).map(u64::from_le_bytes).ok_or("Truncated record".into())}
+fn split_records(body:&[u8],master_tag:&[u8;4],master_size:usize,tag:&[u8;4],record_size:usize)->Result<(Vec<u8>,Vec<Vec<u8>>),String>{
+    if body.get(..4)!=Some(master_tag)||get32(body,4)? as usize!=master_size{return Err("Unexpected master record".into())}
+    let count=get32(body,8)? as usize;if count>250_000{return Err("Record limit exceeded".into())}
+    let mut at=master_size;let mut records=Vec::with_capacity(count);
+    for _ in 0..count{
+        let header=body.get(at..).ok_or("Missing record")?;
+        if header.get(..4)!=Some(tag)||get32(header,4)? as usize!=record_size{return Err("Unexpected record layout".into())}
+        let len=get32(header,8)? as usize;
+        if len<record_size{return Err("Invalid record length".into())}
+        let end=at.checked_add(len).ok_or("Record overflow")?;
+        records.push(body.get(at..end).ok_or("Truncated record")?.to_vec());at=end;
+    }
+    if at!=body.len(){return Err("Unexpected trailing record bytes".into())}
+    Ok((body[..master_size].to_vec(),records))
+}
+fn join_records(mut master:Vec<u8>,records:Vec<Vec<u8>>)->Vec<u8>{
+    put(&mut master,8,records.len() as u32);for r in records{master.extend(r)}master
+}
+fn field_offsets(record:&[u8],header_size:usize)->Result<(Vec<(usize,u32)>,usize),String>{
+    let count=get32(record,12)? as usize;if count>1024{return Err("Invalid field count".into())}
+    let mut fields=Vec::new();let mut at=header_size;
+    for _ in 0..count{
+        let field=record.get(at..).ok_or("Missing data field")?;
+        if field.get(..4)!=Some(b"mhoh")||get32(field,4)?!=24{return Err("Unsupported data field layout".into())}
+        let len=get32(field,8)? as usize;let kind=get32(field,12)?;
+        if len<24||at.checked_add(len).is_none_or(|end|end>record.len()){return Err("Truncated field".into())}
+        fields.push((at,kind));at+=len;
+    }
+    Ok((fields,at))
+}
+fn field_text(record:&[u8],offset:usize)->Result<String,String>{
+    let len=get32(record,offset+8)? as usize;
+    if len<40{return Err("Truncated text field".into())}
+    let encoding=get32(record,offset+24)?;
+    let n=get32(record,offset+28)? as usize;
+    if n!=len-40{return Err("Unexpected string field length".into())}
+    let bytes=record.get(offset+40..offset+40+n).ok_or("Truncated text")?;
+    match encoding{
+        1 if n%2==0=>String::from_utf16(&bytes.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>()).map_err(|_|"Invalid UTF-16".into()),
+        3 if bytes.is_ascii()=>String::from_utf8(bytes.to_vec()).map_err(|_|"Invalid ASCII".into()),
+        _=>Err("Unexpected constructor string encoding".into())
+    }
+}
+fn text_kind(record:&[u8],fields:&[(usize,u32)],kind:u32)->Result<Option<String>,String>{
+    let mut found=fields.iter().filter(|(_,k)|*k==kind);
+    let v=found.next().map(|(at,_)|field_text(record,*at)).transpose()?;
+    if found.next().is_some(){return Err("Duplicate text field".into())}
+    Ok(v)
+}
+fn patch_interns(record:&mut[u8],fields:&[(usize,u32)],interns:&mut Interns)->Result<usize,String>{
+    let mut changed=0;
+    for (at,kind) in fields{
+        if matches!(kind,3|4|0xc|0x1b|0x12c|0x12d|0x12e|0x190){
+            let v=field_text(record,*at)?;
+            let id=interns.id(*kind,&v);
+            if get32(record,*at+16)?!=id{put(record,*at+16,id);changed+=1;}
+        }
+    }
+    Ok(changed)
+}
+#[derive(Debug)]
+struct RepairTrack{effective_artist:String}
+
+/// Repair ONLY a known Wapititune-generated copy with the shared-intern bug.
+/// Returns corrected bytes, preserving all track/playlist fields, library PID
+/// and track/playlist PIDs. The caller independently validates projection.
+pub fn repair_own_candidate_bytes(raw:&[u8])->Result<(Vec<u8>,Value),String>{
+    let (mut header,inner)=itl_rs::unwrap_1210_candidate_experimental(raw).map_err(|e|e.to_string())?;
+    // Match the exact version and independent-constructor envelope flags.
+    if header[64..68]!=[2,2,0,1]||header[80..84]!=[0,56,1,0]{return Err("Not a recognized independent constructor candidate".into())}
+    let mut sections=BTreeMap::<u32,Vec<u8>>::new();let mut order=Vec::new();let mut at=0;
+    while at<inner.len(){
+        let header=inner.get(at..).ok_or("Missing section")?;
+        if header.get(..4)!=Some(b"msdh")||get32(header,4)?!=96{return Err("Unexpected section layout".into())}
+        let len=get32(header,8)? as usize;let kind=get32(header,12)?;
+        if len<96||at.checked_add(len).is_none_or(|end|end>inner.len()){return Err("Invalid section length".into())}
+        if sections.insert(kind,inner[at+96..at+len].to_vec()).is_some(){return Err("Duplicate constructor section".into())}
+        order.push(kind);at+=len;
+    }
+    if order!=[16,12,9,11,1,13,23,2,14,21,4]{return Err("Unexpected constructor section order".into())}
+    let (track_master,mut tracks)=split_records(&sections[&1],b"mlth",92,b"mith",756)?;
+    let (album_master,mut albums)=split_records(&sections[&9],b"mlah",92,b"miah",88)?;
+    let (artist_master,artists)=split_records(&sections[&11],b"mlih",100,b"miih",100)?;
+    let (_,lists)=split_records(&sections[&2],b"mlph",92,b"miph",3500)?;
+    let mut max_numeric=112u32;let mut pids=Pids::new()?;
+    let libpid=u64::from_be_bytes(header[52..60].try_into().unwrap());
+    if libpid==0{return Err("Invalid library ID".into())}
+    pids.used.insert(libpid);
+    let mut remember_pid=|pid:u64|if pid!=0&&pids.used.insert(pid){Ok(())}else{Err("Nonunique constructor PID".to_owned())};
+    for r in &tracks{max_numeric=max_numeric.max(get32(r,16)?).max(get32(r,500)?);remember_pid(get64(r,128)?)?}
+    for r in albums.iter().chain(artists.iter()){max_numeric=max_numeric.max(get32(r,16)?);remember_pid(get64(r,20)?)?}
+    for r in &lists{
+        max_numeric=max_numeric.max(get32(r,3392)?);remember_pid(get64(r,440)?)?;
+        let (_,mut pos)=field_offsets(r,3500)?;let n=get32(r,16)? as usize;
+        if n>250_000{return Err("Occurrence count limit".into())}
+        for _ in 0..n{
+            if r.get(pos..pos+4)!=Some(b"mtph")||get32(r,pos+4)?!=84||get32(r,pos+8)?!=84{return Err("Unknown occurrence".into())}
+            max_numeric=max_numeric.max(get32(r,pos+16)?).max(get32(r,pos+32)?);remember_pid(get64(r,pos+68)?)?;pos+=84;
+        }
+        if pos!=r.len(){return Err("Unexpected playlist trailing bytes".into())}
+    }
+    let mut interns=Interns::default();let mut info=Vec::with_capacity(tracks.len());let mut groups=BTreeMap::<u32,(String,String,bool)>::new();let mut changes=0usize;
+    for r in &mut tracks{
+        let (fields,end)=field_offsets(r,756)?;if end!=r.len(){return Err("Unexpected track trailing bytes".into())}
+        let a=text_kind(r,&fields,4)?.unwrap_or_default();let aa=text_kind(r,&fields,0x1b)?.unwrap_or_default();
+        let effective=if aa.is_empty(){a}else{aa.clone()};
+        let album=text_kind(r,&fields,3)?.unwrap_or_default();let id=get32(r,220)?;let explicit=!aa.is_empty();
+        if let Some(g)=groups.get_mut(&id){if g.0!=album||g.1!=effective{return Err("Album association groups disagree with track metadata".into())}g.2|=explicit;}
+        else{groups.insert(id,(album.clone(),effective.clone(),explicit));}
+        info.push(RepairTrack{effective_artist:effective});
+        changes+=patch_interns(r,&fields,&mut interns)?;
+    }
+    // Reuse existing artist records/PIDs by exact name; introduce only
+    // missing effective album artists, retire old unreferenced records.
+    let mut existing=BTreeMap::new();
+    for r in artists{
+        let (fields,end)=field_offsets(&r,100)?;
+        if end!=r.len()||fields.len()!=1||fields[0].1!=0x190{return Err("Unexpected generated artist record".into())}
+        let name=text_kind(&r,&fields,0x190)?.ok_or("Missing artist name")?;
+        if existing.insert(name,r).is_some(){return Err("Duplicate artist association".into())}
+    }
+    let before_artist_count=existing.len();
+    let names=info.iter().map(|t|t.effective_artist.clone()).collect::<std::collections::BTreeSet<_>>();
+    let mut artist_ids=BTreeMap::<String,u32>::new();let mut new_artists=Vec::new();let mut new_count=0;
+    for name in names{
+        let mut r=if let Some(r)=existing.remove(&name){r}else{
+            max_numeric=max_numeric.checked_add(1).ok_or("Artist ID overflow")?;
+            new_count+=1;
+            association(b"miih",100,max_numeric,pids.create()?,vec![text(0x190,interns.id(0x190,&name),&name,false)],2)
+        };
+        let (fields,_)=field_offsets(&r,100)?;changes+=patch_interns(&mut r,&fields,&mut interns)?;
+        artist_ids.insert(name,get32(&r,16)?);new_artists.push(r);
+    }
+    let retired=existing.len();
+    let mut artist_refs_changed=0;
+    for (r,t) in tracks.iter_mut().zip(&info){
+        let expected=artist_ids[&t.effective_artist];
+        if get32(r,480)?!=expected{put(r,480,expected);artist_refs_changed+=1;}
+    }
+    let mut observed=HashSet::new();let mut added_album_fields=0;
+    for r in &mut albums{
+        let id=get32(r,16)?;
+        if !observed.insert(id){return Err("Duplicate album association ID".into())}
+        let (fields,end)=field_offsets(r,88)?;if end!=r.len(){return Err("Unexpected album trailing bytes".into())}
+        let group=groups.get(&id).ok_or("Unreferenced album")?;
+        if text_kind(r,&fields,0x12c)?.as_deref()!=Some(group.0.as_str())||text_kind(r,&fields,0x12d)?.as_deref()!=Some(group.1.as_str()){
+            return Err("Album record text disagrees".into())
+        }
+        changes+=patch_interns(r,&fields,&mut interns)?;
+        if group.2&&!fields.iter().any(|(_,k)|*k==0x12e){
+            let n=get32(r,12)?;r.extend(text(0x12e,interns.id(0x12e,&group.1),&group.1,false));
+            let len=r.len() as u32;put(r,8,len);put(r,12,n+1);added_album_fields+=1;
+        }
+    }
+    if observed.len()!=groups.len(){return Err("Unresolved album reference".into())}
+    let corrected_artists=new_artists.len();
+    sections.insert(9,join_records(album_master,albums));sections.insert(11,join_records(artist_master,new_artists));
+    sections.insert(1,join_records(track_master,tracks));
+    let total=sections.values().try_fold(0usize,|n,s|n.checked_add(96+s.len()).ok_or("Section size overflow"))?;
+    let inner_header=sections.get_mut(&16).ok_or("Missing inner header")?;
+    if inner_header.len()!=144||inner_header.get(..4)!=Some(b"mfdh"){return Err("Unexpected inner header layout".into())}
+    put(inner_header,8,(total+144).try_into().map_err(|_|"Total size overflow")?);
+    put(inner_header,84,corrected_artists as u32);header[84..88].copy_from_slice(&(corrected_artists as u32).to_be_bytes());
+    let mut out=Vec::with_capacity(total);
+    for kind in order{out.extend(section(kind,&sections[&kind]))}
+    let corrected=itl_rs::wrap_1210_candidate_experimental(header,&out).map_err(|e|e.to_string())?;
+    Ok((corrected,json!({"library_pid":format!("{libpid:016X}"),"tracks":info.len(),"playlists":lists.len(),"intern_fields_changed":changes,"track_artist_refs_changed":artist_refs_changed,
+        "artist_records_before":before_artist_count,"artist_records_after":corrected_artists,"artist_records_new":new_count,"artist_records_retired":retired,"album_artist_fields_added":added_album_fields})))
+}
+
+/// Write a corrected NEW candidate, preserving input and projection exactly.
+pub fn repair_own_candidate_copy(source:&Path,dest:&Path)->Result<Value,String>{
+    use sha2::{Sha256,Digest};
+    if fs::symlink_metadata(dest).is_ok(){return Err("New repair path already exists".into())}
+    let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(source).map_err(|e|e.to_string())?;
+    let md=f.metadata().map_err(|e|e.to_string())?;if !md.is_file()||md.len()>128*1024*1024{return Err("Invalid repair source".into())}
+    let mut raw=Vec::new();f.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64!=md.len(){return Err("Repair source changed".into())}
+    let before=crate::itl::import_experimental(source)?;
+    let (corrected,mut report)=repair_own_candidate_bytes(&raw)?;
+    let mut ids=Pids::new()?;let stage=dest.with_file_name(format!(".wapititune-repair-{:016x}.itl",ids.create()?));
+    let result=(||{
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&stage).map_err(|e|e.to_string())?;
+        f.write_all(&corrected).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+        let after=crate::itl::import_experimental(&stage)?;
+        for key in ["Library Persistent ID","Application Version","Tracks","Playlists"]{
+            if before[key]!=after[key]{return Err(format!("Repair projected {key} changed; no output"))}
+        }
+        if fs::read(source).map_err(|e|e.to_string())?!=raw{return Err("Original changed during repair; no output".into())}
+        fs::hard_link(&stage,dest).map_err(|e|e.to_string())?;
+        report["source_sha256"]=json!(format!("{:x}",Sha256::digest(&raw)));report["candidate_sha256"]=json!(format!("{:x}",Sha256::digest(&corrected)));
+        report["all_projected_tracks_playlists_unchanged"]=json!(true);Ok(report)
+    })();
+    let _=fs::remove_file(&stage);result
+}
+
+#[cfg(test)]
+mod shared_table_tests {
+    use super::*;
+    #[test]
+    fn album_artist_composer_share_native_interns(){
+        let mut i=Interns::default();
+        assert_eq!(i.id(4,"Z"),i.id(0x190,"Z"));
+        assert_eq!(i.id(0x12d,"Various"),i.id(0x1b,"Various"));
+        assert_eq!(i.id(0x12e,"Various"),i.id(0xc,"Various"));
+        assert_ne!(i.id(4,"Z"),i.id(0x1b,"Various"));
+        assert_eq!(i.id(3,"Album"),i.id(0x12c,"Album"));
+    }
 }

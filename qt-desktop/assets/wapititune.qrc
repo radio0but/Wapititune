@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/wapititune/icons">
+    <file alias="app.svg">wapititune.svg</file>
+  </qresource>
+</RCC>

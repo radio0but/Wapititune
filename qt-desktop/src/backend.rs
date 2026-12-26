@@ -19,6 +19,9 @@ pub mod qobject {
         type QQmlApplicationEngine = cxx_qt_lib::QQmlApplicationEngine;
         include!("cxx-qt-lib/qurl.h");
         type QUrl = cxx_qt_lib::QUrl;
+        fn enable_window_alpha();
+        fn set_wapititune_application_identity();
+        fn refresh_native_shadow()->bool;
         fn load_qml_checked(engine:Pin<&mut QQmlApplicationEngine>,url:&QUrl)->bool;
         fn reveal_local_file(uri:&QString,directory:&QString)->bool;
         fn copy_location_text(text:&QString)->bool;
@@ -109,6 +112,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="parentLocalPath"]
         fn parent_local_path(&self,path:&QString)->QString;
+        #[qinvokable]
+        #[cxx_name="nativeWindowShadow"]
+        fn native_window_shadow(&self)->bool;
         #[qinvokable]
         #[cxx_name="startupLibraryModifier"]
         fn startup_library_modifier(&self)->bool;
@@ -227,6 +233,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "defaultItlLocation"]
         fn default_itl_location(&self)->QString;
+        #[qinvokable]
+        #[cxx_name = "createCustomEmptyItl"]
+        fn create_custom_empty_itl(self:Pin<&mut Self>,directory:&QString);
         #[qinvokable]
         #[cxx_name = "importFolder"]
         fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString);
@@ -409,6 +418,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "requestThumbnail"]
         fn request_thumbnail(self:Pin<&mut Self>,id:&QString);
+        #[qinvokable]
+        #[cxx_name="requestAlbumThumbnail"]
+        fn request_album_thumbnail(self:Pin<&mut Self>,id:&QString);
         #[qinvokable]
         #[cxx_name = "pollThumbnails"]
         fn poll_thumbnails(self:Pin<&mut Self>);
@@ -1424,17 +1436,33 @@ impl qobject::LibraryController {
         })
     }
     pub fn default_itl_location(&self)->QString{
-        let report=match rockdock::itunes_folder::default_itl_path(){
+        let active=self.rust().settings.last_catalog.as_ref().filter(|p|rockdock::itl_constructor::is_owned_empty(p)).cloned();
+        let resolved=active.map(Ok).unwrap_or_else(rockdock::itunes_folder::default_itl_path);
+        let report=match resolved{
             Ok(p)=>serde_json::json!({"path":p.to_string_lossy(),"exists":std::fs::symlink_metadata(&p).is_ok(),"fillable":rockdock::itl_constructor::is_owned_empty(&p),"active":self.rust().settings.last_catalog.as_ref()==Some(&p)}),
             Err(e)=>serde_json::json!({"error":e})
         };q(&report.to_string())
     }
+    pub fn create_custom_empty_itl(self:Pin<&mut Self>,directory:&QString){
+        let directory=local_path(directory);
+        self.start(move|cancel,_|{
+            if cancel.load(Ordering::Relaxed){return Err("Création annulée".into())}
+            let folder=directory.canonicalize().map_err(|e|e.to_string())?;
+            if !folder.is_dir(){return Err("Choisissez un dossier de bibliothèque".into())}
+            let dest=rockdock::itl_constructor::create_empty_at(&folder.join("Wapititune Library.itl"))?;
+            let result=rockdock::itl::direct_index(&dest,&rockdock::itl::direct_cache_home()?,&[],&cancel)?;
+            Ok(Outcome::OpenDirect(PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?),"Bibliothèque ITL créée · ajoutez votre musique".into()))
+        })
+    }
     pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
         let source=local_path(source);let default=dest.to_string().is_empty();let dest=local_path(dest);
+        let active=self.rust().settings.last_catalog.as_ref().filter(|p|rockdock::itl_constructor::is_owned_empty(p)).cloned();
         self.start(move|cancel,tx|{
             let progress=|a,b|{if a%16==0{let _=tx.send(Event::Progress(a,b));}};
             let (dest,report)=if default{
-                rockdock::itl_constructor::scan_to_default_itl(&source,&cancel,progress)?
+                if let Some(dest)=active{
+                    let report=rockdock::itl_constructor::fill_owned_default(&source,&dest,&cancel,progress)?;(dest,report)
+                }else{rockdock::itl_constructor::scan_to_default_itl(&source,&cancel,progress)?}
             }else{let report=rockdock::itl_constructor::scan_to_new_itl(&source,&dest,&cancel,progress)?;(dest,report)};
             let cache=rockdock::itl::direct_cache_home()?;
             let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false))?;
@@ -1781,17 +1809,28 @@ impl qobject::LibraryController {
             Err(e)=>self.as_mut().set_status(q(&e))
         }
     }
-    pub fn request_thumbnail(mut self:Pin<&mut Self>,id:&QString){
+    pub fn request_thumbnail(self:Pin<&mut Self>,id:&QString){self.request_thumbnail_key(id.to_string())}
+    pub fn request_album_thumbnail(self:Pin<&mut Self>,id:&QString){
+        if id.to_string().is_empty(){return}
+        self.request_thumbnail_key(format!("album:{}",id))
+    }
+    fn request_thumbnail_key(mut self:Pin<&mut Self>,id:String){
         let Some(path)=self.rust().path.clone()else{return};
-        let id=id.to_string();if id.is_empty(){return}
+        if id.is_empty(){return}
         let r=self.as_mut().rust_mut().get_mut();
-        if r.thumb_cache.contains_key(&id)||r.thumb_waiting.contains(&id)||r.thumb_waiting.len()>=32{return}
+        // A visible cache hit renews its recency. Queue remains bounded;
+        // viewport delegates retry only while a key is actually visible.
+        if r.thumb_cache.contains_key(&id){
+            r.thumb_order.retain(|old|old!=&id);r.thumb_order.push_back(id);return
+        }
+        if r.thumb_waiting.contains(&id)||r.thumb_waiting.len()>=32{return}
         if r.thumb_tx.is_none(){
             let (tx,rx)=mpsc::sync_channel::<String>(32);let (result_tx,result_rx)=mpsc::channel();
             thread::spawn(move ||{
                 let mut sidecars=rockdock::catalog::SidecarCache::default();
                 while let Ok(id)=rx.recv(){
-                    let thumb=rockdock::catalog::artwork_data_uri_cached(&path,&id,&mut sidecars).ok().filter(|s|!s.is_empty()).map(|s|qobject::thumbnail_uri(&q(&s)).to_string()).unwrap_or_default();
+                    let art=if let Some(rep)=id.strip_prefix("album:"){rockdock::catalog::album_artwork_data_uri_cached(&path,rep,&mut sidecars)}else{rockdock::catalog::artwork_data_uri_cached(&path,&id,&mut sidecars)};
+                    let thumb=art.ok().filter(|s|!s.is_empty()).map(|s|qobject::thumbnail_uri(&q(&s)).to_string()).unwrap_or_default();
                     if result_tx.send((id,thumb)).is_err(){break}
                 }
             });
@@ -1806,7 +1845,7 @@ impl qobject::LibraryController {
         if let Some(rx)=&r.thumb_rx{
             while let Ok((id,thumbnail))=rx.try_recv(){
                 r.thumb_waiting.remove(&id);r.thumb_order.push_back(id.clone());r.thumb_cache.insert(id,thumbnail);changed=true;
-                while r.thumb_order.len()>48{if let Some(old)=r.thumb_order.pop_front(){r.thumb_cache.remove(&old);}}
+                while r.thumb_order.len()>128{if let Some(old)=r.thumb_order.pop_front(){r.thumb_cache.remove(&old);}}
             }
         }
         let pending=!r.thumb_waiting.is_empty();
@@ -2096,6 +2135,7 @@ impl qobject::LibraryController {
     pub fn display_local_path(&self,path:&QString)->QString{
         q(&local_path(path).to_string_lossy())
     }
+    pub fn native_window_shadow(&self)->bool{qobject::refresh_native_shadow()}
     pub fn startup_library_modifier(&self)->bool{qobject::startup_library_modifier_pressed()}
     pub fn dismiss_library_chooser(mut self:Pin<&mut Self>){
         self.as_mut().set_library_chooser_requested(false);

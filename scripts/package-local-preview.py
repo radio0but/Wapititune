@@ -110,6 +110,14 @@ def main():
             src=ROOT/rel
             if not src.is_file():raise RuntimeError(f'Build release first: {rel}')
             shutil.copy2(src,stage/'bin'/name)
+        # Standard desktop resources, included but deliberately not installed.
+        # The portable launcher remains user-controlled; the desktop entry's
+        # Exec is suitable when the CLI is installed on PATH.
+        apps=stage/'share/applications';apps.mkdir(parents=True)
+        icons=stage/'share/icons/hicolor/scalable/apps';icons.mkdir(parents=True)
+        assets=ROOT/'qt-desktop/assets'
+        shutil.copy2(assets/'io.github.radio0but.Wapititune.desktop',apps/'io.github.radio0but.Wapititune.desktop')
+        shutil.copy2(assets/'wapititune.svg',icons/'io.github.radio0but.Wapititune.svg')
         launcher=stage/'RockDock'
         launcher.write_text('#!/bin/sh\nset -eu\nhere=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$here/bin/rockdock-qt" "$@"\n')
         launcher.chmod(0o755)
