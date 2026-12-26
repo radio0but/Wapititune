@@ -57,3 +57,27 @@ queue and keyboard paging passed. Re-ran native reference append, reviewed
 copied Music snapshot playlist and native mock-provider recommendation.
 Everything used isolated synthetic fixtures; no physical device or personal
 library writes. The previous two validated checkpoints remain intact.
+
+## Complete external-root managed-copy checkpoint
+
+Final native managed-copy application checkpoint, no user library/device changes. Full Rust 163 passed, zero failed, six ignored. Qt/CLI
+built successfully. Managed-copy version-gated external media root oracle,
+source/copy/provenance/backup, cancellation, duplicate no-op, unknown stage
+retention, relocation refusal and schema2 marker cross-feature checks pass.
+Native folder move with repeated ordinary occurrences after schema2 copy then
+reference append preserves the exact content-addressed ledger. Physical
+artwork preview/apply of reserved managed copy is denied with no source,
+master, marker, ledger, derived catalogue or copied-file changes. Ordinary
+reference physical artwork remains supported and actual isolated Qt smoke
+confirms separate consent, exact backup, decoded PCM and catalogue unchanged.
+
+Final executable actual Qt smokes passed: external-root managed drop with
+explicit cancel/confirm and duplicate no-op, explicit reference append,
+native seven folder transactions and historical refusal, private mock native
+MBID consent/playlist, copied Music A–B–A local review, Android portable
+file export and mock CD/edition/FLAC. The preceding managed-copy build also passed progressive
+first row/album/explicit muted playback and missing-path recovery; the final
+code change only denies physical artwork on protected managed-copy paths.
+Initial first fill is by reference; real physical iOS/Android/CD access and
+native live-provider requests remain untested. No actual system installation,
+public binary release or personal files were involved.

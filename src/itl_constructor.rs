@@ -728,6 +728,78 @@ fn edit_marker(path:&Path)->Result<std::path::PathBuf,String>{
 fn marker_data(raw:&[u8],projection:&Value)->Value{
     json!({"schema":1,"sha256":native_sha(raw),"library_persistent_id":projection["Library Persistent ID"],"format":"independent-1210-test-copy"})
 }
+const MAX_COPY_LEDGER_BYTES:u64=16*1024*1024;
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct NativeCopyProof{original_uri:String,copy_uri:String,sha256:String,size:u64,track_pid:String}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct NativeCopyLedger{schema:u32,library_pid:String,entries:Vec<NativeCopyProof>}
+struct NativeMarkerState{marker:Value,digest:Option<String>,ledger:Option<NativeCopyLedger>}
+fn valid_digest(v:&str)->bool{v.len()==64&&v.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+fn valid_pid(v:&str)->bool{v.len()==16&&v.bytes().all(|b|b.is_ascii_hexdigit())}
+fn marker_for_digest(mut marker:Value,digest:Option<&str>)->Value{
+    if let Some(digest)=digest{marker["schema"]=json!(2);marker["managed_copy_ledger_sha256"]=json!(digest)}marker
+}
+fn native_copy_path(path:&Path,digest:&str)->Result<std::path::PathBuf,String>{
+    if !valid_digest(digest){return Err("Invalid native copy provenance digest".into())}
+    let name=path.file_name().and_then(|p|p.to_str()).ok_or("Missing UTF-8 library filename")?;
+    Ok(path.with_file_name(format!(".{name}.wapititune-copy-{digest}.json")))
+}
+fn checked_local_copy_uri(uri:&str)->Result<std::path::PathBuf,String>{
+    if uri.len()>16_384||uri.contains(['\0','\r','\n']){return Err("Invalid copy provenance URI".into())}
+    let p=crate::catalog::decode_local_file_uri(uri)?;
+    if !p.is_absolute()||p.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::CurDir)){return Err("Invalid absolute copy reference".into())}Ok(p)
+}
+impl NativeCopyLedger{
+    fn validate(&self,projection:&Value)->Result<(),String>{
+        if self.schema!=1||!valid_pid(&self.library_pid)||projection["Library Persistent ID"]!=self.library_pid||self.entries.is_empty()||self.entries.len()>MAX_TRACKS{return Err("Invalid managed copy provenance library identity/size".into())}
+        let tracks=projection["Tracks"].as_object().ok_or("No projected tracks for copy provenance")?;
+        let mut by_pid=HashMap::new();let mut reserved=HashSet::new();
+        for t in tracks.values(){
+            let pid=t["Persistent ID"].as_str().ok_or("Missing track PID")?;
+            if by_pid.insert(pid,t).is_some(){return Err("Duplicate native track PID".into())}
+            let location=t["Location"].as_str().ok_or("Missing native location")?;
+            let p=checked_local_copy_uri(location)?;
+            if crate::folder::native_batch_path(&p,&self.library_pid).is_some(){reserved.insert(pid);}
+        }
+        let(mut origins,mut copies,mut hashes,mut pids)=(HashSet::new(),HashSet::new(),HashSet::new(),HashSet::new());
+        for e in &self.entries{
+            let source=checked_local_copy_uri(&e.original_uri)?;let copy=checked_local_copy_uri(&e.copy_uri)?;
+            if source==copy||e.size==0||!valid_digest(&e.sha256)||!valid_pid(&e.track_pid)||!origins.insert(source)||!copies.insert(copy.clone())||!hashes.insert(&e.sha256)||!pids.insert(e.track_pid.as_str())||crate::folder::native_batch_path(&copy,&self.library_pid).is_none(){return Err("Invalid/duplicate managed copy provenance entry".into())}
+            let track=by_pid.get(e.track_pid.as_str()).ok_or("Managed copy track no longer belongs to this ITL")?;
+            if !same_reference(&track["Location"],&e.copy_uri)||track["Size"].as_u64()!=Some(e.size){return Err("Managed copy provenance no longer matches native track".into())}
+        }
+        if reserved!=pids{return Err("Unproven native managed paths; provenance review required".into())}
+        Ok(())
+    }
+}
+fn read_copy_ledger(path:&Path,digest:&str)->Result<NativeCopyLedger,String>{
+    use std::os::unix::fs::MetadataExt;
+    let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(native_copy_path(path,digest)?).map_err(|_|"Managed copy provenance file missing or inaccessible")?;
+    let md=file.metadata().map_err(|e|e.to_string())?;
+    if !md.is_file()||md.uid()!=unsafe{libc::geteuid()}||md.mode()&0o077!=0||md.len()>MAX_COPY_LEDGER_BYTES{return Err("Managed copy provenance must be private, bounded and regular".into())}
+    let mut bytes=Vec::new();file.take(MAX_COPY_LEDGER_BYTES+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len() as u64!=md.len()||native_sha(&bytes)!=digest{return Err("Managed copy provenance hash changed".into())}
+    serde_json::from_slice(&bytes).map_err(|_|"Invalid managed copy provenance JSON".into())
+}
+fn store_copy_ledger(path:&Path,ledger:&NativeCopyLedger)->Result<String,String>{
+    let bytes=serde_json::to_vec(ledger).map_err(|e|e.to_string())?;
+    if bytes.len() as u64>MAX_COPY_LEDGER_BYTES{return Err("Managed copy provenance size limit".into())}
+    let digest=native_sha(&bytes);let target=native_copy_path(path,&digest)?;
+    if fs::symlink_metadata(&target).is_ok(){if read_copy_ledger(path,&digest)?!=*ledger{return Err("Managed copy provenance conflict".into())}return Ok(digest)}
+    // Immutable, content-addressed publication. Never replace an existing
+    // sidecar. An abandoned sidecar alone is harmless and not authority.
+    let stage=path.with_file_name(format!(".wapititune-copy-stage-{:016x}.json",Pids::new()?.create()?));
+    write_exclusive(&stage,&bytes)?;
+    use std::os::unix::fs::MetadataExt;
+    let md=fs::symlink_metadata(&stage).map_err(|e|e.to_string())?;
+    let linked=fs::hard_link(&stage,&target);
+    if fs::symlink_metadata(&stage).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(md.dev(),md.ino()))&&regular_bytes(&stage).ok().as_deref()==Some(bytes.as_slice()){let _=fs::remove_file(&stage);}
+    if linked.is_err()&&fs::symlink_metadata(&target).is_err(){return Err("Failed to publish copy provenance".into())}
+    if read_copy_ledger(path,&digest)?!=*ledger{return Err("Published copy provenance differs".into())}
+    fs::File::open(path.parent().ok_or("Missing library directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(digest)
+}
 fn read_native_marker(path:&Path)->Result<Value,String>{
     let mark=edit_marker(path)?;
     let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(mark).map_err(|_|"Not an explicitly created Wapititune editing copy")?;
@@ -736,18 +808,27 @@ fn read_native_marker(path:&Path)->Result<Value,String>{
     if s.len()>4096{return Err("Invalid marker size".into())}
     serde_json::from_str(&s).map_err(|_|"Invalid ownership marker".into())
 }
-fn validate_marker(path:&Path,raw:&[u8],projection:&Value)->Result<(),String>{
-    if read_native_marker(path)?!=marker_data(raw,projection){return Err("ITL or ownership marker changed externally; reopen read-only".into())}
-    Ok(())
+fn has_reserved_native_paths(projection:&Value)->Result<bool,String>{
+    let library=projection["Library Persistent ID"].as_str().ok_or("Missing library identity")?;
+    for row in projection["Tracks"].as_object().ok_or("Missing projected tracks")?.values(){
+        if let Some(loc)=row["Location"].as_str(){if let Ok(path)=checked_local_copy_uri(loc){if crate::folder::native_batch_path(&path,library).is_some(){return Ok(true)}}}
+    }Ok(false)
 }
-/// UI capability hint for a just-read/hashed ITL revision. No ITL parsing
-/// or decompression here. Never authorize a transaction using this hint:
-/// native editing re-reads the actual file, validates the full projection,
-/// graph, marker and requested expected SHA before writing.
+fn marker_state(path:&Path,raw:&[u8],projection:&Value)->Result<NativeMarkerState,String>{
+    let marker=read_native_marker(path)?;
+    let digest=match marker["schema"].as_u64(){Some(1)=>None,Some(2)=>Some(marker["managed_copy_ledger_sha256"].as_str().filter(|v|valid_digest(v)).ok_or("Invalid managed marker digest")?.to_owned()),_=>return Err("Unsupported native ownership marker".into())};
+    if marker!=marker_for_digest(marker_data(raw,projection),digest.as_deref()){return Err("ITL or ownership marker changed externally; reopen read-only".into())}
+    let ledger=if let Some(d)=digest.as_deref(){let ledger=read_copy_ledger(path,d)?;ledger.validate(projection)?;Some(ledger)}else{if has_reserved_native_paths(projection)?{return Err("Managed ITL references without provenance; reopen read-only".into())}None};
+    Ok(NativeMarkerState{marker,digest,ledger})
+}
+fn validate_marker(path:&Path,raw:&[u8],projection:&Value)->Result<(),String>{marker_state(path,raw,projection).map(|_|())}
+/// UI hint only, not authorization: schema2 also checks the bounded ledger
+/// content hash but leaves full projection validation to the real edit lock.
 pub fn is_native_editable_revision(path:&Path,sha:&str,library_pid:&str)->bool{
-    if sha.len()!=64||library_pid.len()!=16||!sha.bytes().all(|b|b.is_ascii_hexdigit())||!library_pid.bytes().all(|b|b.is_ascii_hexdigit()){return false}
+    if sha.len()!=64||!valid_pid(library_pid)||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return false}
+    let Ok(marker)=read_native_marker(path)else{return false};
     let expected=json!({"schema":1,"sha256":sha,"library_persistent_id":library_pid,"format":"independent-1210-test-copy"});
-    read_native_marker(path).ok().as_ref()==Some(&expected)
+    match marker["schema"].as_u64(){Some(1)=>marker==expected,Some(2)=>{let Some(digest)=marker["managed_copy_ledger_sha256"].as_str().filter(|v|valid_digest(v))else{return false};marker==marker_for_digest(expected,Some(digest))&&read_copy_ledger(path,digest).is_ok_and(|v|v.schema==1&&v.library_pid==library_pid&&v.entries.len()<=MAX_TRACKS&&!v.entries.is_empty())},_=>false}
 }
 fn playlist_parts(r:&[u8])->Result<(Vec<(usize,u32)>,usize,Vec<Vec<u8>>),String>{
     let (fields,start)=field_offsets(r,3500)?;let count=get32(r,16)? as usize;
@@ -1085,7 +1166,7 @@ impl NativeGraph{
         self.header[76..80].copy_from_slice(&na.to_be_bytes());self.header[84..88].copy_from_slice(&nr.to_be_bytes());
         put(&mut self.sections[0].2,76,na);put(&mut self.sections[0].2,84,nr);Ok(())
     }
-    fn append_references(&mut self, specs:&[TrackSpec],before:&Value,expected:&mut [Value])->Result<Vec<(u32,u64)>,String>{
+    fn append_references(&mut self, specs:&[TrackSpec],before:&Value,expected:&mut [Value],managed_paths:&HashSet<std::path::PathBuf>)->Result<Vec<(u32,u64)>,String>{
         if specs.is_empty()||self.tracks.len().saturating_add(specs.len())>MAX_TRACKS{return Err("Invalid native append size".into())}
         let management=std::str::from_utf8(&self.sections[10].2).map_err(|_|"Invalid management URI")?;
         if !management.starts_with("file://localhost/")||!management.ends_with('/') {return Err("Unsupported management URI".into())}
@@ -1096,11 +1177,13 @@ impl NativeGraph{
             if !locations.insert(path){return Err("Existing duplicate paths; manual review required before append".into())}
         }
         let management_path=crate::catalog::decode_local_file_uri(management)?;
+        let library_pid=before["Library Persistent ID"].as_str().ok_or("Missing native library PID")?;
+        if !managed_paths.is_empty()&&managed_paths.len()!=specs.len(){return Err("Managed append references differ from verified stage".into())}
         let mut src_ids=HashSet::new();
         for t in specs{
             let path=crate::catalog::decode_local_file_uri(&t.location)?;
             if t.source_id==0||!src_ids.insert(t.source_id)||t.persistent_id.is_some()||t.name.trim().is_empty()||t.size==0||t.rating>100||
-               !t.location.starts_with("file://localhost/")||path!=Path::new(&t.native_path)||!path.is_absolute()||path.starts_with(&management_path)||
+               !t.location.starts_with("file://localhost/")||path!=Path::new(&t.native_path)||!path.is_absolute()||(!managed_paths.is_empty()&&!managed_paths.contains(&path))||path.starts_with(&management_path)||(crate::folder::native_batch_path(&path,library_pid).is_some()&&!managed_paths.contains(&path))||
                path.components().any(|p|matches!(p,std::path::Component::ParentDir|std::path::Component::CurDir))||!locations.insert(path)||format(&t.format).is_none()||
                [&t.name,&t.artist,&t.album,&t.album_artist,&t.genre,&t.composer,&t.comments,&t.location,&t.native_path].iter().any(|v|v.len()>16_384||v.contains('\0'))||t.native_path.contains(['\n','\r'])||t.location.contains(['\n','\r']){
                 return Err("Invalid/duplicate/unsupported native reference; no ITL edited".into())
@@ -1197,7 +1280,7 @@ fn verify_append_track(t:&TrackSpec,id:u32,pid:u64,row:&Value)->Result<(),String
     for (field,wanted) in [("Year",t.year as u64),("Track Number",t.track as u64),("Track Count",t.track_count as u64),("Disc Number",t.disc as u64),("Disc Count",t.disc_count as u64),("Bit Rate",t.bitrate as u64),("Sample Rate",t.sample_rate as u64),("Play Count",t.play_count as u64),("Rating",t.rating as u64)]{if row[field].as_u64().unwrap_or(0)!=wanted{return Err(format!("Appended {field} fails readback"))}}
     Ok(())
 }
-fn edit_native_bytes(raw:&[u8],edit:NativeEdit)->Result<(Vec<u8>,Value),String>{
+fn edit_native_bytes(raw:&[u8],edit:NativeEdit,managed_paths:&HashSet<std::path::PathBuf>)->Result<(Vec<u8>,Value),String>{
     let before=crate::itl::import_experimental_bytes(raw)?;
     let mut g=NativeGraph::parse(raw)?;
     let mut expected=native_projection_lists(&before)?;
@@ -1207,7 +1290,7 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit)->Result<(Vec<u8>,Value),String>{
     let mut appended:Option<(Vec<TrackSpec>,Vec<(u32,u64)>)>=None;
     match edit{
         NativeEdit::AppendTracks{tracks:specs}=>{
-            let assigned=g.append_references(&specs,&before,&mut expected)?;
+            let assigned=g.append_references(&specs,&before,&mut expected,managed_paths)?;
             report["added"]=json!(assigned.len());report["mode"]=json!("native-reference");report["media_copied"]=json!(false);
             appended=Some((specs,assigned));
         }
@@ -1353,8 +1436,12 @@ pub fn create_native_editable_copy(source:&Path,dest:&Path)->Result<Value,String
     let raw=regular_bytes(source)?;NativeGraph::parse(&raw)?;
     let projection=crate::itl::import_experimental_bytes(&raw)?;
     if !projection["RockDock ITL Warnings"].as_array().is_some_and(|v|v.is_empty()){return Err("Library warnings prevent editing".into())}
+    let digest=if fs::symlink_metadata(edit_marker(source)?).is_ok(){
+        let state=marker_state(source,&raw,&projection)?;
+        if let Some(ledger)=state.ledger{Some(store_copy_ledger(dest,&ledger)?)}else{None}
+    }else if has_reserved_native_paths(&projection)?{return Err("Managed references require valid source provenance".into())}else{None};
     write_exclusive(dest,&raw)?;
-    if let Err(err)=write_exclusive(&edit_marker(dest)?,marker_data(&raw,&projection).to_string().as_bytes()){
+    if let Err(err)=write_exclusive(&edit_marker(dest)?,marker_for_digest(marker_data(&raw,&projection),digest.as_deref()).to_string().as_bytes()){
         // A failed marker must leave an ordinary read-only copy, never
         // remove a file possibly acquired by another process.
         return Err(format!("New copy is read-only: {err}"))
@@ -1396,7 +1483,7 @@ pub(crate) fn owned_native_revision(path:&Path)->Result<OwnedNativeRevision,Stri
     // Validate the exact canonical file again before binding the preview.
     if regular_bytes(&source)?!=raw{return Err("ITL changed during revision review".into())}
     validate_marker(&source,&raw,&projection)?;
-    let marker_sha256=native_sha(marker_data(&raw,&projection).to_string().as_bytes());
+    let marker_sha256=native_sha(marker_state(&source,&raw,&projection)?.marker.to_string().as_bytes());
     Ok(OwnedNativeRevision{source,sha256:native_sha(&raw),marker_sha256,projection})
 }
 pub fn is_native_editable(path:&Path)->bool{
@@ -1406,23 +1493,67 @@ pub fn is_native_editable(path:&Path)->bool{
 /// Hash-bound optimistic transaction. The original bytes survive as a
 /// unique backup, and a crash or external change invalidates the marker.
 pub fn edit_native_candidate(path:&Path,expected_sha:&str,edit:NativeEdit)->Result<Value,String>{
-    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    edit_native_candidate_inner(path,expected_sha,None,edit,None,&std::sync::atomic::AtomicBool::new(false))
+}
+#[cfg(test)]
+thread_local!{static COPY_AFTER_PUBLISH_HOOK:std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::RefCell::new(None);}
+fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:Option<&str>,edit:NativeEdit,mut managed:Option<&mut crate::folder::NativeManagedStage>,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    use std::{ffi::CString,os::unix::{ffi::OsStrExt,fs::MetadataExt},os::fd::AsRawFd,sync::atomic::Ordering};
+    // Pin the exact real parent for all lock/marker/sidecar/ITL operations.
+    // Recheck the canonical path's identity before each publish boundary.
+    let md=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !md.is_file()||md.file_type().is_symlink(){return Err("Choose the real owned native ITL".into())}
+    let actual=path.canonicalize().map_err(|e|e.to_string())?;
+    let parent=actual.parent().ok_or("Missing native library directory")?;
+    let dir=fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(parent).map_err(|e|e.to_string())?;
+    let dm=dir.metadata().map_err(|e|e.to_string())?;let identity=(dm.dev(),dm.ino());
+    let parent_matches=||fs::symlink_metadata(parent).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==identity);
+    let path=std::path::PathBuf::from(format!("/proc/self/fd/{}",dir.as_raw_fd())).join(actual.file_name().ok_or("Missing library name")?);let path=path.as_path();
+    if !parent_matches(){return Err("Native library parent changed".into())}
     let mark=edit_marker(path)?;
     let mut pids=Pids::new()?;let token=pids.create()?;
     let backup=path.with_file_name(format!(".wapititune-edit-backup-{token:016x}.itl"));
     let next_mark=path.with_file_name(format!(".wapititune-edit-marker-{token:016x}.json"));
     let lock=mark.with_extension("lock");
     let guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Library edit already in progress; inspect stale lock after a crash")?;
+    let lock_md=guard.metadata().map_err(|e|e.to_string())?;
     let result=(||{
         let raw=regular_bytes(path)?;let before=crate::itl::import_experimental_bytes(&raw)?;
-        validate_marker(path,&raw,&before)?;
-        if native_sha(&raw)!=expected_sha{return Err("Library revision changed; reload before editing".into())}
-        let (candidate,mut report)=edit_native_bytes(&raw,edit)?;
+        let state=marker_state(path,&raw,&before)?;let old_marker=regular_bytes(&mark)?;
+        if native_sha(&raw)!=expected_sha||expected_marker_sha.is_some_and(|expected|native_sha(state.marker.to_string().as_bytes())!=expected){return Err("Library revision or copy ownership changed; reload before editing".into())}
+        let managed_paths=if let Some(stage)=managed.as_ref(){stage.copies.iter().map(|e|checked_local_copy_uri(&e.copy_uri)).collect::<Result<HashSet<_>,_>>()?}else{HashSet::new()};
+        if managed.is_some()&&(!matches!(&edit,NativeEdit::AppendTracks{..})||managed_paths.is_empty()){return Err("Invalid staged native copy operation".into())}
+        let (candidate,mut report)=edit_native_bytes(&raw,edit,&managed_paths)?;
         let after=crate::itl::import_experimental_bytes(&candidate)?;
-        write_exclusive(&backup,&candidate)?;
-        write_exclusive(&next_mark,marker_data(&candidate,&after).to_string().as_bytes())?;
-        if regular_bytes(&backup)?!=candidate||regular_bytes(path)?!=raw{ return Err("Library changed before installation".into())}
-        validate_marker(path,&raw,&before)?;
+        let mut ledger=state.ledger;let mut digest=state.digest;
+        if let Some(stage)=managed.as_ref(){
+            let library=before["Library Persistent ID"].as_str().ok_or("Missing native library identity")?.to_owned();
+            let ledger=ledger.get_or_insert(NativeCopyLedger{schema:1,library_pid:library,entries:Vec::new()});
+            let tracks=after["Tracks"].as_object().ok_or("Missing native tracks after managed append")?;
+            for copy in &stage.copies{
+                let mut matches=tracks.values().filter(|row|same_reference(&row["Location"],&copy.copy_uri));
+                let row=matches.next().ok_or("Published copy missing in candidate ITL")?;
+                if matches.next().is_some()||row["Size"].as_u64()!=Some(copy.size){return Err("Ambiguous managed copy candidate reference".into())}
+                let track_pid=row["Persistent ID"].as_str().ok_or("Missing copied track PID")?.to_owned();
+                ledger.entries.push(NativeCopyProof{original_uri:copy.original_uri.clone(),copy_uri:copy.copy_uri.clone(),size:copy.size,sha256:copy.sha256.clone(),track_pid});
+            }
+            ledger.validate(&after)?;digest=Some(store_copy_ledger(path,ledger)?);
+            report["mode"]=json!("native-copy-organized");report["media_copied"]=json!(true);report["managed_copy_ledger_sha256"]=json!(digest);
+        }else if let Some(ledger)=&ledger{ledger.validate(&after)?;}
+        let next_marker=marker_for_digest(marker_data(&candidate,&after),digest.as_deref()).to_string().into_bytes();
+        write_exclusive(&backup,&candidate)?;write_exclusive(&next_mark,&next_marker)?;
+        let old_still_valid=||->Result<(),String>{
+            if !parent_matches()||regular_bytes(&backup)?!=candidate||regular_bytes(path)?!=raw||regular_bytes(&mark)?!=old_marker{return Err("Library/marker/parent changed before installation".into())}
+            if marker_state(path,&raw,&before)?.marker!=state.marker{return Err("Owner changed before installation".into())}Ok(())
+        };
+        old_still_valid()?;
+        if let Some(stage)=managed.as_mut(){
+            if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé avant publication".into())}
+            stage.publish(cancel)?;
+            #[cfg(test)] COPY_AFTER_PUBLISH_HOOK.with(|hook|if let Some(f)=hook.borrow_mut().take(){if let Some(batch)=stage.batch_path(){f(&batch)}});
+            old_still_valid()?;stage.verify_published()?;
+            if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé avant écriture".into())}
+        }
         let exchange=|a:&Path,b:&Path|->Result<(),String>{
             let a=CString::new(a.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;let b=CString::new(b.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;
             if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())}
@@ -1432,44 +1563,186 @@ pub fn edit_native_candidate(path:&Path,expected_sha:&str,edit:NativeEdit)->Resu
             exchange(&backup,path).map_err(|e|format!("Concurrent change: preserve both files, rollback error {e}"))?;
             return Err("Concurrent library replacement was restored".into())
         }
+        if let Some(stage)=managed.as_ref(){if let Err(e)=stage.verify_published(){
+            if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){let _=exchange(&backup,path);}
+            return Err(format!("Managed copy changed during native commit: {e}"))
+        }}
+        if !parent_matches()||regular_bytes(&mark).ok().as_deref()!=Some(old_marker.as_slice()){
+            if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){let _=exchange(&backup,path);}
+            return Err("Native owner/parent changed during commit; preserve backup".into())
+        }
         // Exchange marker rather than overwriting. If failure leaves owner
         // hash stale, the candidate is read-only and original is recoverable.
         if let Err(e)=exchange(&next_mark,&mark){
             if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice()){let _=exchange(&backup,path);}
             return Err(format!("Ownership transaction failed; keep backup: {e}"))
         }
-        fs::File::open(path.parent().ok_or("Missing directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
-        report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(backup);report["previous_marker_backup"]=json!(next_mark);
+        if regular_bytes(&next_mark).ok().as_deref()!=Some(old_marker.as_slice()){
+            if regular_bytes(&mark).ok().as_deref()==Some(next_marker.as_slice()){let _=exchange(&next_mark,&mark);}
+            if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice()){let _=exchange(&backup,path);}
+            return Err("Concurrent ownership replacement; preserve recovery files".into())
+        }
+        if !parent_matches(){return Err("Native parent changed after exchange; preserve all files for recovery".into())}
+        if regular_bytes(path)?!=candidate||regular_bytes(&mark)?!=next_marker{return Err("Native library changed after exchange; retain all recovery files".into())}
+        validate_marker(path,&candidate,&after)?;if let Some(stage)=managed.as_ref(){stage.verify_published()?;}dir.sync_all().map_err(|e|e.to_string())?;
+        if let Some(stage)=managed.as_mut(){stage.commit()}
+        report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(parent.join(backup.file_name().ok_or("Missing backup name")?));report["previous_marker_backup"]=json!(parent.join(next_mark.file_name().ok_or("Missing marker backup name")?));
         Ok(report)
     })();
-    drop(guard);let _=fs::remove_file(&lock);result
+    drop(guard);if fs::symlink_metadata(&lock).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(lock_md.dev(),lock_md.ino())){let _=fs::remove_file(&lock);}result
 }
 
+fn checked_owned_snapshot(dest:&Path,expected_sha:&str,cancel:&std::sync::atomic::AtomicBool)->Result<(OwnedNativeRevision,NativeMarkerState),String>{
+    if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("Ajout ITL annulé; originaux intacts".into())}
+    let revision=owned_native_revision(dest)?;
+    if revision.sha256!=expected_sha{return Err("Library revision changed; reload before adding media".into())}
+    let raw=regular_bytes(&revision.source)?;
+    if native_sha(&raw)!=expected_sha{return Err("Native source changed before scan".into())}
+    let state=marker_state(&revision.source,&raw,&revision.projection)?;
+    if native_sha(state.marker.to_string().as_bytes())!=revision.marker_sha256{return Err("Native ownership changed before scan".into())}
+    Ok((revision,state))
+}
+fn known_native_references(projection:&Value)->Result<HashMap<std::path::PathBuf,crate::folder::KnownMedia>,String>{
+    let mut known=HashMap::new();
+    for row in projection["Tracks"].as_object().ok_or("Missing native tracks")?.values(){
+        let p=crate::catalog::decode_local_file_uri(row["Location"].as_str().ok_or("Missing existing reference")?)?;
+        if known.insert(p,crate::folder::KnownMedia{fingerprint:None,size:row["Size"].as_u64()}).is_some(){return Err("Existing duplicate references; append refused".into())}
+    }Ok(known)
+}
+fn select_nonmanaged_origins(paths:Vec<std::path::PathBuf>,ledger:Option<&NativeCopyLedger>,cancel:&std::sync::atomic::AtomicBool)->Result<(Vec<std::path::PathBuf>,usize),String>{
+    let Some(ledger)=ledger else{return Ok((paths,0))};let mut origins=HashMap::new();let mut copies=HashMap::new();
+    for proof in &ledger.entries{origins.insert(checked_local_copy_uri(&proof.original_uri)?,proof);copies.insert(checked_local_copy_uri(&proof.copy_uri)?,proof);}
+    let mut remaining=Vec::new();let mut duplicates=0;
+    for path in paths{
+        if let Some(proof)=origins.get(&path).or_else(||copies.get(&path)){
+            let (hash,_)=crate::folder::stable_media_digest(&path,cancel)?;
+            if hash!=proof.sha256{return Err("Selected previous managed original/copy bytes changed; no duplicate created; review required".into())}
+            let copy=checked_local_copy_uri(&proof.copy_uri)?;if path!=copy{let (target_hash,_)=crate::folder::stable_media_digest(&copy,cancel)?;if target_hash!=proof.sha256{return Err("Existing managed copy content changed; review required".into())}}
+            duplicates+=1;
+        }else{remaining.push(path)}
+    }Ok((remaining,duplicates))
+}
+fn empty_native_scan()->crate::folder::ScanResult{crate::folder::ScanResult{library:json!({"Tracks":{}}),imported:0,ignored:0,existing_unchanged:0,existing_changed:0,existing_unverified:0,warnings:vec![]}}
+fn scan_native_inputs(paths:&[std::path::PathBuf],recursive:bool,known:&HashMap<std::path::PathBuf,crate::folder::KnownMedia>,ledger:Option<&NativeCopyLedger>,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<(crate::folder::ScanResult,usize),String>{
+    if recursive&&paths.len()!=1{return Err("Choose one recursive folder".into())}
+    // Preserve established fast recursive reference scan when no copy
+    // provenance is present. Managed origins are hash-reviewed if selected.
+    if recursive&&ledger.is_none(){return Ok((crate::folder::scan_with_known(&paths[0],cancel,known,|a,b|progress(a,b))?,0))}
+    let selected=crate::folder::expand_dropped_paths(paths,cancel)?;
+    let (files,verified)=select_nonmanaged_origins(selected,ledger,cancel)?;
+    let scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,known,|a,b|progress(a,b))?};
+    Ok((scan,verified))
+}
+fn add_scan_report(report:&mut Value,scan:&crate::folder::ScanResult,omitted:&BTreeMap<String,usize>,managed_duplicates:usize){
+    report["library_count"]=report["tracks"].clone();report["unchanged"]=json!(scan.existing_unchanged);report["changed"]=json!(scan.existing_changed);report["unverified"]=json!(scan.existing_unverified);
+    report["warning_count"]=json!(scan.warnings.len());report["warnings"]=json!(scan.warnings.iter().take(100).collect::<Vec<_>>());report["omitted_metadata_fields"]=json!(omitted);report["managed_duplicates_verified"]=json!(managed_duplicates);
+}
 /// Explicit local additions to a Wapititune-owned editable native ITL.
 /// Historical/foreign libraries and changed ownership markers are excluded.
 /// Only references are recorded; no media file is modified or copied.
 pub fn append_native_references(dest:&Path,expected_sha:&str,paths:&[std::path::PathBuf],recursive:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
     use std::sync::atomic::Ordering;
-    let check=||->Result<Value,String>{
-        if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; originaux intacts".into())}
-        let raw=regular_bytes(dest)?;let before=crate::itl::import_experimental_bytes(&raw)?;
-        validate_marker(dest,&raw,&before)?;
-        if native_sha(&raw)!=expected_sha{return Err("Library revision changed; reload before adding media".into())}
-        Ok(before)
-    };
-    let before=check()?;
-    let mut known=HashMap::new();
-    for row in before["Tracks"].as_object().ok_or("Missing native tracks")?.values(){
-        let p=crate::catalog::decode_local_file_uri(row["Location"].as_str().ok_or("Missing existing reference")?)?;
-        if known.insert(p,crate::folder::KnownMedia{fingerprint:None,size:row["Size"].as_u64()}).is_some(){return Err("Existing duplicate references; append refused".into())}
-    }
-    let scan=if recursive{if paths.len()!=1{return Err("Choose one recursive folder".into())}crate::folder::scan_with_known(&paths[0],cancel,&known,|a,b|progress(a,b))?}
-        else{let files=crate::folder::expand_dropped_paths(paths,cancel)?;crate::folder::scan_files_with_known(&files,cancel,&known,|a,b|progress(a,b))?};
-    check()?;
+    let (revision,state)=checked_owned_snapshot(dest,expected_sha,cancel)?;
+    let known=known_native_references(&revision.projection)?;
+    let (scan,verified)=scan_native_inputs(paths,recursive,&known,state.ledger.as_ref(),cancel,|a,b|progress(a,b))?;
+    let (after_scan,_)=checked_owned_snapshot(dest,expected_sha,cancel)?;
+    if after_scan.marker_sha256!=revision.marker_sha256{return Err("Native ownership changed during scan".into())}
     let (specs,omitted)=scan_track_specs(&scan,false,cancel)?;
     let mut report=if specs.is_empty(){json!({"added":0,"sha256":expected_sha,"no_op":true,"mode":"native-reference","media_copied":false,"tracks":known.len()})}
-        else{if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; no write".into())}edit_native_candidate(dest,expected_sha,NativeEdit::AppendTracks{tracks:specs})?};
-    report["library_count"]=report["tracks"].clone();report["unchanged"]=json!(scan.existing_unchanged);report["changed"]=json!(scan.existing_changed);report["unverified"]=json!(scan.existing_unverified);
-    report["warning_count"]=json!(scan.warnings.len());report["warnings"]=json!(scan.warnings.into_iter().take(100).collect::<Vec<_>>());report["omitted_metadata_fields"]=json!(omitted);
-    Ok(report)
+        else{if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; no write".into())}edit_native_candidate_inner(dest,expected_sha,Some(&revision.marker_sha256),NativeEdit::AppendTracks{tracks:specs},None,cancel)?};
+    add_scan_report(&mut report,&scan,&omitted,verified);Ok(report)
+}
+/// Explicit managed additions. Only a hash-owned native ITL may publish a
+/// staged verified copy. Origins, unrelated media and unknown batches are
+/// never replaced/deleted. Commit writes native track references and an
+/// immutable copy-provenance ledger bound to the current owner marker.
+pub fn append_native_managed(dest:&Path,expected_sha:&str,paths:&[std::path::PathBuf],recursive:bool,media_root:&Path,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(&str,usize,usize))->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    let (revision,state)=checked_owned_snapshot(dest,expected_sha,cancel)?;
+    if recursive&&paths.len()!=1{return Err("Choose one recursive folder".into())}
+    let root=crate::folder::native_media_root(media_root)?;
+    let management=revision.source.parent().ok_or("Missing native folder")?;
+    if management.starts_with(&root){return Err("Choose a distinct dedicated Wapititune Media directory, not a library ancestor".into())}
+    // Genuine iTunes relocates paths below its recorded management URI when
+    // opening a library elsewhere. Keep every new managed path external to
+    // that URI, so copied locations remain exact in both applications.
+    let graph=NativeGraph::parse(&regular_bytes(&revision.source)?)?;
+    let recorded=checked_local_copy_uri(std::str::from_utf8(&graph.sections[10].2).map_err(|_|"Invalid management URI")?)?;
+    if root.starts_with(&recorded)||recorded.starts_with(&root){return Err("Native managed destination must be outside the ITL recorded management directory; choose sibling Wapititune Media to prevent iTunes re-locating references".into())}
+    for p in paths {let canonical=p.canonicalize().map_err(|e|e.to_string())?;if canonical.starts_with(&root)||(canonical.is_dir()&&root.starts_with(&canonical)){return Err("Managed sources and destination must be separate; choose an explicit source outside Wapititune Media".into())}}
+    let library=revision.projection["Library Persistent ID"].as_str().ok_or("Missing native library ID")?;
+    let mut known_hashes=HashMap::new();let mut batches=HashSet::new();
+    if let Some(ledger)=&state.ledger{for proof in &ledger.entries{
+        let path=checked_local_copy_uri(&proof.copy_uri)?;let batch=crate::folder::native_batch_path(&path,library).ok_or("Invalid existing managed path")?;
+        if !fs::symlink_metadata(&batch).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){return Err("Existing managed batch is missing or unsafe; review required".into())}
+        if batch.starts_with(root.join(crate::folder::NATIVE_COPY_LAYOUT).join(library)){batches.insert(batch);}
+        known_hashes.insert(proof.sha256.clone(),path);
+    }}
+    let known=known_native_references(&revision.projection)?;
+    let selected=crate::folder::expand_dropped_paths(paths,cancel)?;
+    let (files,verified)=select_nonmanaged_origins(selected,state.ledger.as_ref(),cancel)?;
+    let scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,&known,|a,b|progress("scan",a,b))?};
+    // Refuse unsupported native metadata/codec before creating any copy.
+    let _=scan_track_specs(&scan,false,cancel)?;
+    let (after_scan,_)=checked_owned_snapshot(dest,expected_sha,cancel)?;
+    if after_scan.marker_sha256!=revision.marker_sha256{return Err("Native ownership changed during scan".into())}
+    let mut stage=crate::folder::stage_native_managed_media(&root,library,scan,&known_hashes,batches,cancel,|phase,a,b|progress(phase,a,b))?;
+    let result=(||->Result<Value,String>{
+        let (current,_)=checked_owned_snapshot(dest,expected_sha,cancel)?;
+        if current.marker_sha256!=revision.marker_sha256{return Err("Native ownership changed while media copies were staged".into())}
+        let (specs,omitted)=scan_track_specs(&stage.scan,false,cancel)?;
+        let mut report=if specs.is_empty(){json!({"added":0,"sha256":expected_sha,"no_op":true,"mode":"native-copy-organized","media_copied":false,"tracks":known.len(),"batch":null,"copied_bytes":0})}
+            else{if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé avant publication".into())}
+                let mut report=edit_native_candidate_inner(dest,expected_sha,Some(&revision.marker_sha256),NativeEdit::AppendTracks{tracks:specs},Some(&mut stage),cancel)?;
+                report["batch"]=json!(stage.batch_path());report["copied_bytes"]=json!(stage.copies.iter().map(|e|e.size).sum::<u64>());report};
+        add_scan_report(&mut report,&stage.scan,&omitted,verified+stage.duplicate_bytes);Ok(report)
+    })();
+    match result{
+        Ok(report)=>Ok(report),
+        Err(e)=>{
+            // Roll back our media only when exact previous native authority
+            // (both ITL hash and ownership marker including provenance) is
+            // still confirmed. Unknown/committed/crashed revisions retain
+            // all copied bytes for recovery, never delete referenced files.
+            if owned_native_revision(dest).is_ok_and(|v|v.sha256==revision.sha256&&v.marker_sha256==revision.marker_sha256){
+                if let Err(recovery)=stage.rollback(){return Err(format!("{e}; {recovery}; originaux intacts"))}Err(e)
+            }else{stage.retain();Err(format!("{e}; native revision uncertain, managed copies retained for recovery at {:?}; originaux intacts",stage.batch_path()))}
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_managed_commit_tests{
+    use super::*;use std::{path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
+    struct Lab{root:PathBuf,library:PathBuf,media:PathBuf,source:PathBuf,old:Vec<u8>,marker:Vec<u8>,sha:String}
+    impl Lab{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("native-managed-commit-{}-{:016x}",std::process::id(),Pids::new().unwrap().create().unwrap()));fs::create_dir(&root).unwrap();
+            let library=root.join("library").join("Music.itl");let media=root.join("media");let originals=root.join("originals");fs::create_dir(&originals).unwrap();
+            fs::write(originals.join("old.flac"),include_bytes!("../tests/fixtures/synthetic-silence.flac")).unwrap();
+            create_empty_at(&library).unwrap();fill_owned_default(&originals,&library,&AtomicBool::new(false),|_,_|{}).unwrap();
+            let source=originals.join("new.mp3");fs::write(&source,include_bytes!("../tests/fixtures/synthetic-silence.mp3")).unwrap();
+            let old=fs::read(&library).unwrap();let marker=fs::read(edit_marker(&library).unwrap()).unwrap();let sha=native_sha(&old);Self{root,library,media,source,old,marker,sha}
+        }
+        fn unchanged(&self){assert_eq!(fs::read(&self.library).unwrap(),self.old);assert_eq!(fs::read(edit_marker(&self.library).unwrap()).unwrap(),self.marker);assert_eq!(fs::read(&self.source).unwrap(),include_bytes!("../tests/fixtures/synthetic-silence.mp3"));}
+    }
+    impl Drop for Lab{fn drop(&mut self){let _=fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn actual_published_batch_cancellation_rolls_back_if_old_authority_exact(){
+        let lab=Lab::new();let c=Arc::new(AtomicBool::new(false));let cc=c.clone();COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |_|cc.store(true,Ordering::Relaxed))));
+        let err=append_native_managed(&lab.library,&lab.sha,&[lab.source.clone()],false,&lab.media,&c,|_,_,_|{}).unwrap_err();assert!(err.contains("annulé"),"{err}");lab.unchanged();assert!(!lab.media.exists(),"published own verified batch withdrawn");
+    }
+    #[test]
+    fn changed_published_batch_retained_and_next_operation_refuses_orphan(){
+        let lab=Lab::new();let captured=Arc::new(Mutex::new(None::<PathBuf>));let path=captured.clone();
+        COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |batch|{fs::write(batch.join("unrelated.txt"),b"must retain external file").unwrap();*path.lock().unwrap()=Some(batch.to_owned());})));
+        let err=append_native_managed(&lab.library,&lab.sha,&[lab.source.clone()],false,&lab.media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err();assert!(err.contains("retained"),"{err}");lab.unchanged();let batch=captured.lock().unwrap().clone().unwrap();assert_eq!(fs::read(batch.join("unrelated.txt")).unwrap(),b"must retain external file");
+        let again=append_native_managed(&lab.library,&lab.sha,&[lab.source.clone()],false,&lab.media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err();assert!(again.contains("Unknown managed ITL batch"),"{again}");lab.unchanged();assert!(batch.exists());
+    }
+    #[test]
+    fn external_owner_change_after_publish_retains_batch_for_review(){
+        let lab=Lab::new();let mark=edit_marker(&lab.library).unwrap();let captured=Arc::new(Mutex::new(None::<PathBuf>));let path=captured.clone();let edit=mark.clone();
+        COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |batch|{fs::write(&edit,b"external marker change").unwrap();*path.lock().unwrap()=Some(batch.to_owned());})));
+        let err=append_native_managed(&lab.library,&lab.sha,&[lab.source.clone()],false,&lab.media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err();assert!(err.contains("revision uncertain"),"{err}");assert_eq!(fs::read(&lab.library).unwrap(),lab.old);assert_eq!(fs::read(&mark).unwrap(),b"external marker change");assert!(!is_native_editable(&lab.library));assert!(captured.lock().unwrap().as_ref().unwrap().exists());
+    }
 }

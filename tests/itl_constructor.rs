@@ -258,3 +258,99 @@ fn owned_native_folder_hierarchy_is_transactional_and_preserves_occurrences(){
     assert_eq!(std::fs::read(&original).unwrap(),original_bytes);assert!(is_native_editable(&owned));
     assert!(edit_native_candidate(&owned,&revision,NativeEdit::DeletePlaylist{pid:a}).is_err());
 }
+
+#[test]
+fn native_managed_copy_ledger_preserves_authority_and_duplicate_identity(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_default,append_native_managed,append_native_references,is_native_editable,is_native_editable_revision,edit_native_candidate,create_native_editable_copy,NativeEdit};
+    use sha2::{Digest,Sha256};use std::os::unix::fs::PermissionsExt;
+    fn digest(p:&std::path::Path)->String{format!("{:x}",Sha256::digest(std::fs::read(p).unwrap()))}
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Wapititune Library.itl");let source=d.path().join("originals");std::fs::create_dir(&source).unwrap();
+    let a=source.join("original.flac");let b=source.join("song.mp3");let alias=source.join("identical-other-name.mp3");let c=source.join("song.m4a");let dref=source.join("new-reference.flac");
+    std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.flac")).unwrap();create_empty_at(&dest).unwrap();fill_owned_default(&source,&dest,&AtomicBool::new(false),|_,_|{}).unwrap();
+    let initial=std::fs::read(&dest).unwrap();let init_sha=digest(&dest);let baseline=rockdock::itl::import_experimental(&dest).unwrap();let marker=lib.join(".Wapititune Library.itl.wapititune-edit-owner.json");let marker1=std::fs::read(&marker).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&marker1).unwrap()["schema"],1);
+    std::fs::write(&b,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&alias,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&c,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    let before=[(&a,digest(&a)),(&b,digest(&b)),(&alias,digest(&alias)),(&c,digest(&c))];
+    // Genuine iTunes re-locates references under the recorded management URI.
+    let inside=lib.join("Wapititune Media");
+    assert!(append_native_managed(&dest,&init_sha,&[b.clone()],false,&inside,&AtomicBool::new(false),|_,_,_|{}).unwrap_err().contains("outside"));
+    assert!(!inside.exists()); assert_eq!(std::fs::read(&dest).unwrap(),initial);assert_eq!(std::fs::read(&marker).unwrap(),marker1);
+    // Dedicated sibling media root retains absolute generated references.
+    let media=d.path().join("Wapititune Media");
+    let result=append_native_managed(&dest,&init_sha,&[b.clone(),alias.clone(),c.clone()],false,&media,&AtomicBool::new(false),|_,_,_|{}).unwrap();
+    assert_eq!(result["added"],2);assert_eq!(result["managed_duplicates_verified"],1);assert_eq!(result["media_copied"],true);assert_eq!(result["library_count"],3);
+    assert_eq!(std::fs::read(result["backup"].as_str().unwrap()).unwrap(),initial);assert_eq!(std::fs::read(result["previous_marker_backup"].as_str().unwrap()).unwrap(),marker1);
+    let rev=result["sha256"].as_str().unwrap().to_owned();let ld=result["managed_copy_ledger_sha256"].as_str().unwrap().to_owned();let ledger_path=lib.join(format!(".Wapititune Library.itl.wapititune-copy-{ld}.json"));assert_eq!(digest(&ledger_path),ld);assert_eq!(std::fs::metadata(&ledger_path).unwrap().permissions().mode()&0o777,0o600);
+    let marker2:serde_json::Value=serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();assert_eq!(marker2["schema"],2);assert_eq!(marker2["sha256"],rev);assert_eq!(marker2["managed_copy_ledger_sha256"],ld);
+    let ledger:serde_json::Value=serde_json::from_slice(&std::fs::read(&ledger_path).unwrap()).unwrap();let entries=ledger["entries"].as_array().unwrap();assert_eq!(entries.len(),2);
+    let projection=rockdock::itl::import_experimental(&dest).unwrap();let library_pid=projection["Library Persistent ID"].as_str().unwrap();assert_eq!(library_pid,baseline["Library Persistent ID"].as_str().unwrap());assert!(is_native_editable_revision(&dest,&rev,library_pid));assert!(is_native_editable(&dest));
+    for (id,row) in baseline["Tracks"].as_object().unwrap(){assert_eq!(&projection["Tracks"][id],row)}
+    for entry in entries{
+        let original=rockdock::catalog::decode_local_file_uri(entry["original_uri"].as_str().unwrap()).unwrap();let copied=rockdock::catalog::decode_local_file_uri(entry["copy_uri"].as_str().unwrap()).unwrap();
+        assert!(copied.starts_with(media.join("Ajouts-ITL").join(library_pid)));assert_eq!(std::fs::read(&copied).unwrap(),std::fs::read(&original).unwrap());assert_eq!(digest(&copied),entry["sha256"].as_str().unwrap());
+        assert!(projection["Tracks"].as_object().unwrap().values().any(|row|row["Persistent ID"]==entry["track_pid"]&&rockdock::catalog::decode_local_file_uri(row["Location"].as_str().unwrap()).unwrap()==copied));
+    }
+    let backups=std::fs::read_dir(&lib).unwrap().filter(|e|e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".wapititune-edit-backup-")).count();
+    let no_op=append_native_managed(&dest,&rev,&[b.clone(),alias.clone(),c.clone()],false,&media,&AtomicBool::new(false),|_,_,_|{}).unwrap();assert_eq!(no_op["added"],0);assert_eq!(no_op["no_op"],true);assert_eq!(no_op["managed_duplicates_verified"],3);assert_eq!(digest(&dest),rev);
+    assert_eq!(std::fs::read_dir(&lib).unwrap().filter(|e|e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".wapititune-edit-backup-")).count(),backups);
+    // Ordinary playlist and selected metadata edits preserve immutable ledger.
+    let track_id=projection["Tracks"].as_object().unwrap().keys().next().unwrap().parse::<u32>().unwrap();
+    let edit=edit_native_candidate(&dest,&rev,NativeEdit::CreatePlaylist{name:"Fictional list".into(),members:vec![track_id,track_id]}).unwrap();let rev2=edit["sha256"].as_str().unwrap();
+    let edit2=edit_native_candidate(&dest,rev2,NativeEdit::TrackMetadata{ids:vec![track_id],patch:serde_json::json!({"Name":"Fictional edited reference"})}).unwrap();let rev3=edit2["sha256"].as_str().unwrap();
+    // Integration: the new native playlist-folder graph preserves schema2 copy
+    // provenance across create/move and a subsequent reference append.
+    let folder=edit_native_candidate(&dest,rev3,NativeEdit::CreatePlaylistFolder{name:"Fictional folder".into(),parent:None}).unwrap();
+    let folder_pid=folder["playlist_pid"].as_str().unwrap().to_owned();let list_pid=edit["playlist_pid"].as_str().unwrap().to_owned();
+    let moved=edit_native_candidate(&dest,folder["sha256"].as_str().unwrap(),NativeEdit::MovePlaylist{pid:list_pid.clone(),expected_parent:None,parent:Some(folder_pid.clone())}).unwrap();
+    let rev3=moved["sha256"].as_str().unwrap();
+    let combined=rockdock::itl::import_experimental(&dest).unwrap();let lists=combined["Playlists"].as_array().unwrap();
+    let nested=lists.iter().find(|p|p["Playlist Persistent ID"]==list_pid).unwrap();
+    assert_eq!(nested["Parent Persistent ID"],folder_pid);assert_eq!(nested["Playlist Items"],serde_json::json!([{"Track ID":track_id},{"Track ID":track_id}]));
+    let owner:serde_json::Value=serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();assert_eq!(owner["managed_copy_ledger_sha256"],ld);assert_eq!(digest(&ledger_path),ld);
+    std::fs::write(&dref,include_bytes!("fixtures/synthetic-silence.flac")).unwrap();
+    // Selecting an already managed original in reference mode is verified
+    // and skipped, while one new reference is still appended natively.
+    let original_managed=rockdock::catalog::decode_local_file_uri(entries[0]["original_uri"].as_str().unwrap()).unwrap();
+    let add_ref=append_native_references(&dest,rev3,&[original_managed.clone(),dref.clone()],false,&AtomicBool::new(false),|_,_|{}).unwrap();assert_eq!(add_ref["added"],1);assert_eq!(add_ref["managed_duplicates_verified"],1);assert_eq!(add_ref["media_copied"],false);
+    let current=add_ref["sha256"].as_str().unwrap().to_owned();assert_eq!(digest(&ledger_path),ld);
+    let owner_after:serde_json::Value=serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();assert_eq!(owner_after["managed_copy_ledger_sha256"],ld);assert_eq!(owner_after["sha256"],current);
+    // Explicit newly owned copy preserves proof; a naked ITL with managed
+    // paths cannot acquire ownership without its separate provenance.
+    let copy=lib.join("editable-copy.itl");create_native_editable_copy(&dest,&copy).unwrap();assert!(is_native_editable(&copy));assert_eq!(digest(&lib.join(format!(".editable-copy.itl.wapititune-copy-{ld}.json"))),ld);
+    let naked=lib.join("bare.itl");std::fs::copy(&dest,&naked).unwrap();assert!(create_native_editable_copy(&naked,&lib.join("must-not-adopt.itl")).is_err());
+    // Changed original or target bytes must refuse duplicate rather than
+    // adding a second managed reference. Test files only, restore afterward.
+    let bytes=std::fs::read(&original_managed).unwrap();let mut changed=bytes.clone();changed[0]^=1;std::fs::write(&original_managed,&changed).unwrap();
+    assert!(append_native_managed(&dest,&current,&[original_managed.clone()],false,&media,&AtomicBool::new(false),|_,_,_|{}).is_err());assert_eq!(digest(&dest),current);std::fs::write(&original_managed,&bytes).unwrap();
+    let target=rockdock::catalog::decode_local_file_uri(entries[0]["copy_uri"].as_str().unwrap()).unwrap();std::fs::write(&target,&changed).unwrap();assert!(append_native_managed(&dest,&current,&[original_managed.clone()],false,&media,&AtomicBool::new(false),|_,_,_|{}).is_err());assert_eq!(digest(&dest),current);std::fs::write(&target,&bytes).unwrap();
+    for (p,h) in before{assert_eq!(digest(p),h)}
+    let mut corrupted=std::fs::read(&ledger_path).unwrap();corrupted.push(b' ');std::fs::write(&ledger_path,corrupted).unwrap();assert!(!is_native_editable(&dest));assert!(!is_native_editable_revision(&dest,&current,library_pid));assert!(edit_native_candidate(&dest,&current,NativeEdit::CreatePlaylist{name:"No".into(),members:vec![]}).is_err());assert_eq!(digest(&dest),current);
+}
+
+#[test]
+fn native_managed_cancel_and_source_changed_before_publish_keep_originals(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_default,append_native_managed};use sha2::{Digest,Sha256};use std::sync::atomic::Ordering;
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Wapititune Library.itl");let source=d.path().join("source");std::fs::create_dir(&source).unwrap();let a=source.join("initial.flac");std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.flac")).unwrap();create_empty_at(&dest).unwrap();fill_owned_default(&source,&dest,&AtomicBool::new(false),|_,_|{}).unwrap();
+    let initial=std::fs::read(&dest).unwrap();let sha=format!("{:x}",Sha256::digest(&initial));let marker=lib.join(".Wapititune Library.itl.wapititune-edit-owner.json");let old_marker=std::fs::read(&marker).unwrap();let media=d.path().join("Wapititune Media");let b=source.join("new.mp3");let bytes=include_bytes!("fixtures/synthetic-silence.mp3");std::fs::write(&b,bytes).unwrap();
+    assert!(append_native_managed(&dest,&sha,&[b.clone()],false,&media,&AtomicBool::new(true),|_,_,_|{}).is_err());assert!(!media.exists());
+    let cancel=AtomicBool::new(false);assert!(append_native_managed(&dest,&sha,&[b.clone()],false,&media,&cancel,|phase,_,_|if phase=="copy"{cancel.store(true,Ordering::Relaxed)}).is_err());assert!(!media.exists());assert_eq!(std::fs::read(&dest).unwrap(),initial);assert_eq!(std::fs::read(&marker).unwrap(),old_marker);
+    let mut changed=bytes.to_vec();changed[0]^=1;assert!(append_native_managed(&dest,&sha,&[b.clone()],false,&media,&AtomicBool::new(false),|phase,_,_|if phase=="copy"{std::fs::write(&b,&changed).unwrap()}).is_err());assert!(!media.exists());assert_eq!(std::fs::read(&b).unwrap(),changed);assert_eq!(std::fs::read(&dest).unwrap(),initial);assert_eq!(std::fs::read(&marker).unwrap(),old_marker);assert_eq!(std::fs::read(&a).unwrap(),include_bytes!("fixtures/synthetic-silence.flac"));
+}
+
+#[test]
+fn native_managed_stage_symlink_substitution_does_not_redirect_copy(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_default,append_native_managed};use sha2::{Digest,Sha256};use std::os::unix::fs::symlink;
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Wapititune Library.itl");let source=d.path().join("source");let outside=d.path().join("external-unrelated");std::fs::create_dir(&source).unwrap();std::fs::create_dir(&outside).unwrap();std::fs::write(outside.join("sentinel"),b"keep").unwrap();
+    let a=source.join("initial.flac");std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.flac")).unwrap();create_empty_at(&dest).unwrap();fill_owned_default(&source,&dest,&AtomicBool::new(false),|_,_|{}).unwrap();
+    let initial=std::fs::read(&dest).unwrap();let sha=format!("{:x}",Sha256::digest(&initial));let marker=lib.join(".Wapititune Library.itl.wapititune-edit-owner.json");let old_marker=std::fs::read(&marker).unwrap();let pid=rockdock::itl::import_experimental(&dest).unwrap()["Library Persistent ID"].as_str().unwrap().to_owned();
+    let media=d.path().join("Wapititune Media");let b=source.join("new.mp3");let c=source.join("new.m4a");std::fs::write(&b,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&c,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    let result=append_native_managed(&dest,&sha,&[b.clone(),c.clone()],false,&media,&AtomicBool::new(false),|phase,n,_|if phase=="copy"&&n==1{
+        let parent=media.join("Ajouts-ITL").join(&pid);let stage=std::fs::read_dir(&parent).unwrap().next().unwrap().unwrap().path();let artist=std::fs::read_dir(&stage).unwrap().next().unwrap().unwrap().path();
+        std::fs::rename(&artist,stage.join("externally-moved-artist")).unwrap();symlink(&outside,&artist).unwrap();
+    });
+    assert!(result.is_err());assert_eq!(std::fs::read(&dest).unwrap(),initial);assert_eq!(std::fs::read(&marker).unwrap(),old_marker);assert_eq!(std::fs::read_dir(&outside).unwrap().count(),1);assert_eq!(std::fs::read(outside.join("sentinel")).unwrap(),b"keep");
+    assert_eq!(std::fs::read(&b).unwrap(),include_bytes!("fixtures/synthetic-silence.mp3"));assert_eq!(std::fs::read(&c).unwrap(),include_bytes!("fixtures/synthetic-silence.m4a"));
+    // A substituted stage is retained, not recursively deleted or reused.
+    let parent=media.join("Ajouts-ITL").join(pid);assert_eq!(std::fs::read_dir(&parent).unwrap().count(),1);
+    assert!(append_native_managed(&dest,&sha,&[b],false,&media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err().contains("Unknown managed ITL batch"));
+}

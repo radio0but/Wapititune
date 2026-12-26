@@ -1005,8 +1005,10 @@ fn copy_verified(source: &Path, dest: &Path, size: u64, expected:&SourceFingerpr
         return Err("Source changed during copy; no output published".into());
     }
     output.sync_all().map_err(|e| e.to_string())?;
+    let copy_fp=SourceFingerprint::from_metadata(&output.metadata().map_err(|e|e.to_string())?);
     drop(output);
-    let mut verify = fs::File::open(dest).map_err(|e| e.to_string())?;
+    let mut verify=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(dest).map_err(|e|e.to_string())?;
+    if SourceFingerprint::from_metadata(&verify.metadata().map_err(|e|e.to_string())?)!=copy_fp{return Err("Staged copy identity changed before verification".into())}
     let mut dest_hash = Sha256::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -1019,6 +1021,7 @@ fn copy_verified(source: &Path, dest: &Path, size: u64, expected:&SourceFingerpr
         dest_hash.update(&bytes[..n]);
     }
     let source_hash=source_hash.finalize();
+    if SourceFingerprint::from_metadata(&verify.metadata().map_err(|e|e.to_string())?)!=copy_fp||!fs::symlink_metadata(dest).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&SourceFingerprint::from_metadata(&m)==copy_fp){return Err("Staged copy identity changed during verification".into())}
     if source_hash != dest_hash.finalize() {
         return Err("Copy verification failed".into());
     }
@@ -1544,4 +1547,184 @@ mod metadata_reader_tests {
             println!("reader={} path/stat={:.3}ms open/fstat={:.3}ms probe/tag+properties={:.3}ms final fstat={:.3}ms underlying(read,seek,bytes)={:?}",if new{"new"}else{"old"},path_time.as_secs_f64()*1000.,open_time.as_secs_f64()*1000.,parse_time.as_secs_f64()*1000.,post_time.as_secs_f64()*1000.,counts.0.get());
         }
     }
+}
+
+// Native ITL managed addition staging. This is only a filesystem stage;
+// the authoritative ITL transaction and provenance marker authorize publish.
+pub(crate) const NATIVE_COPY_LAYOUT:&str="Ajouts-ITL";
+#[derive(Clone,Debug)]
+pub(crate) struct NativeManagedCopy{
+    pub original_uri:String,pub copy_uri:String,pub sha256:String,pub size:u64,
+    source:PathBuf,fingerprint:SourceFingerprint,
+}
+pub(crate) fn stable_media_digest(path:&Path,cancel:&AtomicBool)->Result<(String,SourceFingerprint),String>{
+    use std::io::Read;
+    if cancel.load(Ordering::Relaxed){return Err("Ajout annulé avant vérification".into())}
+    if !path.is_absolute()||path.canonicalize().map_err(|e|e.to_string())?!=path{return Err("Media path changed or is not canonical".into())}
+    let pm=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !pm.is_file()||pm.file_type().is_symlink(){return Err("Media is not a real regular file".into())}
+    let fp=SourceFingerprint::from_metadata(&pm);
+    let mut f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(|e|e.to_string())?;
+    if SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=fp{return Err("Media identity changed before hash".into())}
+    let mut hash=Sha256::new();let mut n=0u64;let mut buf=vec![0;1024*1024];
+    loop{if cancel.load(Ordering::Relaxed){return Err("Ajout annulé pendant vérification".into())}let count=f.read(&mut buf).map_err(|e|e.to_string())?;if count==0{break}n=n.checked_add(count as u64).ok_or("Media size overflow")?;hash.update(&buf[..count]);}
+    if n!=fp.size||SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=fp||!source_matches(path,&fp){return Err("Media changed during content verification".into())}
+    Ok((format!("{:x}",hash.finalize()),fp))
+}
+fn source_matches(path:&Path,fp:&SourceFingerprint)->bool{
+    path.canonicalize().is_ok_and(|p|p==path)&&fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&SourceFingerprint::from_metadata(&m)==*fp)
+}
+pub(crate) fn native_media_root(path:&Path)->Result<PathBuf,String>{media_root_path(path)}
+pub(crate) fn native_batch_path(path:&Path,pid:&str)->Option<PathBuf>{
+    // Detect our reserved layout, including after an ITL file is copied away
+    // from its provenance marker. No assumption about chosen media root.
+    let file=path.file_name()?;if file.is_empty(){return None}
+    let album=path.parent()?;let artist=album.parent()?;let batch=artist.parent()?;
+    let id=batch.parent()?;let layout=id.parent()?;
+    if id.file_name()?.to_str()?!=pid||layout.file_name()?.to_str()?!=NATIVE_COPY_LAYOUT||!batch.file_name()?.to_str()?.starts_with("Lot-"){return None}
+    Some(batch.to_path_buf())
+}
+fn validate_native_batch_parent(root:&Path,pid:&str,expected:&HashSet<PathBuf>,transient:Option<(&Path,(u64,u64))>)->Result<(),String>{
+    let layout=root.join(NATIVE_COPY_LAYOUT);let parent=layout.join(pid);
+    for d in [root,&layout,&parent]{
+        match fs::symlink_metadata(d){Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{if expected.is_empty()&&transient.is_none(){return Ok(())}return Err("Expected previous managed ITL directory is missing; review required".into())},_=>return Err("Managed ITL directory is not a real directory".into())}
+    }
+    let mut found=HashSet::new();let mut transient_found=false;
+    for entry in fs::read_dir(&parent).map_err(|e|e.to_string())?{
+        let p=entry.map_err(|e|e.to_string())?.path();
+        if transient.is_some_and(|(allowed,id)|p==allowed&&path_has_identity(&p,id)){transient_found=true;continue}
+        if !expected.contains(&p)||!fs::symlink_metadata(&p).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()){return Err(format!("Unknown managed ITL batch retained for review: {}",p.display()))}
+        found.insert(p);
+    }
+    if found!=*expected||transient.is_some()!=transient_found{return Err("Missing or changed managed ITL batch; review required".into())}
+    Ok(())
+}
+pub(crate) struct NativeManagedStage{
+    batch:Option<ManagedBatch>,_created:CreatedMediaDirs,root:PathBuf,pid:String,expected_batches:HashSet<PathBuf>,dir_ids:HashMap<PathBuf,(u64,u64)>,
+    pub scan:ScanResult,pub copies:Vec<NativeManagedCopy>,pub duplicate_bytes:usize,
+}
+impl NativeManagedStage{
+    fn directory_manifest_intact(&self)->bool{self.batch.as_ref().is_none_or(|b|self.dir_ids.iter().all(|(rel,id)|path_has_identity(&b.current_path().join(rel),*id)))}
+    pub fn batch_path(&self)->Option<PathBuf>{self.batch.as_ref().map(ManagedBatch::final_path)}
+    pub fn publish(&mut self,cancel:&AtomicBool)->Result<(),String>{
+        if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé avant publication".into())}
+        if !self.directory_manifest_intact(){return Err("Staged native media directory identity changed".into())}
+        let batch=self.batch.as_mut().ok_or("No staged media batch")?;
+        let stage_real=batch.parent_path.join(&batch.stage_name);
+        validate_native_batch_parent(&self.root,&self.pid,&self.expected_batches,Some((&stage_real,batch.stage_id)))?;
+        if self.copies.iter().any(|e|!source_matches(&e.source,&e.fingerprint)){return Err("Source changed after verified copy; no publication".into())}
+        batch.publish()?;self.verify_published()
+    }
+    pub fn verify_published(&self)->Result<(),String>{
+        let batch=self.batch.as_ref().ok_or("No staged media batch")?;
+        if !batch.published||!path_has_identity(&batch.parent_path,batch.parent_id)||!batch.intact()||!self.directory_manifest_intact(){return Err("Published managed ITL batch changed; keep for recovery".into())}
+        let final_path=batch.final_path();validate_native_batch_parent(&self.root,&self.pid,&self.expected_batches,Some((&final_path,batch.stage_id)))?;
+        if self.copies.iter().any(|e|!source_matches(&e.source,&e.fingerprint)){return Err("Source changed before ITL commit; no write".into())}
+        Ok(())
+    }
+    pub fn rollback(&mut self)->Result<(),String>{
+        if !self.directory_manifest_intact(){if let Some(batch)=self.batch.as_mut(){batch.committed=true;return Err(format!("Managed directory identity changed; batch retained for review: {}",batch.current_path().display()))}}
+        if let Some(batch)=self.batch.as_mut(){batch.rollback_published()?;if !batch.intact(){batch.committed=true;return Err(format!("Uncertain private staging retained for recovery: {}",batch.parent_path.join(&batch.stage_name).display()))}}
+        if !self.directory_manifest_intact(){if let Some(batch)=self.batch.as_mut(){batch.committed=true;return Err(format!("Uncertain directory retained for recovery: {}",batch.current_path().display()))}}
+        Ok(())
+    }
+    pub fn commit(&mut self){if let Some(batch)=self.batch.as_mut(){batch.committed=true}}
+    pub fn retain(&mut self){self.commit()}
+}
+impl Drop for NativeManagedStage{
+    fn drop(&mut self){
+        // Legacy ManagedBatch removes private unpublished staging on Drop.
+        // Native copy additionally requires a complete recorded file/dir
+        // identity match; any unregistered/replaced content is retained.
+        let dirs_ok=self.directory_manifest_intact();if let Some(batch)=self.batch.as_mut(){if !batch.committed&&!batch.published&&(!batch.intact()||!dirs_ok){batch.committed=true}}
+    }
+}
+fn native_stage_subdir(parent:&fs::File,relative:&Path,root:&Path,ids:&mut HashMap<PathBuf,(u64,u64)>,directories:&mut HashSet<PathBuf>)->Result<fs::File,String>{
+    use std::os::unix::fs::DirBuilderExt;
+    let name=relative.file_name().ok_or("Missing staged directory component")?;
+    let actual=root.join(relative);let pinned=pinned_path(parent).join(name);
+    if ids.contains_key(relative){
+        let dir=open_real_dir(&pinned)?;let id=directory_identity(&dir)?;
+        if ids.get(relative)!=Some(&id)||!path_has_identity(&actual,id){return Err("Known staged media directory replaced".into())}return Ok(dir)
+    }
+    // New stage directories are ours only if exclusive mkdir succeeds. Do
+    // not follow or reuse any unregistered existing directory/symlink.
+    fs::DirBuilder::new().mode(0o700).create(&pinned).map_err(|e|format!("Staged directory not exclusively created: {e}"))?;
+    let dir=open_real_dir(&pinned)?;let id=directory_identity(&dir)?;
+    if !path_has_identity(&actual,id){return Err("New staged directory moved before validation".into())}
+    ids.insert(relative.to_path_buf(),id);directories.insert(relative.to_path_buf());Ok(dir)
+}
+pub(crate) fn stage_native_managed_media(
+    media_root:&Path,pid:&str,mut scan:ScanResult,known_hashes:&HashMap<String,PathBuf>,expected_batches:HashSet<PathBuf>,cancel:&AtomicBool,
+    mut progress:impl FnMut(&str,usize,usize)
+)->Result<NativeManagedStage,String>{
+    if pid.len()!=16||!pid.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid managed library identity".into())}
+    let root=media_root_path(media_root)?;
+    validate_native_batch_parent(&root,pid,&expected_batches,None)?;
+    let tracks=scan.library["Tracks"].as_object_mut().ok_or("Missing scanned music")?;
+    let mut selected=Vec::new();let mut hashes=HashSet::new();let mut duplicate_bytes=0usize;
+    for (key,row) in tracks.iter(){
+        if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé".into())}
+        let location=row["Location"].as_str().ok_or("Missing source location")?;
+        let source=crate::catalog::decode_local_file_uri(location)?;
+        if source.starts_with(&root){return Err("Source already lies inside managed destination; choose reference mode or another root".into())}
+        let fp:SourceFingerprint=serde_json::from_value(row["RockDock Source Fingerprint"].clone()).map_err(|_|"Missing source fingerprint")?;
+        let (hash,actual)=stable_media_digest(&source,cancel)?;
+        if actual!=fp||row["Size"].as_u64()!=Some(fp.size){return Err("Source changed since metadata scan".into())}
+        if let Some(copy)=known_hashes.get(&hash){
+            let (actual,_)=stable_media_digest(copy,cancel)?;
+            if actual!=hash{return Err("Existing managed copy content changed; review required".into())}
+            duplicate_bytes+=1;continue
+        }
+        if !hashes.insert(hash.clone()){duplicate_bytes+=1;continue}
+        selected.push((key.clone(),source,fp,hash));
+    }
+    let keep=selected.iter().map(|v|v.0.clone()).collect::<HashSet<_>>();tracks.retain(|k,_|keep.contains(k));scan.imported=selected.len();
+    let mut stage=NativeManagedStage{batch:None,_created:CreatedMediaDirs::default(),root:root.clone(),pid:pid.into(),expected_batches,dir_ids:HashMap::new(),scan,copies:Vec::new(),duplicate_bytes};
+    if selected.is_empty(){return Ok(stage)}
+    let root_dir=open_or_create_media_dir(&root,&root,&mut stage._created)?;
+    let layout=root.join(NATIVE_COPY_LAYOUT);let layout_dir=open_or_create_media_dir(&pinned_path(&root_dir).join(NATIVE_COPY_LAYOUT),&layout,&mut stage._created)?;
+    let parent=layout.join(pid);let parent_dir=open_or_create_media_dir(&pinned_path(&layout_dir).join(pid),&parent,&mut stage._created)?;
+    let total=selected.iter().try_fold(0u64,|n,(_,_,fp,_)|n.checked_add(fp.size).ok_or("Media size overflow"))?;
+    if free_bytes(&pinned_path(&parent_dir))?<total.saturating_add(16*1024*1024){return Err("Espace libre insuffisant pour les copies ITL".into())}
+    stage.batch=Some(ManagedBatch::new(parent_dir,parent)?);
+    let result=(||->Result<(),String>{
+        let batch=stage.batch.as_mut().ok_or("Missing managed batch")?;
+        let rows=stage.scan.library["Tracks"].as_object_mut().ok_or("Missing prepared scan")?;
+        let stage_path=batch.stage_path();let root_fd=open_real_dir(&stage_path)?;if directory_identity(&root_fd)?!=batch.stage_id{return Err("Native stage replaced".into())}
+        let mut occupied=HashSet::new();let count=selected.len();
+        for (i,(key,source,fp,expected_hash)) in selected.into_iter().enumerate(){
+            if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé".into())}
+            let row=rows.get_mut(&key).ok_or("Missing selected row")?;
+            let old=row["Location"].as_str().ok_or("Missing selected source")?.to_owned();
+            let artist=safe_segment(row["Album Artist"].as_str().filter(|s|!s.is_empty()).or_else(||row["Artist"].as_str()).unwrap_or("Artiste inconnu"),"Artiste inconnu");
+            let album=safe_segment(row["Album"].as_str().unwrap_or("Album inconnu"),"Album inconnu");
+            let stem=safe_segment(source.file_stem().unwrap_or_default().to_string_lossy().as_ref(),"Morceau");
+            let ext=source.extension().and_then(|x|x.to_str()).ok_or("Missing source extension")?;
+            let mut rel=PathBuf::from(&artist).join(&album).join(format!("{stem}.{ext}"));
+            if !occupied.insert(rel.to_string_lossy().to_lowercase()){
+                rel=PathBuf::from(&artist).join(&album).join(format!("{stem} ({}).{ext}",&expected_hash[..12]));
+                if !occupied.insert(rel.to_string_lossy().to_lowercase()){return Err("Unique managed ITL filename collision".into())}
+            }
+            // Create/open each owned directory through its pinned parent FD;
+            // never let a symlink or substituted ancestor redirect copies.
+            let artist_rel=PathBuf::from(&artist);let artist_fd=native_stage_subdir(&root_fd,&artist_rel,&stage_path,&mut stage.dir_ids,&mut batch.dirs)?;
+            let album_rel=artist_rel.join(&album);let album_fd=native_stage_subdir(&artist_fd,&album_rel,&stage_path,&mut stage.dir_ids,&mut batch.dirs)?;
+            let target=pinned_path(&album_fd).join(rel.file_name().ok_or("Missing native copy filename")?);
+            let hash=copy_verified(&source,&target,fp.size,&fp,cancel)?;
+            let actual=batch.stage_path().join(&rel);let pinned_fp=SourceFingerprint::from_metadata(&fs::symlink_metadata(&target).map_err(|e|e.to_string())?);
+            if !path_has_identity(&batch.stage_path(),batch.stage_id)||![&artist_rel,&album_rel].iter().all(|r|stage.dir_ids.get(*r).is_some_and(|id|path_has_identity(&stage_path.join(r),*id)))||!fs::symlink_metadata(&actual).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&SourceFingerprint::from_metadata(&m)==pinned_fp){return Err("Native stage directory/file moved during verified copy".into())}
+            batch.register_file(&rel)?;
+            if hash!=expected_hash{return Err("Source/copy content changed between planning and copy".into())}
+            let final_uri=file_uri(&batch.final_path().join(&rel));row["Location"]=json!(final_uri);
+            stage.copies.push(NativeManagedCopy{original_uri:old,copy_uri:final_uri,sha256:hash,size:fp.size,source,fingerprint:fp});
+            progress("copy",i+1,count);
+        }
+        Ok(())
+    })();
+    if let Err(e)=result{
+        let dirs_ok=stage.directory_manifest_intact();if let Some(batch)=stage.batch.as_mut(){if !batch.intact()||!dirs_ok{batch.committed=true;return Err(format!("{e}; private staging retained for recovery: {}",batch.parent_path.join(&batch.stage_name).display()))}}
+        return Err(e)
+    }
+    Ok(stage)
 }

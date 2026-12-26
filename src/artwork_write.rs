@@ -103,6 +103,13 @@ fn source_from_catalog(catalog:&Path,id:&str)->Result<(PathBuf,Value,Option<Nati
     let mut selected=revision.projection["Tracks"].get(id).cloned().ok_or("Selected track no longer exists in actual ITL")?;
     if selected["Track ID"].as_u64()!=Some(track_id)||raw["Track ID"].as_u64()!=Some(track_id)||selected["Persistent ID"].as_str()!=Some(track_pid){return Err("Selected track identity differs from actual ITL; reload before file edit".into())}
     if crate::media_categories::protected(&selected){return Err("Actual ITL indicates protected media".into())}
+    // A managed copy is bound to immutable original/copy bytes in the owned
+    // schema2 ledger. Editing its embedded tags now would invalidate that
+    // provenance; never pretend a per-file backup can also update native
+    // authority. Check the authoritative path before any optional mapping.
+    if selected["Location"].as_str().and_then(|uri|crate::catalog::decode_local_file_uri(uri).ok()).is_some_and(|p|crate::folder::native_batch_path(&p,library_pid).is_some()){
+        return Err("Cette copie organisée est liée à sa preuve SHA-256. La modification physique de sa pochette est indisponible; les fichiers référencés ordinaires restent pris en charge. Aucune modification effectuée.".into())
+    }
     let maps=crate::media_map::parse_rules(&rules)?;
     let mut single=serde_json::Map::new();single.insert(id.to_owned(),selected);
     let mut projection=json!({"Tracks":single});
@@ -542,6 +549,24 @@ mod tests{
         edit_native_candidate(&itl,index["sha256"].as_str().unwrap(),NativeEdit::CreatePlaylist{name:"Synthetic edit".into(),members:vec![]}).unwrap();
         assert!(preview(&db,&id,&cover,None).unwrap_err().contains("revision changed"));
         assert!(apply(&db,&id,&cover,None,plan["token"].as_str().unwrap(),true).is_err());assert_eq!(fs::read(&song).unwrap(),original);
+    }
+    #[test]
+    fn managed_native_copy_artwork_refuses_without_changing_ledger_or_files(){
+        use crate::itl_constructor::{create_empty_at,fill_owned_default,append_native_managed};
+        let lab=Lab::new("managed-artwork");let itl=lab.file("management/Wapititune Library.itl");create_empty_at(&itl).unwrap();
+        let origins=lab.file("originals");fs::DirBuilder::new().mode(0o700).create(&origins).unwrap();let ordinary=origins.join("a.flac");fs::write(&ordinary,include_bytes!("../tests/fixtures/synthetic-silence.flac")).unwrap();
+        fill_owned_default(&origins,&itl,&AtomicBool::new(false),|_,_|{}).unwrap();
+        let initial=sha(&fs::read(&itl).unwrap());let source=origins.join("b.mp3");fs::write(&source,include_bytes!("../tests/fixtures/synthetic-silence.mp3")).unwrap();
+        let report=append_native_managed(&itl,&initial,&[source.clone()],false,&lab.file("outside-media"),&AtomicBool::new(false),|_,_,_|{}).unwrap();
+        let expected=report["managed_copy_ledger_sha256"].as_str().unwrap();let marker=lab.file("management/.Wapititune Library.itl.wapititune-edit-owner.json");let ledger=lab.file(&format!("management/.Wapititune Library.itl.wapititune-copy-{expected}.json"));
+        let read=crate::itl::import_experimental(&itl).unwrap();let (id,row)=read["Tracks"].as_object().unwrap().iter().find(|(_,r)|r["Location"].as_str().unwrap_or("").contains("Ajouts-ITL")).unwrap();
+        let actual=crate::catalog::decode_local_file_uri(row["Location"].as_str().unwrap()).unwrap();
+        let check_paths=[&itl,&marker,&ledger,&source,&actual,&ordinary];let before:Vec<Vec<u8>>=check_paths.iter().map(|p|fs::read(p).unwrap()).collect();
+        let index=crate::itl::direct_index(&itl,&lab.file("cache"),&[],&AtomicBool::new(false)).unwrap();let db=PathBuf::from(index["catalog"].as_str().unwrap());let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();
+        let db_before=fs::read(&db).unwrap();assert!(preview(&db,id,&cover,None).unwrap_err().contains("copie organisée"));
+        assert!(apply(&db,id,&cover,None,"unapproved",true).unwrap_err().contains("copie organisée"));
+        assert_eq!(fs::read(&db).unwrap(),db_before);for (p,bytes) in check_paths.iter().zip(before){assert_eq!(fs::read(p).unwrap(),bytes)}
+        assert!(crate::itl_constructor::is_native_editable(&itl));
     }
     #[test]
     fn native_revision_race_rolls_back_physical_artwork_without_changing_library(){

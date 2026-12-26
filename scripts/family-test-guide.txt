@@ -38,6 +38,13 @@ Première ouverture Wapititune — essai privé sous Linux
    Vérifier la quantité, métadonnées, pochettes, dossiers de listes, ordre,
    répétitions et identités persistantes; comparer l'XML correspondant. Un
    import ITL historique de 2008 n'est pas garanti : conserver l'XML disponible.
+   Dans une bibliothèque Wapititune neuve, indépendante et éditable seulement,
+   les ajouts ultérieurs peuvent être référencés ou copiés sur confirmation.
+   Choisir un dossier média séparé, hors du dossier de gestion ITL (par exemple
+   un dossier frère). Ne pas faire cet essai sur les originaux du père.
+   La preuve SHA-256 des copies est conservée dans un registre privé; la
+   modification physique de leur pochette demeure bloquée. Une première
+   consultation en références reste recommandée pour la migration.
 4. Ne pas autoriser de transfert USB ou modification système dans cette première
    séance. L'inventaire en lecture seule des appareils nécessite une session
    séparée, accord du propriétaire, modèle/firmware et sauvegarde vérifiée.

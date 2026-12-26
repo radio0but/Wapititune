@@ -389,7 +389,7 @@ marker and cycle checks still run in the engine. The GUI smoke recipe
 `python3 qt-desktop/tests/native_itl_folders.py` creates silent fixtures
 and exercises dialog clicks, nested move-in/out, rename, cycle refusal,
 backup count and an unmarked historical copy; run with built integrated
-CLI/Qt binaries in a restricted offscreen namespace. The integrated actual Qt smoke passed for all seven guarded transactions, historical-copy refusal and unchanged source media.
+CLI/Qt binaries in a restricted offscreen namespace. The actual integrated Qt smoke passed all seven guarded transactions, historical-copy refusal and unchanged media.
 
 ### Genuine iTunes oracle
 
@@ -443,3 +443,28 @@ media scan or cold-disk claim. Both source and owned ITL SHA-256 unchanged.
 The index remains disposable/read-only. Native playlist edits also read
 only their selected playlist projection rather than exporting the full
 40,000-track cache to discover its previous membership.
+
+## Owned native organized-copy append (separate external media root)
+
+Managed copy is a later file/folder/drop operation after an owned native
+library exists. An explicit confirm precedes any copy; reference and cancel
+remain available, and the current saved copy preference is not silently
+changed. The selected media root must be outside the recorded management
+URI. A controlled genuine iTunes experiment opened an in-management-root
+copy but relocated its URI; that candidate was rejected. A sibling external
+root then passed a genuine native iTunes 12.10.11.2 re-export: all four track
+PIDs, twenty normalized fields, two copied and two ordinary absolute paths,
+and repeated playlist order matched. This is synthetic music only.
+
+The owner marker upgrades from schema1 to schema2 with a private immutable
+content-addressed ledger. Each copied item's original/copy path, size, digest
+and persistent identity are bound to the verified new native graph, never
+automatically adopted from a naked historical ITL. Original source bytes
+remain unchanged. Exact staged-copy verification, no-clobber publication,
+backup of previous master/marker, duplicate no-op and safe cancellation are
+tested. Any uncertain commit or externally replaced staging retains recovery
+files; unknown files are never recursively removed. Subsequent folder
+create/move with duplicate playlist entries and reference append preserve the
+ledger. Physical embedded artwork edit of a ledger-bound managed copy is
+refused pending an atomic media+provenance transaction; artwork display and
+ordinary referenced-file explicit artwork are unaffected.

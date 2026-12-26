@@ -23,7 +23,7 @@ lists the working scope and the evidence/remaining gate.
 | Feature | Implemented | Tested |
 |---|---|---|
 | Native Linux Qt6 desktop | Yes: catalog, filters, artwork, menus, playlists | Real Qt tests on isolated desktop, 19-track iTunes export and 40,000 synthetic tracks; physical desktop acceptance ongoing |
-| Folder import and incremental additions | Yes in local legacy catalogs: references or explicitly chosen staged copies. New owned ITLs: initial folder scan and later transactional reference-only file/folder/drop append; copy-organized append explicitly refused | Native Qt folder/drop/append, duplicate no-op, prior ITL backup and source SHA tests. Actual earlier 31,996 imported, 781 then rejected; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
+| Folder import and incremental additions | Yes in local legacy catalogs: references or explicitly chosen staged copies. New owned ITLs: initial reference folder scan and later transactional reference or explicitly confirmed organized-copy file/folder/drop append to a separate media root | Native Qt folder/drop/reference and confirmed organized copy, cancellation, duplicate no-op, prior ITL backup, source/copy SHA and immutable provenance tests. Genuine isolated iTunes confirmed four PIDs, twenty fields, two original plus two copied absolute paths and repeated playlist order. Actual earlier 31,996 imported, 781 then rejected; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
 | Progressive import preview | Yes: temporary bounded track/artist/album view, lazy local artwork, explicit playback, cancellation before atomic final ITL/ownership publish; not the master | Actual offscreen isolated Qt synthetic: first row ~112 ms; album/art and explicit muted playback ~192 ms; cancel leaves target empty, successful owner marker mode 0600 and SHA exact. No cold real-library speed claim; preview play stops when closed. |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
 | Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty, 19-track and observed 12.10.11.2 playlist-folder ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; owned 40k warm marker A/B 4.411→1.127s median (variable samples, same source/index, no media scan); historical actual 40k library unverified |
@@ -108,14 +108,26 @@ Unsupported native formats, ambiguous references, invalid ownership or stale
 revisions are rejected instead of rewriting the library. Repeated paths are
 reported/skipped; same-size historical references without source fingerprints
 are not certified unchanged. New references are independently read back;
-no-op additions do not rewrite the ITL or create a backup. No media data is
+no-op additions do not rewrite the ITL or create a backup. In reference mode, no media data is
 modified, copied or moved.
 
-**Copy/organize preference is not silently ignored.** Managed-copy mode for a
-native ITL is disabled until durable source-identity provenance can be verified.
-A drop in that mode is refused without changing the preference, while the file
-or folder dialog offers an explicit choice to reference in place or cancel.
-Copy-organize functionality for the legacy local catalog is separate.
+**Copy/organize preference is not silently ignored.** For an owned native ITL,
+file/folder/drop append can explicitly select copied-and-organized media or
+reference in place. Copies require a dedicated media root **outside** the
+recorded ITL management directory; an in-directory root is refused because
+genuine iTunes may relocate those absolute references when opening the ITL.
+A sibling directory is a safe example. The app does not relocate the management
+URI or silently change existing preferences. Originals are never moved,
+modified or deleted. Copied files use a distinct `Ajouts-ITL` batch layout,
+verify exact SHA-256 and source identity, and publish before atomic ITL commit
+with a private immutable content-addressed provenance sidecar and schema2
+owner marker. A duplicate with verified bytes is a no-op. If commit outcome
+is uncertain, copied data is retained for review, not blindly deleted.
+A managed copy's physical embedded artwork is deliberately not rewritten
+because doing so would invalidate the byte-provenance ledger; ordinary
+reference files still support the explicit guarded artwork operation.
+The first automatic empty-library fill references in place. Copy-organize
+functionality for legacy catalogs remains separate.
 
 Validation: synthetic native constructor tests cover two successive appends,
 existing track/list PIDs and A–B–A occurrence order, duplicate/no-op, cancellation,
@@ -128,7 +140,7 @@ member PIDs, including two repeated three-item ordinary lists. iTunes
 renumbered transient numeric track IDs, omitted three empty internal system
 categories, and exported Date Added five hours ahead in the same Wine-timezone
 scenario. These are known limitations, not adjustments or a historic-library
-compatibility claim. The native Qt append smoke remains a separate gate.
+compatibility claim. The actual native Qt reference and organized-copy append smokes passed on synthetic media. The native organized-copy genuine iTunes oracle retained four persistent IDs, twenty normalized fields, two copied and two original absolute paths, and repeated playlist order. In-directory management-root references were deliberately excluded after a controlled relocation observation.
 
 ## Create a new experimental ITL from a music folder
 
@@ -165,7 +177,7 @@ rewritten. Earlier generated candidates are not fully interoperable until
 repaired; do not overwrite original libraries.
 The current laboratory scope validates MP3, AAC/ALAC in MP4, FLAC, WAV, AIFF,
 Vorbis and Opus metadata records, not all possible containers or codec variants.
-No arbitrary ITL version or native playback promise is made. The new independent populated file receives an exact hash/PID ownership marker after verified creation. Supported ordinary playlist, metadata and reference append operations then use the native ITL transaction and preserve previous revision backups. Its disposable search index remains read-only and is never the master. Earlier/arbitrary iTunes ITLs remain read-only unless an independently generated graph is explicitly adopted as a NEW editing copy. Native copy-organized media append is currently refused rather than silently switching to references; actual Apple device writing remains blocked. For scripted tests only:
+No arbitrary ITL version or native playback promise is made. The new independent populated file receives an exact hash/PID ownership marker after verified creation. Supported ordinary playlist, metadata and reference append operations then use the native ITL transaction and preserve previous revision backups. Its disposable search index remains read-only and is never the master. Earlier/arbitrary iTunes ITLs remain read-only unless an independently generated graph is explicitly adopted as a NEW editing copy. Later owned native additions support optional organized-copy external media root with explicit confirmation and exact provenance; first fill references in place. Actual Apple device writing remains blocked. For scripted tests only:
 
 ```sh
 rockdock create-itl-experimental SOURCE_MUSIC_FOLDER NEW_SEPARATE_FOLDER/library.itl
@@ -193,7 +205,7 @@ modification. A separate explicitly confirmed single-file MP3/FLAC artwork
 replacement is available for selected local writable sources, with exact backup
 and verified unchanged audio payload; owned native ITL authority is revalidated.
 Synthetic Rust and actual isolated Qt tests passed. This does not edit a
-historical read-only ITL or bulk-update albums. Native iTunes proprietary artwork-cache ingestion remains
+historical read-only ITL or bulk-update albums; physical embedded artwork changes are refused for ledger-bound native managed copies to preserve byte provenance. Native iTunes proprietary artwork-cache ingestion remains
 unverified and separate from embedded/sidecar support.
 
 ## Existing iTunes folders and future ITL storage

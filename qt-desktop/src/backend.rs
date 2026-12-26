@@ -276,6 +276,9 @@ pub mod qobject {
         #[cxx_name="appendDroppedPaths"]
         fn append_dropped_paths(self:Pin<&mut Self>,sources:&QString)->bool;
         #[qinvokable]
+        #[cxx_name="validateNativeManagedDrop"]
+        fn validate_native_managed_drop(self:Pin<&mut Self>,sources:&QString)->bool;
+        #[qinvokable]
         #[cxx_name="appendManagedFolder"]
         fn append_managed_folder(self:Pin<&mut Self>,source:&QString,parent:&QString,name:&QString);
         #[qinvokable]
@@ -1543,7 +1546,27 @@ impl qobject::LibraryController {
             Ok(Outcome::NativeAppended(path,report))
         });true
     }
-    fn reject_native_copy(mut self:Pin<&mut Self>){self.as_mut().set_status(q("Copier/organiser n’est pas encore disponible pour une bibliothèque ITL éditable. Choisissez explicitement Référencer ou annulez. Préférence et fichiers inchangés."));}
+    fn append_native_managed(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,recursive:bool,parent:&QString,name:&QString){
+        if *self.busy()||!*self.native_editable(){return}
+        let Some(index)=self.rust().path.clone()else{return};
+        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        if !ctx.rules.is_empty(){self.as_mut().set_status(q("Copier/organiser indisponible avec un mappage de chemins actif."));return}
+        let mut options=self.rust().settings.clone();
+        options.copy_files=true;options.media_parent=local_path(parent);options.media_name=name.to_string();
+        if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return}
+        let media=options.media_parent.join(options.media_name);
+        self.as_mut().set_append_report(q(""));
+        self.start(move|cancel,tx|{
+            let report=rockdock::itl_constructor::append_native_managed(&ctx.source,&ctx.sha,&paths,recursive,&media,&cancel,|phase,a,b|{
+                if a%16==0||a==b{if phase=="copy"{let _=tx.send(Event::CopyProgress(a,b));}else{let _=tx.send(Event::Progress(a,b));}}
+            }).map_err(|e|format!("Copie ITL arrêtée : {e}"))?;
+            if report["no_op"]==true{return Ok(Outcome::NativeAppended(index,report))}
+            let result=rockdock::itl::direct_index(&ctx.source,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))
+                .map_err(|e|format!("Copie et ITL enregistrés avec sauvegarde; rouvrez la bibliothèque pour rafraîchir l’index : {e}"))?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après copie")?);
+            Ok(Outcome::NativeAppended(path,report))
+        });
+    }
     fn append_managed(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,is_folder:bool,parent:&QString,name:&QString){
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
@@ -1563,22 +1586,20 @@ impl qobject::LibraryController {
         })
     }
     pub fn append_managed_folder(self:Pin<&mut Self>,source:&QString,parent:&QString,name:&QString){
-        if *self.native_editable(){self.reject_native_copy();return}
+        if *self.native_editable(){self.append_native_managed(vec![local_path(source)],true,parent,name);return}
         if *self.direct_readonly(){return}
         self.append_managed(vec![local_path(source)],true,parent,name)
     }
     pub fn append_managed_files(mut self:Pin<&mut Self>,sources:&QString,parent:&QString,name:&QString){
-        if *self.native_editable(){self.reject_native_copy();return}
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
-        self.append_managed(raw.iter().map(|v|local_path(&q(v))).collect(),false,parent,name)
+        let paths=raw.iter().map(|v|local_path(&q(v))).collect();
+        if *self.native_editable(){self.append_native_managed(paths,false,parent,name);return}
+        self.append_managed(paths,false,parent,name)
     }
-    pub fn append_dropped_paths(mut self:Pin<&mut Self>,sources:&QString)->bool{
-        if *self.direct_readonly()&&!*self.native_editable(){return false}
-        if *self.busy(){return false}
-        let Some(dest)=self.rust().path.clone()else{self.as_mut().set_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
-        let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{return false};
-        if raw.is_empty()||raw.len()>1000{return false}
+    fn checked_drop_paths(sources:&QString)->Result<Vec<PathBuf>,&'static str>{
+        let raw=serde_json::from_str::<Vec<String>>(&sources.to_string()).map_err(|_|"Sélection invalide.")?;
+        if raw.is_empty()||raw.len()>1000{return Err("Sélection vide ou trop grande.")}
         // Only explicit local file URLs from the desktop. No remote URLs, no
         // shell, no implicit scan when a drag merely hovers over the library.
         let paths=raw.iter().map(|v|{
@@ -1591,12 +1612,22 @@ impl qobject::LibraryController {
             if m.file_type().is_symlink()||!(m.is_dir()||m.is_file()){return Err("Déposez le véritable fichier ou dossier, pas un lien.")}
             Ok(p)
         }).collect::<Result<Vec<_>,_>>();
-        let paths=match paths{Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(e));return false}};
+        paths
+    }
+    pub fn validate_native_managed_drop(mut self:Pin<&mut Self>,sources:&QString)->bool{
+        if *self.busy()||!*self.native_editable()||self.rust().path.is_none(){return false}
+        match Self::checked_drop_paths(sources){Ok(_)=>true,Err(e)=>{self.as_mut().set_status(q(e));false}}
+    }
+    pub fn append_dropped_paths(mut self:Pin<&mut Self>,sources:&QString)->bool{
+        if *self.direct_readonly()&&!*self.native_editable(){return false}
+        if *self.busy(){return false}
+        let Some(dest)=self.rust().path.clone()else{self.as_mut().set_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
+        let paths=match Self::checked_drop_paths(sources){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(e));return false}};
         let options=self.rust().settings.clone();
         // A single folder uses the established recursive scanner directly;
         // multiple folders and files are expanded once into one atomic batch.
         let single_folder=paths.len()==1&&paths[0].is_dir();
-        if *self.native_editable(){if options.copy_files{self.as_mut().reject_native_copy();return false}return self.append_native_references(paths,single_folder)}
+        if *self.native_editable(){if options.copy_files{self.as_mut().set_status(q("Copier/organiser : confirmez explicitement les sources et le dossier média avant la copie ITL."));return false}return self.append_native_references(paths,single_folder)}
         if options.copy_files{if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return false}}
         let media=options.media_parent.join(&options.media_name);
         self.as_mut().set_append_report(q(""));
@@ -2963,7 +2994,7 @@ impl qobject::LibraryController {
                     Ok(Outcome::NativeAppended(path,report))=>{
                         if self.rust().path.as_ref()!=Some(&path){self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);}
                         self.as_mut().set_append_report(q(&report.to_string()));
-                        self.as_mut().set_status(q(&format!("{} ajout(s) ITL par référence · {} anciennes références à vérifier · {} avertissements · médias intacts{}",report["added"],report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
+                        self.as_mut().set_status(q(&format!("{} ajout(s) ITL {} · {} anciennes références à vérifier · {} avertissements · originaux intacts{}",report["added"],if report["mode"]=="native-copy-organized"{"copiés et vérifiés"}else{"par référence"},report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
                     }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);

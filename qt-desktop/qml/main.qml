@@ -531,7 +531,7 @@ ApplicationWindow {
         target:backend
         function onAppendReportChanged(){
             const r=root.appendSummary
-            if(r.mode==="copy-organized"||r.mode==="native-reference"||(r.changed||0)>0||(r.unverified||0)>0||(r.warning_count||0)>0)appendReportDialog.open()
+            if(r.mode==="copy-organized"||r.mode==="native-copy-organized"||r.mode==="native-reference"||(r.changed||0)>0||(r.unverified||0)>0||(r.warning_count||0)>0)appendReportDialog.open()
         }
     }
     Dialog{
@@ -540,14 +540,15 @@ ApplicationWindow {
         standardButtons:Dialog.Ok
         ColumnLayout{
             anchors.fill:parent
-            Label{text:(root.appendSummary.added||0)+(root.appendSummary.mode==="copy-organized"?" copie(s) vérifiée(s)":" nouvelle(s) référence(s)");font.bold:true;font.pixelSize:20}
+            Label{text:(root.appendSummary.added||0)+((root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized")?" copie(s) vérifiée(s)":" nouvelle(s) référence(s)");font.bold:true;font.pixelSize:20}
             Label{visible:!!root.appendSummary.batch;text:"Lot : "+(root.appendSummary.batch||"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
-            Label{visible:root.appendSummary.mode==="copy-organized";text:(root.appendSummary.copied_bytes||0).toLocaleString(Qt.locale("fr_CA"),"f",0)+" octets copiés · originaux conservés";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:(root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized");text:(root.appendSummary.copied_bytes||0).toLocaleString(Qt.locale("fr_CA"),"f",0)+" octets copiés · originaux conservés";Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{text:(root.appendSummary.unchanged||0)+" fichier(s) déjà référencé(s) dont taille, identité et dates concordent";Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{text:(root.appendSummary.changed||0)+" fichier(s) référencé(s) modifié(s) · métadonnées locales conservées";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendSummary.changed>0}
             Label{text:(root.appendSummary.unverified||0)+" ancienne(s) référence(s) sans empreinte suffisante · non certifiées inchangées";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:root.appendSummary.mode==="native-copy-organized";text:(root.appendSummary.managed_duplicates_verified||0)+" copie(s) identique(s) vérifiée(s) · ignorées. "+(root.appendSummary.no_op?"Aucun changement ITL.":"ITL enregistré · révision précédente sauvegardée.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
             Label{visible:root.appendSummary.mode==="native-reference";text:root.appendSummary.no_op?"Aucun changement ITL (déjà référencé ou aucun fichier pris en charge).":"ITL éditable enregistré · révision précédente sauvegardée · fichiers audio à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{visible:root.appendSummary.mode==="native-reference"&&Object.keys(root.appendSummary.omitted_metadata_fields||{}).length>0;text:"Métadonnées non représentées dans cet ITL expérimental : "+Object.keys(root.appendSummary.omitted_metadata_fields||{}).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:(root.appendSummary.mode==="native-reference"||root.appendSummary.mode==="native-copy-organized")&&Object.keys(root.appendSummary.omitted_metadata_fields||{}).length>0;text:"Métadonnées non représentées dans cet ITL expérimental : "+Object.keys(root.appendSummary.omitted_metadata_fields||{}).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{text:"L’ajout ne réécrit jamais les tags ni les fichiers audio existants. Il ne remplace pas une référence déjà présente.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.8}
             Label{text:(root.appendSummary.warning_count||0)+" avertissement(s) · jusqu’à 100 affichés";font.bold:true}
             ListView{
@@ -2575,7 +2576,7 @@ ApplicationWindow {
                 if(backend.appendDroppedPaths(urls)||backend.busy||!backend.copyMode||!backend.status.includes("Copier/organiser")){Qt.exit(202);return}
                 root.appendSources=[backend.smokeAppendPath()];root.appendIsFolder=true;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open();phase=1
             }else if(phase===1&&appendConfirm.opened){
-                if(!root.appendCopy||appendConfirm.standardButton(Dialog.Ok).enabled){Qt.exit(203);return}
+                if(!root.appendCopy||!appendConfirm.standardButton(Dialog.Ok).enabled){Qt.exit(203);return}
                 const p=nativeAppendReferenceRadio.mapToItem(null,20,14)
                 if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(204);return}phase=2
             }else if(phase===2&&appendConfirm.opened){
@@ -2597,14 +2598,52 @@ ApplicationWindow {
                 if(!backend.appendDroppedPaths(urls)){Qt.exit(213);return}phase=7
             }else if(phase===7&&appendReportDialog.opened){
                 if(root.appendSummary.added!==0||root.appendSummary.no_op!==true||root.trackRows.length!==3){Qt.exit(214);return}
-                stop();backend.smokeLog("Native append GUI: explicit copy refusal, reference menu, actual drop, duplicate no-op PASS");root.endSmoke()
+                stop();backend.smokeLog("Native append GUI: explicit copy confirmation guard, reference menu, actual drop, duplicate no-op PASS");root.endSmoke()
+            }
+        }
+    }
+    Timer {
+        id:nativeManagedSmoke;interval:180;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-itl-managed"
+        property int phase:0
+        property int attempts:0
+        function openDrop(){
+            const p=libraryMediaPane.mapToItem(null,libraryMediaPane.width/2,libraryMediaPane.height/2)
+            return backend.smokeUrlDrop(p.x,p.y,backend.smokeDropPayload(),true)
+        }
+        onTriggered:{
+            if(++attempts>240){backend.smokeLog("Native managed smoke timeout: "+phase+" "+backend.status);Qt.exit(171);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                if(!backend.nativeEditable||root.trackRows.length!==1||!backend.copyMode||backend.appendDroppedPaths(backend.smokeDropPayload())||!openDrop()){Qt.exit(172);return}
+                phase=1
+            }else if(phase===1&&appendConfirm.opened){
+                if(!root.appendCopy||!appendConfirm.standardButton(Dialog.Ok).enabled||backend.busy){Qt.exit(173);return}
+                appendConfirm.reject();phase=2
+            }else if(phase===2&&!appendConfirm.opened){
+                if(root.trackRows.length!==1||!backend.copyMode||!openDrop()){Qt.exit(174);return}
+                phase=3
+            }else if(phase===3&&appendConfirm.opened){
+                const b=appendConfirm.standardButton(Dialog.Ok),p=b.mapToItem(null,b.width/2,b.height/2);phase=4
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(175);return}
+            }else if(phase===4&&appendReportDialog.opened){
+                if(root.appendSummary.mode!=="native-copy-organized"||root.appendSummary.added!==1||!root.appendSummary.media_copied||root.trackRows.length!==2||!backend.nativeEditable||!backend.copyMode){backend.smokeLog("Native managed result "+JSON.stringify(root.appendSummary));Qt.exit(176);return}
+                appendReportDialog.accept();phase=5
+            }else if(phase===5&&!appendReportDialog.opened){
+                if(!openDrop()){Qt.exit(177);return}phase=6
+            }else if(phase===6&&appendConfirm.opened){
+                const b=appendConfirm.standardButton(Dialog.Ok),p=b.mapToItem(null,b.width/2,b.height/2);phase=7
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(178);return}
+            }else if(phase===7&&appendReportDialog.opened){
+                if(root.appendSummary.added!==0||root.appendSummary.no_op!==true||root.appendSummary.managed_duplicates_verified!==1||root.trackRows.length!==2){backend.smokeLog("Native managed duplicate "+JSON.stringify(root.appendSummary));Qt.exit(179);return}
+                stop();backend.smokeLog("Native ITL managed actual drop, explicit cancel, verified copied path, duplicate no-op PASS");root.endSmoke()
             }
         }
     }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="progressive-import"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="media-categories"){
@@ -3726,7 +3765,7 @@ ApplicationWindow {
         standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{
             root.appendCopy=backend.copyMode;root.appendMediaParent=backend.mediaParent;root.appendMediaName=backend.mediaName
-            appendRemember.checked=false;standardButton(Dialog.Ok).text="Ajouter";standardButton(Dialog.Ok).enabled=!backend.nativeEditable||!root.appendCopy;standardButton(Dialog.Cancel).text="Annuler"
+            appendRemember.checked=false;standardButton(Dialog.Ok).text="Ajouter";standardButton(Dialog.Ok).enabled=true;standardButton(Dialog.Cancel).text="Annuler"
             if(root.appendIsFolder)appendSourceField.text=backend.displayLocalPath(root.appendSources[0]||"")
         }
         ColumnLayout{
@@ -3751,10 +3790,11 @@ ApplicationWindow {
             Label{text:"Comment conserver les fichiers audio ?";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ButtonGroup{id:appendModeGroup}
             RadioButton{id:nativeAppendReferenceRadio;text:"Référencer les fichiers à leur emplacement actuel";checked:!root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:{root.appendCopy=false;appendConfirm.standardButton(Dialog.Ok).enabled=true}}
-            RadioButton{text:"Copier et organiser les nouveaux fichiers";checked:root.appendCopy;enabled:!backend.nativeEditable;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=true}
-            Label{visible:backend.nativeEditable;text:"Copier/organiser n’est pas encore pris en charge pour l’ITL éditable. Choisissez explicitement Référencer ou annulez. Votre préférence ne change pas automatiquement.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendCopy}
+            RadioButton{text:"Copier et organiser les nouveaux fichiers";checked:root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=true}
+            Label{visible:!root.appendIsFolder;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Sélection : "+root.appendSources.length+" élément(s) · "+root.appendSources.slice(0,4).map(v=>backend.displayLocalPath(v)).join("\n")+(root.appendSources.length>4?"\n…":"")}
+            Label{visible:backend.nativeEditable&&root.appendCopy;text:"Choisissez un dossier média distinct, à côté du dossier de l’ITL et non à l’intérieur. iTunes peut déplacer les chemins des références internes. Les copies sont vérifiées, l’ITL sauvegardé, et les originaux restent à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
             GridLayout{
-                columns:2;Layout.fillWidth:true;enabled:root.appendCopy&&!backend.nativeEditable;visible:!backend.nativeEditable
+                columns:2;Layout.fillWidth:true;enabled:root.appendCopy;visible:root.appendCopy
                 Label{text:"Dossier parent"}
                 RowLayout{Layout.fillWidth:true
                     TextField{Layout.fillWidth:true;text:root.appendMediaParent;readOnly:true}
@@ -3762,7 +3802,7 @@ ApplicationWindow {
                 }
                 Label{text:"Dossier médias"}
                 TextField{Layout.fillWidth:true;text:root.appendMediaName;onTextEdited:root.appendMediaName=text}
-                Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Nouveau lot dans "+root.appendMediaName+"/Ajouts/Lot-…/Artiste/Album"}
+                Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Nouveau lot dans "+root.appendMediaName+(backend.nativeEditable?"/Ajouts-ITL/<bibliothèque>/Lot-…/Artiste/Album":"/Ajouts/Lot-…/Artiste/Album")}
             }
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les fichiers déjà présents sont ignorés. Les originaux, les listes de lecture et les fichiers existants restent intacts. La copie vérifie les octets et n’écrase jamais un dossier."}
             CheckBox{id:appendRemember;text:"Mémoriser ce choix dans les préférences"}
@@ -3776,7 +3816,6 @@ ApplicationWindow {
                 }
             }
             root.appendSourceError=""
-            if(backend.nativeEditable&&root.appendCopy){backend.appendManagedFiles(JSON.stringify(root.appendSources),root.appendMediaParent,root.appendMediaName);return}
             if(appendRemember.checked)backend.saveFilePreferences(root.appendCopy,root.appendMediaParent,root.appendMediaName)
             if(root.appendCopy){
                 if(root.appendIsFolder)backend.appendManagedFolder(root.appendSources[0],root.appendMediaParent,root.appendMediaName)
@@ -4970,14 +5009,19 @@ ApplicationWindow {
                     onDropped:function(drop){
                         drop.accepted=false
                         if(!drop.hasUrls||!(drop.supportedActions&Qt.CopyAction))return
-                        if(backend.appendDroppedPaths(JSON.stringify(drop.urls.map(u=>u.toString()))))drop.accept(Qt.CopyAction)
+                        const urls=drop.urls.map(u=>u.toString()),payload=JSON.stringify(urls)
+                        if(backend.nativeEditable&&backend.copyMode){
+                            if(backend.validateNativeManagedDrop(payload)){
+                                root.appendSources=urls;root.appendIsFolder=false;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open();drop.accept(Qt.CopyAction)
+                            }
+                        }else if(backend.appendDroppedPaths(payload))drop.accept(Qt.CopyAction)
                     }
                     Rectangle{
                         anchors.fill:parent;visible:externalMediaDrop.containsDrag
                         color:"transparent";border.width:3;border.color:root.palette.highlight
                         Label{
                             anchors.centerIn:parent;padding:12
-                            text:backend.nativeEditable&&backend.copyMode?"Copie ITL indisponible · choisissez Référencer dans les préférences":backend.copyMode?"Déposer pour copier dans la bibliothèque":"Déposer pour référencer dans la bibliothèque"
+                            text:backend.nativeEditable&&backend.copyMode?"Déposer pour confirmer les copies ITL":backend.copyMode?"Déposer pour copier dans la bibliothèque":"Déposer pour référencer dans la bibliothèque"
                             color:root.palette.highlightedText
                             background:Rectangle{color:root.palette.highlight;radius:5}
                         }
