@@ -8,8 +8,12 @@ workflow.
 
 **Pre-alpha source in active development. Not ready for production or device
 synchronization.** Wapititune uses an optimized native Rust engine and Qt6
-desktop, with a durable SQLite catalog today. ITL-primary storage is a future
-goal. The Python reference is not the production application.
+desktop. The binary ITL is the authoritative library for newly generated,
+version-gated Wapititune-owned libraries. Existing iTunes ITLs open read-only;
+unsupported historical versions and arbitrary native writes remain blocked.
+SQLite is a disposable derived search index for direct ITL mode; earlier local
+SQLite catalog workflows remain available for migration and testing. The
+Python reference is not the production application.
 
 ## Implemented vs tested / Implémenté et testé
 
@@ -26,7 +30,7 @@ lists the working scope and the evidence/remaining gate.
 | Native binary ITL editing | Experimental: owned new independent 12.10.11.2 ITLs only; ordinary playlist create/rename/delete/order/duplicates, selected metadata fields, transactional backup; local recommendation playlist | Genuine iTunes 12.10.11.2 accepted five successive edits on 24 synthetic tracks; 24/24 persistent IDs, 20/20 checked field categories, exact six repeated playlist occurrences and all 12 common lists. Original preserved; stale hash/external edit protected. Actual Qt native editing, repeated occurrence move/remove, metadata/recommendation, source hashes, and fresh localized OOBE with matching ownership marker passed. Other ITLs, unsupported metadata, smart/folder playlists, arbitrary concurrent writers and native hardware sync remain blocked. |
 | Binary ITL write / new ITL master | Experimental independent 12.10.11.2 constructor, new-file scan and new-copy repair of its earlier shared-string-table bug; no general in-place writer | Genuine iTunes accepted empty and mixed-format synthetic candidates, then 24 shuffled multi-artist/album tracks with exact metadata, PIDs and repeated playlist items after correction. Private 32,755-track corrected-copy re-export: all track PIDs, locations and core metadata matched, 74 comments normalized/truncated by native XML, Date Added +5h in Wine; all 11 exposed playlist memberships exact. Rust synthetic 40k build/read-back 6.614s debug. Full historical version coverage, general in-place edits, recovery and Apple device sync not certified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
-| Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
+| Local playback, artwork, recommendations | Yes: local playback and artwork; native owned ITLs can create ordinary playlists from local recommendations. Legacy catalogs also support optional selected-track ListenBrainz lookup and association; native ITL external identity association/refresh pending | Local audio transport, native local-recommendation playlist test and public-seed ListenBrainz test; exact recording identity coverage varies, and online matching is opt-in |
 | Other local media | Read-only category views for video, podcasts, audiobooks and books; local playback where supported; guarded PDF/EPUB references; version-gated observed ITL fields | Genuine synthetic iTunes export/category oracle and actual isolated virtual Wayland video frame, audiobook playback and guarded PDF; native non-music ITL creation/append and actual device playback not verified. |
 | Album browsing performance | Index album and effective album artist in newly built disposable/optimizable catalogs | 40k synthetic warm Rust facet median 107.503→11.617 ms, exact group/page/search/Unicode results; existing readonly cache never modified on read. |
 | Android / Musicolet | Experimental local/mounted folder adapter with selected music, relative M3U8, explicit preview/confirmation and owned subdirectory | Actual isolated Qt synthetic playlist selection/exclusion, worker and confirmation cancellation, confirmed local A+C copies byte-for-byte, M3U8 A+A, unrelated destination file unchanged. Physical Android, USB-MTP and actual Musicolet acceptance not verified. |
@@ -342,15 +346,17 @@ with `--features gtk4`; it is not the recommended GUI.
 ## Recommended local playlists (Genius-inspired)
 
 Select a song and use **Fichier → Nouveau → Liste de morceaux similaires**
-(also in Morceau and the context menu). A regular editable playlist named
-after the seed appears immediately with a distinct star in the sidebar,
-using the existing local data/cache. This follows the observed iTunes
-Legacy File/New workflow, without requiring an Apple account. Its heading
-displays the recommendation source, a maximum size (25, 50, 75 or 100), and
-**Actualiser**. Refresh explicitly replaces only the local playlist
-membership, adds an undoable revision and never starts a network request.
-**Options des recommandations…** keeps the preview and network settings
-separate, with review and custom name before creating a playlist.
+(also in Morceau and the context menu). This follows the observed
+iTunes Legacy File/New workflow, without requiring an Apple account.
+For an owned experimental ITL, the seed creates an ordinary native
+playlist using local metadata; this playlist persists in the ITL.
+The older editable SQLite catalog also supplies distinct star styling,
+recommendation source, maximum size (25, 50, 75 or 100), and **Actualiser**.
+Refresh in that catalog explicitly replaces only local playlist membership,
+adds an undoable revision and never starts a network request.
+**Options des recommandations…** keeps preview and network settings
+separate. Native ITL persistence of recommendation-specific refresh settings
+and external recording identities is not implemented in this baseline.
 
 Offline fallback uses shared genre, artist and era, deterministic artist
 diversity, repeated artist/title avoidance for variety (not identity), and
@@ -359,7 +365,7 @@ unknown durations remain eligible. Metadata scores are not a community
 similarity metric or acoustic analysis. No music is copied, downloaded,
 deleted or played.
 
-Optional **Utiliser ListenBrainz…** asks for one explicit request. Only the
+In a compatible editable legacy catalog, optional **Utiliser ListenBrainz…** asks for one explicit request. Only the
 selected song's canonical MusicBrainz recording UUID is sent to the public
 [ListenBrainz Labs Similar Recordings JSON API](https://labs.api.listenbrainz.org/similar-recordings).
 There is no account, scrobbling, fingerprinting, library upload, listening
