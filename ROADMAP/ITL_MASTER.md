@@ -357,7 +357,7 @@ multi-application concurrent editing or automatic crash recovery.
 
 The owned independent 12.10.11.2 representation supports create folder,
 rename folder, move an existing ordinary playlist or folder into/out of an
-existing folder, and nested hierarchy. Deleting a folder and native smart
+existing folder, and nested hierarchy. Deleting a folder and arbitrary/live native smart
 rules remain refused; external or historic ITL remains read-only. The
 parent PID and exact previous revision are checked; unknown parent, cycle,
 excess depth/aggregate size and inconsistent child criteria fail closed.
@@ -446,8 +446,8 @@ only their selected playlist projection rather than exporting the full
 
 ## Owned native organized-copy append (separate external media root)
 
-Managed copy is a later file/folder/drop operation after an owned native
-library exists. An explicit confirm precedes any copy; reference and cancel
+Managed copy supports explicit later file/folder/drop operations in an
+owned native library and the first fill of an exact owned empty candidate. An explicit confirm precedes any copy; reference and cancel
 remain available, and the current saved copy preference is not silently
 changed. The selected media root must be outside the recorded management
 URI. A controlled genuine iTunes experiment opened an in-management-root
@@ -456,7 +456,10 @@ root then passed a genuine native iTunes 12.10.11.2 re-export: all four track
 PIDs, twenty normalized fields, two copied and two ordinary absolute paths,
 and repeated playlist order matched. This is synthetic music only.
 
-The owner marker upgrades from schema1 to schema2 with a private immutable
+For the first fill, the exact initial empty authority is preserved until the
+verified transaction commits; backup contains the original empty ITL and
+marker, and no remembered preference is changed when cancelled. For later
+append, the owner marker upgrades from schema1 to schema2 with a private immutable
 content-addressed ledger. Each copied item's original/copy path, size, digest
 and persistent identity are bound to the verified new native graph, never
 automatically adopted from a naked historical ITL. Original source bytes
@@ -468,3 +471,20 @@ create/move with duplicate playlist entries and reference append preserve the
 ledger. Physical embedded artwork edit of a ledger-bound managed copy is
 refused pending an atomic media+provenance transaction; artwork display and
 ordinary referenced-file explicit artwork are unaffected.
+
+### First organized-copy fill and explicit reference alternative
+
+The first fill uses the exact Wapititune-owned empty bytes/PID/hash, real
+parent and empty owner marker as the sole authority. It does not issue a
+populated editable marker before the verified media/ITL transaction.
+External-root preflight, private progressive preview, checksum verification,
+rollback/uncertain-result preservation and immutable content-addressed ledger
+are shared with managed append. Genuine isolated iTunes 12.10.11.2 opened
+and exported the same empty-origin library PID, three track PIDs, twenty
+fields, two exact copied and one reference absolute path and A–B–A order.
+Actual Qt 12 synthetic sessions verified choice, invalid nested destination,
+confirmation cancellation and Remember only upon successful commit.
+
+For static smart-list creation, see [the narrow genuine oracle](SMART_ITL_ORACLE.md).
+Only verified fixed ASCII genre equality or year-greater-than rules with
+explicit frozen membership are enabled; not a general live smart evaluator.

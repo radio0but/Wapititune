@@ -14,6 +14,7 @@ libc = "=0.2.155"
 serde_json = "=1.0.117"
 serde = { version = "=1.0.230", features = ["derive"] }
 sha2 = "=0.10.8"
+flate2 = "=1.1.11"
 
 [profile.release]
 lto = "thin"
@@ -24,8 +25,6 @@ strip = "symbols"
 gtk4 = ["dep:gtk4"]
 trusted-afc-lab = []
 
-[dev-dependencies]
-flate2 = "=1.1.11"
 
 # Optional laboratory helper only; default app remains free of these
 # system-library dependencies and cannot capture from a physical device.

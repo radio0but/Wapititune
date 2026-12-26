@@ -2125,6 +2125,47 @@ fn sidecar_artwork(dir:&fs::File,cache:&mut SidecarCache)->Option<Vec<u8>>{
     }
     None
 }
+fn legacy_cache_artwork(path:&Path,db:&Db,raw:&Value)->Option<Vec<u8>>{
+    use std::io::Read;
+    let rows=db.prepare("SELECT value FROM metadata WHERE key='library_metadata'").ok()?.run(&[],1).ok()?;
+    let meta:Value=serde_json::from_str(&rows.first()?[0]).ok()?;
+    // Ordinary XML catalogs are not authoritative direct ITL indexes. Match
+    // the private index filename/properties produced by direct_index.
+    let key=meta["Wapititune Direct Index Key"].as_str()?;
+    let sha=meta["Wapititune Direct Source SHA256"].as_str()?;
+    if [key,sha].iter().any(|v|v.len()!=64||!v.bytes().all(|b|b.is_ascii_hexdigit())) ||
+       path.file_name()?.to_str()?!=format!("{key}.sqlite"){return None}
+    let index=fs::symlink_metadata(path).ok()?;
+    if !index.is_file()||index.file_type().is_symlink()||index.mode()&0o222!=0||index.uid()!=unsafe{libc::geteuid()}{return None}
+    let library=crate::legacy_cache_artwork::pid(meta["Library Persistent ID"].as_str()?)?;
+    let track=crate::legacy_cache_artwork::pid(raw["Persistent ID"].as_str()?)?;
+    let source=Path::new(meta["Wapititune Direct ITL Source"].as_str()?);
+    let mut dir=local_parent_nofollow(source).ok()?;
+    // Require the adjacent direct ITL still exists as a local regular file.
+    let mut native=open_at_nofollow(&dir,source.file_name()?,false).ok()?;
+    let nm=native.metadata().ok()?;
+    if !nm.is_file(){return None}
+    let mut header=[0u8;144];native.read_exact(&mut header).ok()?;
+    if &header[..4]!=b"hdfm" || u32::from_be_bytes(header[4..8].try_into().ok()?)!=144 ||
+       u32::from_be_bytes(header[8..12].try_into().ok()?) as u64!=nm.len() ||
+       header[16] as usize!=crate::itl::TESTED_HEADER_VERSION.len() ||
+       &header[17..17+crate::itl::TESTED_HEADER_VERSION.len()]!=crate::itl::TESTED_HEADER_VERSION.as_bytes() ||
+       header[52..60]!=library.to_be_bytes() ||
+       ArtworkFileStamp::of(&nm)!=ArtworkFileStamp::of(&native.metadata().ok()?){return None}
+    let components=crate::legacy_cache_artwork::components(library,track);
+    for component in &components[..6]{dir=open_at_nofollow(&dir,std::ffi::OsStr::new(component),true).ok()?;}
+    let mut f=open_at_nofollow(&dir,std::ffi::OsStr::new(&components[6]),false).ok()?;
+    let md=f.metadata().ok()?;
+    if !md.is_file() || md.len()>ART_MAX as u64{return None}
+    let stamp=ArtworkFileStamp::of(&md);
+    // Validate IDs every time. An inode-only hit might have moved from another
+    // track. Do not reuse the sidecar cache for decoded Apple data.
+    let mut bytes=Vec::with_capacity(md.len() as usize);
+    (&mut f).take(ART_MAX as u64+1).read_to_end(&mut bytes).ok()?;
+    if stamp!=ArtworkFileStamp::of(&f.metadata().ok()?) || bytes.len() as u64!=stamp.len{return None}
+    let data=crate::legacy_cache_artwork::decode(&bytes,library,track)?;
+    art_dimensions(&data).ok()?;Some(data)
+}
 fn get_artwork_cached(path:&Path,id:&str,cache:&mut SidecarCache)->Result<Option<Vec<u8>>,String>{
     use lofty::{config::ParseOptions,file::TaggedFileExt,probe::Probe};
     let db=Db::open(path,1)?;verify_catalog(&db)?;ensure_track_active(&db,id)?;
@@ -2137,12 +2178,13 @@ fn get_artwork_cached(path:&Path,id:&str,cache:&mut SidecarCache)->Result<Option
         }
     }
     let raw=metadata_raw(&db,id)?;
-    let Some(uri)=raw["Location"].as_str()else{return Ok(None)};
-    let Ok(media)=decode_local_file_uri(uri)else{return Ok(None)};
-    let Some(name)=media.file_name()else{return Ok(None)};
-    let Ok(dir)=local_parent_nofollow(&media)else{return Ok(None)};
-    let Ok(file)=open_at_nofollow(&dir,name,false)else{return Ok(None)};
-    if !file.metadata().map_err(|e|e.to_string())?.is_file(){return Ok(None)}
+    let fallback=||Ok(legacy_cache_artwork(path,&db,&raw));
+    let Some(uri)=raw["Location"].as_str()else{return fallback()};
+    let Ok(media)=decode_local_file_uri(uri)else{return fallback()};
+    let Some(name)=media.file_name()else{return fallback()};
+    let Ok(dir)=local_parent_nofollow(&media)else{return fallback()};
+    let Ok(file)=open_at_nofollow(&dir,name,false)else{return fallback()};
+    if !file.metadata().map_err(|e|e.to_string())?.is_file(){return fallback()}
     // Prefer the embedded artwork of the selected local audio. If that
     // parser has no valid picture, only the known names in its pinned
     // containing directory may supply a sidecar.
@@ -2161,7 +2203,7 @@ fn get_artwork_cached(path:&Path,id:&str,cache:&mut SidecarCache)->Result<Option
             }
         }
     }
-    Ok(sidecar_artwork(&dir,cache))
+    Ok(sidecar_artwork(&dir,cache).or_else(||legacy_cache_artwork(path,&db,&raw)))
 }
 pub(crate) fn get_artwork(path:&Path,id:&str)->Result<Option<Vec<u8>>,String>{
     get_artwork_cached(path,id,&mut SidecarCache::default())

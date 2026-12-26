@@ -1599,6 +1599,9 @@ fn validate_native_batch_parent(root:&Path,pid:&str,expected:&HashSet<PathBuf>,t
     if found!=*expected||transient.is_some()!=transient_found{return Err("Missing or changed managed ITL batch; review required".into())}
     Ok(())
 }
+pub(crate) fn validate_native_empty_batch_root(root:&Path,pid:&str)->Result<(),String>{
+    validate_native_batch_parent(root,pid,&HashSet::new(),None)
+}
 pub(crate) struct NativeManagedStage{
     batch:Option<ManagedBatch>,_created:CreatedMediaDirs,root:PathBuf,pid:String,expected_batches:HashSet<PathBuf>,dir_ids:HashMap<PathBuf,(u64,u64)>,
     pub scan:ScanResult,pub copies:Vec<NativeManagedCopy>,pub duplicate_bytes:usize,

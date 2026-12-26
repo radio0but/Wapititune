@@ -533,6 +533,7 @@ dependencies = [
 name = "rockdock"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "flate2",
  "itl-rs",
  "libc",
  "lofty",

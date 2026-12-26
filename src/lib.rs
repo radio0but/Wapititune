@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! RockDock native migration engine. Nothing is written to a source library.
 mod xml;
+mod legacy_cache_artwork;
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 

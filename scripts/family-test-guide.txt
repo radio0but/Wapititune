@@ -39,10 +39,10 @@ Première ouverture Wapititune — essai privé sous Linux
    répétitions et identités persistantes; comparer l'XML correspondant. Un
    import ITL historique de 2008 n'est pas garanti : conserver l'XML disponible.
    Dans une bibliothèque Wapititune neuve, indépendante et éditable seulement,
-   les ajouts ultérieurs peuvent être référencés ou copiés sur confirmation.
+   le premier remplissage et les ajouts ultérieurs peuvent être référencés ou copiés sur confirmation.
    Choisir un dossier média séparé, hors du dossier de gestion ITL (par exemple
    un dossier frère). Ne pas faire cet essai sur les originaux du père.
-   La preuve SHA-256 des copies est conservée dans un registre privé; la
+   La préférence n’est enregistrée que si la case Mémoriser est cochée et la transaction réussie; la preuve SHA-256 des copies est conservée dans un registre privé. La
    modification physique de leur pochette demeure bloquée. Une première
    consultation en références reste recommandée pour la migration.
 4. Ne pas autoriser de transfert USB ou modification système dans cette première

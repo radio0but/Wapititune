@@ -81,3 +81,49 @@ code change only denies physical artwork on protected managed-copy paths.
 Initial first fill is by reference; real physical iOS/Android/CD access and
 native live-provider requests remain untested. No actual system installation,
 public binary release or personal files were involved.
+
+## Complete first-fill, cache-artwork, static smart and native batch checkpoint
+
+Complete first-fill/cache/static-smart application checkpoint, independent
+from earlier optimized archives; 174 Rust passed, zero failed, six ignored.
+Core, CLI/examples and actual native Qt compilation pass. The Qt lockfile
+records the pre-existing flate2 version as a normal engine dependency.
+
+- First managed fill: separate genuine iTunes 12.10.11.2 re-export preserved
+  exact original empty library PID, all three track PIDs, twenty fields, two
+  copied plus one reference path and repeated membership. Actual Qt 12
+  isolated sessions covered all copy/reference and Remember combinations,
+  invalid nested root, two cancellation confirmations per combination,
+  unchanged empty ITL/owner, absent media root on cancel/reference, and
+  exact new marker/ledger/source-copy hashes and empty recovery on copy.
+- Native batch Get Info: real virtual Xwayland menu/mouse/typing on exact
+  prior application showed 3 selected A–B–A occurrences dedupe to two unique
+  tracks, mixed values, changed Genre and Comments only; cancelled draft
+  untouched, exact previous ITL and marker backups, schema2 ledger and media
+  preserved, unowned read-only copy denied. Integrated Qt regression verifies
+  same invariants and restores the original playlist by persistent ID after
+  commit rather than switching to Morceaux.
+- Static smart: genuine iTunes supported only tested frozen ASCII genre
+  equality/year-greater-than profiles. Actual Qt preview count, explicit
+  acknowledgment and stale/unsupported/historical refusal passed; membership
+  remains fixed after metadata changes, exact backups and sources intact.
+  No arbitrary/live smart-rule support is claimed.
+- Legacy artwork cache: integrated exact genuine synthetic `.itc2` reader
+  and cache-only catalogue 3/3; actual virtual Xwayland mouse Albums grid
+  rendered four distinct exact cache-only 186-pixel tiles including an
+  asymmetric orientation test. Three unrelated blank albums remained blank.
+  Nine source/cache/ITL byte hashes unchanged. Generic album-caption smoke
+  was unsuitable for this mixed blank fixture; explicit real mouse grid and
+  pixel acceptance passed. No Store cache/older layout support claimed.
+- Measured projection reuse retains independent graph/readback and uses the
+  exact verified before/after buffers for transaction metadata; same-profile
+  optimized release 40k synthetic median create 3.054→2.266 s (25.8% less),
+  rename/reorder/rating/artist-album ~2.21–2.25s versus ~3.03–3.07s; index
+  ~1.015s unchanged. Not a cold HDD or hardware benchmark.
+- Exact combined application reran native batch/ref/managed/folder/progressive,
+  copied Music A–B–A local review, native mock Genius, missing path queue,
+  Android managed/portable, CD mock exact edition and FLAC, ordinary physical
+  embedded-art review/confirmation with exact verified backup/PCM. All pass.
+  Physical Apple/Android/CD hardware, family historical ITL and live native
+  online provider acceptance still required. No actual user media/device
+  touched or public binary release.

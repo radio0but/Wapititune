@@ -673,6 +673,7 @@ ApplicationWindow {
         id:newEntryMenu
         Action{text:"Nouvelle liste de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.playlistName("new")}
         Action{text:"Nouvelle liste intelligente…";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
+        Action{text:"Nouvelle liste intelligente figée (ITL)…";enabled:root.canOrganizePlaylists&&backend.nativeEditable;onTriggered:root.openNativeStaticDialog()}
         Action{text:"Nouveau dossier de listes…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
     }
     Menu{
@@ -688,6 +689,38 @@ ApplicationWindow {
         Action{text:"Retirer du catalogue…";enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.editable&&!(backend.nativeEditable&&root.playlistContextRow.folder);onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
         MenuSeparator{}
         Action{text:"Annuler la dernière modification";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
+    }
+    function openNativeStaticDialog(){if(root.canOrganizePlaylists&&backend.nativeEditable)nativeStaticDialog.open()}
+    Dialog{
+        id:nativeStaticDialog;popupType:Popup.Item;anchors.centerIn:parent;modal:true;width:Math.min(540,root.width-30)
+        title:"Liste intelligente figée"
+        property bool requested:false
+        property var review:requested&&backend.nativeStaticReview.length?JSON.parse(backend.nativeStaticReview):({})
+        property string field:nativeStaticField.currentIndex===0?"genre_is":"year_greater_than"
+        property bool validInput:nativeStaticName.text.trim().length>0&&(field==="genre_is"?nativeStaticValue.text.trim().length>0:/^[0-9]{1,4}$/.test(nativeStaticValue.text.trim())&&Number(nativeStaticValue.text.trim())>0)
+        property bool verified:requested&&!!review.review_token&&review.name===nativeStaticName.text.trim()&&review.rule&&review.rule.field===field&&(field==="genre_is"?review.rule.value===nativeStaticValue.text.trim():Number(review.rule.value)===Number(nativeStaticValue.text.trim()))
+        function invalidate(){requested=false;nativeStaticConfirm.checked=false}
+        onOpened:{nativeStaticName.text="Nouvelle liste intelligente figée";nativeStaticField.currentIndex=0;nativeStaticValue.text="";invalidate()}
+        ColumnLayout{
+            width:nativeStaticDialog.availableWidth;spacing:10
+            Label{text:"Liste intelligente figée : ne s’actualise pas automatiquement. Aucun appareil ni fichier audio n’est modifié.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            Label{text:"Nom"}TextField{id:nativeStaticName;Layout.fillWidth:true;maximumLength:512;onTextEdited:nativeStaticDialog.invalidate()}
+            Label{text:"Une règle vérifiée (musique uniquement)"}
+            RowLayout{Layout.fillWidth:true
+                ComboBox{id:nativeStaticField;model:["Genre est","Année supérieure à"];Layout.preferredWidth:215;onActivated:nativeStaticDialog.invalidate()}
+                TextField{id:nativeStaticValue;Layout.fillWidth:true;maximumLength:128;placeholderText:nativeStaticDialog.field==="genre_is"?"Rock":"1990";onTextEdited:nativeStaticDialog.invalidate()}
+            }
+            Label{text:nativeStaticDialog.field==="genre_is"?"Genre ASCII, égalité sans tenir compte de la casse; les genres Unicode ne sont pas encore vérifiés.":"Année strictement supérieure à la valeur saisie.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            Button{id:nativeStaticPreview;text:"Vérifier le nombre de morceaux";enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.validInput
+                onClicked:{nativeStaticDialog.invalidate();nativeStaticDialog.requested=true;if(!backend.previewNativeStaticSmart(nativeStaticName.text.trim(),nativeStaticDialog.field,nativeStaticValue.text.trim()))nativeStaticDialog.requested=false}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:nativeStaticDialog.verified?nativeStaticDialog.review.member_count+" morceau(x) correspondant(s). Aperçu sans écriture.":nativeStaticDialog.requested?(backend.busy?"Calcul en cours…":backend.status):"Faites d’abord un aperçu avant de créer la liste."}
+            CheckBox{id:nativeStaticConfirm;text:"Je comprends : la liste ne s’actualise pas automatiquement.";enabled:nativeStaticDialog.verified&&!backend.busy;Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:nativeStaticDialog.close()}
+                Button{id:nativeStaticCreate;text:"Créer la liste figée";enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.verified&&nativeStaticConfirm.checked
+                    onClicked:{if(backend.applyNativeStaticSmart(nativeStaticName.text.trim(),nativeStaticDialog.field,nativeStaticValue.text.trim(),nativeStaticDialog.review.review_token,true))nativeStaticDialog.close()}}
+            }
+        }
     }
     property var smartEntry:null
     property string smartParent:""
@@ -1633,8 +1666,8 @@ ApplicationWindow {
                 Button {text:"Copie avec tags…";enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
                 Button{text:root.infoIds.length>1?"Annuler le lot":"Annuler modification";enabled:!backend.directReadonly&&root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=backend.status}}
                 Item{Layout.fillWidth:true}
-                Button {text:"Annuler";onClicked:infoDialog.close()}
-                Button {text:"OK";onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=backend.status}}
+                Button {id:infoCancelButton;text:"Annuler";onClicked:infoDialog.close()}
+                Button {id:infoApplyButton;text:"OK";onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=backend.status}}
             }
         }
     }
@@ -2204,6 +2237,48 @@ ApplicationWindow {
         }
     }
     Timer{
+        id:firstNativeImportSmoke;interval:100;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="itl-first-managed"
+        property int phase:0
+        property int attempts:0
+        property var scenario:({})
+        onTriggered:{
+            if(++attempts>500){backend.smokeLog("First import timeout: "+backend.status);stop();Qt.exit(231);return}
+            const dialog=experimentalItlWarning
+            if(phase===0){
+                if(backend.busy||!root.initialOwnedEmpty)return
+                scenario=JSON.parse(backend.smokeFolderChoice())
+                root.chosenSource=scenario.source;dialog.open();phase=1
+            }else if(phase===1&&dialog.opened){
+                if(!dialog.canCopy||dialog.destination!==scenario.dest||backend.copyMode!==scenario.initialCopy){Qt.exit(232);return}
+                if(scenario.action==="cancel"){
+                    dialog.copyChoice=true
+                    dialog.mediaParent=scenario.source;dialog.mediaName="Nested"
+                    dialog.submit()
+                    if(!dialog.preflightError.length||firstImportConfirm.opened||backend.busy){Qt.exit(233);return}
+                    dialog.mediaParent=scenario.parent;dialog.mediaName=scenario.name
+                    rememberFirstMode.checked=true;dialog.submit();phase=2
+                }else{
+                    dialog.copyChoice=scenario.action==="copy"
+                    dialog.mediaParent=scenario.parent;dialog.mediaName=scenario.name
+                    rememberFirstMode.checked=scenario.remember
+                    dialog.submit();phase=3
+                }
+            }else if(phase===2&&firstImportConfirm.opened){
+                firstImportConfirm.reject();dialog.reject()
+                if(backend.busy||!root.initialOwnedEmpty||backend.copyMode!==scenario.initialCopy){Qt.exit(234);return}
+                stop();root.endSmoke()
+            }else if(phase===3&&firstImportConfirm.opened){
+                firstImportConfirm.accept();phase=4
+            }else if(phase===4&&!backend.busy){
+                if(!backend.nativeEditable||root.trackRows.length!==scenario.expected||backend.copyMode!==(scenario.remember?scenario.action==="copy":scenario.initialCopy)){
+                    backend.smokeLog("First import failed: "+backend.status);Qt.exit(235);return
+                }
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:libraryChooserSmoke;interval:200;repeat:true
         running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="library-chooser"||backend.smokeCaptureMode==="library-switch"||backend.smokeCaptureMode==="library-cancel")
         onTriggered:{
@@ -2383,6 +2458,45 @@ ApplicationWindow {
             stop();root.endSmoke()
         }
     }
+    Timer{
+        id:nativeBatchMetadataSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="native-batch-metadata"||backend.smokeCaptureMode==="native-batch-metadata-readonly")
+        property int phase:0;property int attempts:0;property string pid:""
+        property bool readonlyMode:backend.smokeCaptureMode==="native-batch-metadata-readonly"
+        function fail(reason){backend.smokeLog("Native batch metadata: "+reason+" "+backend.status);stop();Qt.exit(190)}
+        onTriggered:{
+            if(++attempts>200){fail("timeout phase "+phase);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                const p=root.playlistRows.find(v=>v.name==="Fictional managed PID repeats");if(!p)return
+                if(backend.nativeEditable===readonlyMode){fail("ownership gate");return}
+                pid=p.persistent_id;root.openPlaylist(Number(p.ordinal),p.name);phase=1
+            }else if(phase===1&&root.trackRows.length===3){
+                if(root.trackRows[0].track_id!==root.trackRows[2].track_id||root.trackRows[0].track_id===root.trackRows[1].track_id){fail("occurrence order");return}
+                root.selectDisplayed();root.openTrackInfo();phase=2
+            }else if(phase===2&&infoDialog.opened){
+                if(root.infoIds.length!==2||!root.isMixed("Name")||!root.isMixed("Artist")||!root.isMixed("Album")||!root.isMixed("Rating")||Object.keys(root.infoPatch).length){fail("mixed unique selection");return}
+                if(readonlyMode){
+                    if(backend.editTrackInfo(JSON.stringify(root.infoIds),'{"Genre":"forbidden"}')||backend.busy){fail("historical edit admitted");return}
+                    stop();root.endSmoke();return
+                }
+                root.setInfoValue("Genre","cancelled");if(Object.keys(root.infoPatch).length!==1){fail("cancel patch");return}
+                infoCancelButton.clicked();phase=3
+            }else if(phase===3&&!infoDialog.opened){
+                root.selectDisplayed();root.openTrackInfo();phase=4
+            }else if(phase===4&&infoDialog.opened){
+                if(Object.keys(root.infoPatch).length!==0||!root.isMixed("Name")){fail("cancelled draft retained");return}
+                root.setInfoValue("Genre","batchgenre");root.setInfoValue("Comments","verified batch")
+                if(!backend.captureSmoke()){fail("capture");return}
+                infoApplyButton.clicked();phase=5
+            }else if(phase===5&&!infoDialog.opened){
+                const p=root.playlistRows.find(v=>v.persistent_id===pid)
+                if(!p||!backend.selectedPlaylist||Number(p.ordinal)!==backend.selectedOrdinal||root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id){fail("playlist view not restored");return}
+                for(const id of root.infoIds){const raw=JSON.parse(backend.trackInfo(id));if(raw.Genre!=="batchgenre"||raw.Comments!=="verified batch"){fail("field commit");return}}
+                backend.smokeLog("WAPITITUNE_NATIVE_BATCH_CONTEXT_OK");stop();Qt.quit()
+            }
+        }
+    }
     Timer {
         id:nativeEditSmoke;interval:150;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-itl-edit"
@@ -2485,6 +2599,69 @@ ApplicationWindow {
             }else{
                 if(backend.heading!=="Synthetic reviewed recommendation"||!backend.nativeEditable||JSON.stringify(root.trackRows.map(v=>v.track_id))!==JSON.stringify([rows[0],rows[2],rows[1]])){fail("native commit order / close race");return}
                 stop();backend.smokeLog("Native MBID explicit association, mock consent, reviewed native playlist PASS");root.endSmoke()
+            }
+        }
+    }
+    Timer {
+        id:nativeStaticSmartSmoke;interval:180;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="native-itl-static-smart"||backend.smokeCaptureMode==="native-itl-static-smart-readonly")
+        property int attempts:0
+        property int phase:0
+        property string priorToken:""
+        property string firstId:""
+        property string thirdId:""
+        property string smartPid:""
+        function click(item){const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        function fail(message){stop();backend.smokeLog("Native static smart phase "+phase+": "+message+" / "+backend.status);Qt.exit(198)}
+        function configure(){nativeStaticName.text="Reviewed frozen year";nativeStaticField.currentIndex=1;nativeStaticValue.text="1990"}
+        onTriggered:{
+            if(++attempts>300){fail("timeout");return}
+            if(backend.busy||!backend.catalog.length)return
+            if(backend.smokeCaptureMode==="native-itl-static-smart-readonly"){
+                if(backend.nativeEditable||!backend.directReadonly||backend.previewNativeStaticSmart("Refused","year_greater_than","1990")){fail("historical gate");return}
+                root.openNativeStaticDialog();if(nativeStaticDialog.opened||backend.busy){fail("historical dialog");return}
+                stop();root.endSmoke();return
+            }
+            if(!backend.nativeEditable){fail("ownership");return}
+            if(phase===0){
+                if(root.trackRows.length<3)return
+                const ids=root.trackRows.slice(0,3).map(r=>String(r.track_id))
+                firstId=ids.find(id=>Number(JSON.parse(backend.trackInfo(id)).Year)===1980)||""
+                thirdId=ids.find(id=>Number(JSON.parse(backend.trackInfo(id)).Year)===2010)||""
+                if(!firstId||!thirdId||backend.previewNativeStaticSmart("Unsupported","rating","80")){fail("fixture or unsupported rule gate");return}
+                root.openNativeStaticDialog();phase=1
+            }else if(phase===1){
+                if(!nativeStaticDialog.opened){fail("dialog");return}
+                configure();phase=2;if(!click(nativeStaticPreview))fail("first preview click")
+            }else if(phase===2){
+                if(!nativeStaticDialog.verified||nativeStaticDialog.review.member_count!==2||nativeStaticCreate.enabled){fail("review count/explicit confirmation");return}
+                priorToken=nativeStaticDialog.review.review_token;phase=3
+                if(!backend.editTrackInfo(JSON.stringify([firstId]),JSON.stringify({Year:2020})))fail("synthetic metadata change")
+            }else if(phase===3){
+                if(Number(JSON.parse(backend.trackInfo(firstId)).Year)!==2020){fail("metadata revision");return}
+                phase=4;if(!backend.applyNativeStaticSmart("Reviewed frozen year","year_greater_than","1990",priorToken,true))fail("stale request dispatch")
+            }else if(phase===4){
+                if(root.playlistRows.some(p=>p.name==="Reviewed frozen year")||!backend.status.toLowerCase().includes("périmé")){fail("stale token refusal");return}
+                nativeStaticDialog.close();root.openNativeStaticDialog();phase=5
+            }else if(phase===5){
+                if(!nativeStaticDialog.opened){fail("reopen");return}
+                configure();phase=6;if(!click(nativeStaticPreview))fail("review again")
+            }else if(phase===6){
+                if(!nativeStaticDialog.verified||nativeStaticDialog.review.member_count!==3||nativeStaticCreate.enabled){fail("review revised count");return}
+                if(!click(nativeStaticConfirm)||!nativeStaticConfirm.checked||!nativeStaticCreate.enabled){fail("explicit frozen confirmation");return}
+                phase=7;if(!click(nativeStaticCreate))fail("apply click")
+            }else if(phase===7){
+                const row=root.playlistRows.find(p=>p.name==="Reviewed frozen year")
+                if(!row||!row.smart||row.folder||backend.localEditable||Number(row.count)!==3||root.trackRows.length!==3){fail("static selection or protected list");return}
+                smartPid=row.persistent_id;phase=8
+                if(!backend.editTrackInfo(JSON.stringify([thirdId]),JSON.stringify({Year:1980})))fail("second metadata change")
+            }else if(phase===8){
+                const row=root.playlistRows.find(p=>p.persistent_id===smartPid)
+                if(!row||Number(row.count)!==3||Number(JSON.parse(backend.trackInfo(thirdId)).Year)!==1980){fail("snapshot changed after metadata");return}
+                backend.selectPlaylist(Number(row.ordinal),row.name);phase=9
+            }else if(phase===9){
+                if(root.trackRows.length!==3||backend.localEditable){fail("frozen selection");return}
+                backend.smokeLog("Native static smart preview count, explicit acknowledgement, stale refusal, unsupported rule, frozen membership PASS");stop();root.endSmoke()
             }
         }
     }
@@ -2643,7 +2820,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="media-categories"){
@@ -3829,30 +4006,92 @@ ApplicationWindow {
         onAccepted:{root.chosenSource=selectedFolder.toString();experimentalItlWarning.open()}
     }
     Dialog{
-        id:experimentalItlWarning;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-32)
+        id:experimentalItlWarning;anchors.centerIn:parent;modal:true;width:Math.min(650,root.width-32)
         title:"Créer une bibliothèque Wapititune"
+        popupType:Popup.Item
         property var defaultLocation:({})
-        onOpened:defaultLocation=JSON.parse(backend.defaultItlLocation())
+        property string alternative:""
+        property bool choosingAlternative:false
+        property string destination:alternative||defaultLocation.path||""
+        property bool canCopy:alternative.length===0&&defaultLocation.fillable===true&&defaultLocation.active===true
+        property bool mustOpen:alternative.length===0&&defaultLocation.exists===true&&!defaultLocation.fillable
+        property bool copyChoice:false
+        property string mediaParent:""
+        property string mediaName:""
+        property string preflightError:""
+        function prepare(){
+            defaultLocation=JSON.parse(backend.defaultItlLocation())
+            copyChoice=canCopy&&backend.copyMode
+            mediaParent=backend.mediaParent;mediaName=backend.mediaName
+            rememberFirstMode.checked=false;preflightError=""
+        }
+        onOpened:{if(!choosingAlternative)prepare();choosingAlternative=false}
+        function submit(){
+            if(!destination.length||mustOpen)return
+            preflightError=!backend.validImportFolder(root.chosenSource)?"Choisissez un dossier source local existant, non symbolique.":copyChoice?backend.previewFirstManagedImport(root.chosenSource,destination,mediaParent,mediaName):""
+            if(preflightError.length)return
+            firstImportConfirm.open()
+        }
+        function commitImport(){
+            const selected=destination, copy=copyChoice, parentPath=mediaParent, name=mediaName, remember=rememberFirstMode.checked
+            firstImportConfirm.close();experimentalItlWarning.close()
+            backend.createFirstItlFromFolder(root.chosenSource,selected,copy,parentPath,name,remember)
+            alternative="";root.deviceView=false
+        }
+        onClosed:{if(!choosingAlternative&&!firstImportConfirm.opened)alternative=""}
         ColumnLayout{
             width:experimentalItlWarning.availableWidth
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Votre musique reste à son emplacement actuel. Wapititune crée automatiquement sa bibliothèque ITL dans votre dossier Musique."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;font.bold:true;text:experimentalItlWarning.defaultLocation.path||experimentalItlWarning.defaultLocation.error||""}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.defaultLocation.exists&&!experimentalItlWarning.defaultLocation.fillable?"Cette bibliothèque existe déjà. Ouvrez-la ou choisissez un autre emplacement.":"Le scan est en lecture seule. Les formats non vérifiés sont signalés ; édition ITL et synchronisation restent expérimentales et désactivées."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Source (sous-dossiers inclus) : "+backend.displayLocalPath(root.chosenSource)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;font.bold:true;text:"Bibliothèque ITL : "+(experimentalItlWarning.destination||experimentalItlWarning.defaultLocation.error||"")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.mustOpen?"Cette bibliothèque existe déjà. Ouvrez-la ou choisissez un autre emplacement.":"Comment conserver les fichiers ?"}
+            ButtonGroup{id:firstImportModes}
+            RadioButton{id:firstReferenceRadio;visible:!experimentalItlWarning.mustOpen;text:"Référencer les fichiers à leur emplacement actuel";checked:!experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=false;experimentalItlWarning.preflightError=""}}
+            RadioButton{id:firstCopyRadio;visible:!experimentalItlWarning.mustOpen;enabled:experimentalItlWarning.canCopy;text:"Copier et organiser les fichiers";checked:experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=true;experimentalItlWarning.preflightError=""}}
+            Label{visible:!experimentalItlWarning.mustOpen&&!experimentalItlWarning.canCopy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"La copie initiale est réservée à une bibliothèque vide Wapititune ouverte. À un autre emplacement, créez d'abord une bibliothèque vide ; ou importez ici par référence."}
+            GridLayout{
+                visible:experimentalItlWarning.copyChoice;Layout.fillWidth:true;columns:2
+                Label{text:"Dossier parent média"}
+                RowLayout{Layout.fillWidth:true
+                    TextField{Layout.fillWidth:true;readOnly:true;text:backend.displayLocalPath(experimentalItlWarning.mediaParent)}
+                    Button{text:"Choisir…";onClicked:{root.mediaPickerContext="first";mediaParentPicker.open()}}
+                }
+                Label{text:"Nom du dossier médias"}
+                TextField{id:firstMediaName;Layout.fillWidth:true;text:experimentalItlWarning.mediaName;onTextEdited:{experimentalItlWarning.mediaName=text;experimentalItlWarning.preflightError=""}}
+                Label{Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Destination distincte : choisissez un dossier hors de la source musicale et hors du dossier ITL. Les originaux restent intacts ; les copies sont vérifiées et jamais écrasées."}
+            }
+            CheckBox{id:rememberFirstMode;visible:!experimentalItlWarning.mustOpen;text:"Mémoriser ce choix après réussite"}
+            Label{visible:experimentalItlWarning.preflightError.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.preflightError}
             RowLayout{
                 Layout.fillWidth:true
                 Button{text:"Annuler";onClicked:experimentalItlWarning.close()}
-                Button{text:"Autre emplacement…";onClicked:{experimentalItlWarning.close();experimentalItlDest.open()}}
+                Button{text:"Autre emplacement…";onClicked:{experimentalItlWarning.choosingAlternative=true;experimentalItlWarning.close();experimentalItlDest.open()}}
                 Item{Layout.fillWidth:true}
-                Button{text:"Ouvrir";visible:experimentalItlWarning.defaultLocation.exists===true&&!experimentalItlWarning.defaultLocation.fillable;onClicked:{experimentalItlWarning.close();backend.openCatalog(experimentalItlWarning.defaultLocation.path)}}
-                Button{text:"Importer";highlighted:true;visible:experimentalItlWarning.defaultLocation.exists!==true||experimentalItlWarning.defaultLocation.fillable===true;enabled:!!experimentalItlWarning.defaultLocation.path;onClicked:{experimentalItlWarning.close();backend.createItlFromFolder(root.chosenSource,"");root.deviceView=false}}
+                Button{text:"Ouvrir";visible:experimentalItlWarning.mustOpen;onClicked:{experimentalItlWarning.close();backend.openCatalog(experimentalItlWarning.defaultLocation.path)}}
+                Button{text:"Continuer";highlighted:true;visible:!experimentalItlWarning.mustOpen;enabled:!!experimentalItlWarning.destination;onClicked:experimentalItlWarning.submit()}
             }
         }
+    }
+    Dialog{
+        id:firstImportConfirm;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-32);popupType:Popup.Item
+        title:experimentalItlWarning.copyChoice?"Confirmer la copie initiale ITL":"Confirmer l’import par référence"
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        onOpened:{standardButton(Dialog.Ok).text="Importer";standardButton(Dialog.Cancel).text="Retour"}
+        ColumnLayout{
+            width:firstImportConfirm.availableWidth
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Source : "+backend.displayLocalPath(root.chosenSource)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"ITL : "+experimentalItlWarning.destination}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:experimentalItlWarning.copyChoice?"Copier dans : "+backend.displayLocalPath(experimentalItlWarning.mediaParent)+"/"+experimentalItlWarning.mediaName:"Aucune copie des fichiers audio. Les références restent à leur emplacement actuel."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les originaux restent intacts. Annulation possible pendant la lecture et la préparation, avant la publication de l’ITL."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:rememberFirstMode.checked?"Votre choix sera mémorisé seulement après publication réussie.":"Vos préférences de copie resteront inchangées."}
+        }
+        onAccepted:experimentalItlWarning.commitImport()
     }
     FileDialog{
         id:experimentalItlDest
         title:"Créer un NOUVEL ITL dans un dossier séparé"
         fileMode:FileDialog.SaveFile;defaultSuffix:"itl";nameFilters:["Bibliothèque ITL (*.itl)"]
-        onAccepted:{backend.createItlFromFolder(root.chosenSource,selectedFile.toString());root.deviceView=false}
+        onAccepted:{experimentalItlWarning.alternative=backend.displayLocalPath(selectedFile.toString());experimentalItlWarning.choosingAlternative=false;experimentalItlWarning.open()}
+        onRejected:{experimentalItlWarning.choosingAlternative=false;experimentalItlWarning.open()}
     }
     FolderDialog {
         id: folderPicker
@@ -3870,6 +4109,7 @@ ApplicationWindow {
         onAccepted: {
             if(root.mediaPickerContext==="preferences") root.prefParent=selectedFolder.toString()
             else if(root.mediaPickerContext==="append")root.appendMediaParent=selectedFolder.toString()
+            else if(root.mediaPickerContext==="first"){experimentalItlWarning.mediaParent=selectedFolder.toString();experimentalItlWarning.preflightError=""}
             else root.importMediaParent=selectedFolder.toString()
         }
     }
@@ -4436,6 +4676,7 @@ ApplicationWindow {
                 Action {text:"Bibliothèque vide…";enabled:!backend.busy;onTriggered:newLibraryDialog.open()}
                 Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy;onTriggered:root.playlistName("new")}
                 Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
+                Action{text:"Liste intelligente figée (ITL)…";enabled:root.canOrganizePlaylists&&backend.nativeEditable;onTriggered:root.openNativeStaticDialog()}
                 Action {text:"Dossier de listes de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
                 Action{text:"Liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onTriggered:root.directRecommendations()}
             }
@@ -4630,7 +4871,7 @@ ApplicationWindow {
                     delegate: ItemDelegate {
                         required property var modelData
                         width: ListView.view.width; implicitHeight:29
-                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(modelData.folder?"":" · "+modelData.count)
+                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?" · figée":"")+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
                         highlighted: !root.deviceView && backend.selectedOrdinal===Number(modelData.ordinal)
                         DropArea {

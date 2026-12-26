@@ -689,10 +689,16 @@ mod shared_table_tests {
 // Unknown sections and unmodified record bytes are preserved. No historical
 // library, even one with a recognized version, is writable without a marker
 // issued for a NEW independent copy by this module.
+/// Strictly version-gated, one-rule frozen music snapshots. No live rules,
+/// unknown operators or generic Apple rule bytes are accepted from callers.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(tag="field",rename_all="snake_case",deny_unknown_fields)]
+pub enum StaticSmartRule { GenreIs{value:String}, YearGreaterThan{value:u16} }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="op",rename_all="snake_case")]
 pub enum NativeEdit {
     CreatePlaylist {name:String, members:Vec<u32>},
+    CreateStaticSmartPlaylist {name:String,rule:StaticSmartRule,accept_frozen:bool},
     CreatePlaylistFolder {name:String,parent:Option<String>},
     MovePlaylist {pid:String,expected_parent:Option<String>,parent:Option<String>},
     RenamePlaylist {pid:String,name:String},
@@ -721,6 +727,34 @@ fn write_exclusive(path:&Path,raw:&[u8])->Result<(),String>{
     let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e|e.to_string())?;
     f.write_all(raw).and_then(|_|f.sync_all()).map_err(|e|e.to_string())
 }
+// First-fill artifacts can be withdrawn only if they are the exact files
+// created by this transaction, never inferred from a generated filename.
+#[derive(Clone)]
+struct NativeArtifact{path:std::path::PathBuf,id:(u64,u64),sha:String}
+impl NativeArtifact{
+    fn capture(path:&Path,raw:&[u8])->Result<Self,String>{
+        use std::os::unix::fs::MetadataExt;
+        let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+        if !m.is_file()||m.file_type().is_symlink()||regular_bytes(path)?!=raw{return Err("Native artifact changed during creation".into())}
+        Ok(Self{path:path.to_owned(),id:(m.dev(),m.ino()),sha:native_sha(raw)})
+    }
+    fn at(&self,path:&Path)->bool{
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==self.id)
+            &&regular_bytes(path).is_ok_and(|b|native_sha(&b)==self.sha)
+    }
+    fn withdraw(&self){if self.at(&self.path){let _=fs::remove_file(&self.path);}}
+}
+fn write_tracked(path:&Path,raw:&[u8])->Result<NativeArtifact,String>{
+    use std::os::unix::fs::MetadataExt;
+    let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e|e.to_string())?;
+    let m=f.metadata().map_err(|e|e.to_string())?;
+    f.write_all(raw).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+    let artifact=NativeArtifact{path:path.to_owned(),id:(m.dev(),m.ino()),sha:native_sha(raw)};
+    if !artifact.at(path){return Err("Native artifact changed during creation".into())}
+    Ok(artifact)
+}
+fn absent_native_path(path:&Path)->bool{fs::symlink_metadata(path).is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound)}
 fn edit_marker(path:&Path)->Result<std::path::PathBuf,String>{
     let name=path.file_name().ok_or("Missing library filename")?.to_str().ok_or("Non UTF-8 library name")?;
     Ok(path.with_file_name(format!(".{name}.wapititune-edit-owner.json")))
@@ -783,22 +817,22 @@ fn read_copy_ledger(path:&Path,digest:&str)->Result<NativeCopyLedger,String>{
     if bytes.len() as u64!=md.len()||native_sha(&bytes)!=digest{return Err("Managed copy provenance hash changed".into())}
     serde_json::from_slice(&bytes).map_err(|_|"Invalid managed copy provenance JSON".into())
 }
-fn store_copy_ledger(path:&Path,ledger:&NativeCopyLedger)->Result<String,String>{
+fn store_copy_ledger(path:&Path,ledger:&NativeCopyLedger)->Result<String,String>{store_copy_ledger_tracked(path,ledger).map(|v|v.0)}
+fn store_copy_ledger_tracked(path:&Path,ledger:&NativeCopyLedger)->Result<(String,Option<NativeArtifact>),String>{
     let bytes=serde_json::to_vec(ledger).map_err(|e|e.to_string())?;
     if bytes.len() as u64>MAX_COPY_LEDGER_BYTES{return Err("Managed copy provenance size limit".into())}
     let digest=native_sha(&bytes);let target=native_copy_path(path,&digest)?;
-    if fs::symlink_metadata(&target).is_ok(){if read_copy_ledger(path,&digest)?!=*ledger{return Err("Managed copy provenance conflict".into())}return Ok(digest)}
+    if fs::symlink_metadata(&target).is_ok(){if read_copy_ledger(path,&digest)?!=*ledger{return Err("Managed copy provenance conflict".into())}return Ok((digest,None))}
     // Immutable, content-addressed publication. Never replace an existing
     // sidecar. An abandoned sidecar alone is harmless and not authority.
     let stage=path.with_file_name(format!(".wapititune-copy-stage-{:016x}.json",Pids::new()?.create()?));
-    write_exclusive(&stage,&bytes)?;
-    use std::os::unix::fs::MetadataExt;
-    let md=fs::symlink_metadata(&stage).map_err(|e|e.to_string())?;
+    let stage_record=write_tracked(&stage,&bytes)?;
     let linked=fs::hard_link(&stage,&target);
-    if fs::symlink_metadata(&stage).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(md.dev(),md.ino()))&&regular_bytes(&stage).ok().as_deref()==Some(bytes.as_slice()){let _=fs::remove_file(&stage);}
+    let own=if linked.is_ok()&&stage_record.at(&target){Some(NativeArtifact{path:target.clone(),..stage_record.clone()})}else{None};
+    stage_record.withdraw();
     if linked.is_err()&&fs::symlink_metadata(&target).is_err(){return Err("Failed to publish copy provenance".into())}
     if read_copy_ledger(path,&digest)?!=*ledger{return Err("Published copy provenance differs".into())}
-    fs::File::open(path.parent().ok_or("Missing library directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(digest)
+    fs::File::open(path.parent().ok_or("Missing library directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok((digest,own))
 }
 fn read_native_marker(path:&Path)->Result<Value,String>{
     let mark=edit_marker(path)?;
@@ -815,6 +849,7 @@ fn has_reserved_native_paths(projection:&Value)->Result<bool,String>{
     }Ok(false)
 }
 fn marker_state(path:&Path,raw:&[u8],projection:&Value)->Result<NativeMarkerState,String>{
+    if !absent_native_path(&marker(path)){return Err("Empty and edit markers coexist or empty marker inaccessible; native ownership needs recovery".into())}
     let marker=read_native_marker(path)?;
     let digest=match marker["schema"].as_u64(){Some(1)=>None,Some(2)=>Some(marker["managed_copy_ledger_sha256"].as_str().filter(|v|valid_digest(v)).ok_or("Invalid managed marker digest")?.to_owned()),_=>return Err("Unsupported native ownership marker".into())};
     if marker!=marker_for_digest(marker_data(raw,projection),digest.as_deref()){return Err("ITL or ownership marker changed externally; reopen read-only".into())}
@@ -826,6 +861,7 @@ fn validate_marker(path:&Path,raw:&[u8],projection:&Value)->Result<(),String>{ma
 /// content hash but leaves full projection validation to the real edit lock.
 pub fn is_native_editable_revision(path:&Path,sha:&str,library_pid:&str)->bool{
     if sha.len()!=64||!valid_pid(library_pid)||!sha.bytes().all(|b|b.is_ascii_hexdigit()){return false}
+    if !absent_native_path(&marker(path)){return false}
     let Ok(marker)=read_native_marker(path)else{return false};
     let expected=json!({"schema":1,"sha256":sha,"library_persistent_id":library_pid,"format":"independent-1210-test-copy"});
     match marker["schema"].as_u64(){Some(1)=>marker==expected,Some(2)=>{let Some(digest)=marker["managed_copy_ledger_sha256"].as_str().filter(|v|valid_digest(v))else{return false};marker==marker_for_digest(expected,Some(digest))&&read_copy_ledger(path,digest).is_ok_and(|v|v.schema==1&&v.library_pid==library_pid&&v.entries.len()<=MAX_TRACKS&&!v.entries.is_empty())},_=>false}
@@ -893,6 +929,82 @@ fn folder_record(pid:u64,numeric:u32,name:&str,parent:u64,date:u32)->Result<Vec<
     r[522]=1;put64(&mut r,528,parent);put(&mut r,3188,0x100);put(&mut r,12,4);
     for field in [text(0x64,4,name,false),opaque(0x66,0,&folder_info()),opaque(0x65,0,&folder_criteria(&[])?),opaque(0x6c,0,&[0;196])]{r.extend(field)}
     let n=r.len() as u32;put(&mut r,8,n);Ok(r)
+}
+// Only the independently observed 12.10.11.2 single visible static rule
+// representation. The hidden Match music group is an exact observed scope;
+// its use is restricted to the constructor's independently known audio graph.
+fn smart_group(rules:&[Vec<u8>],any:bool)->Vec<u8>{
+    let mut b=vec![0;136];b[..4].copy_from_slice(b"SLst");b[4..8].copy_from_slice(&0x0001_0001u32.to_be_bytes());
+    b[8..12].copy_from_slice(&(rules.len() as u32).to_be_bytes());b[12..16].copy_from_slice(&(any as u32).to_be_bytes());
+    for r in rules{b.extend(r)}b
+}
+fn smart_nested(payload:&[u8])->Vec<u8>{let mut b=vec![0;56];b[4..8].copy_from_slice(&1u32.to_be_bytes());b[8..12].copy_from_slice(&0x0100_0000u32.to_be_bytes());b[52..56].copy_from_slice(&(payload.len() as u32).to_be_bytes());b.extend(payload);b}
+fn smart_number(field:u32,action:u32,value:u64)->Vec<u8>{
+    let mut r=vec![0;124];r[..4].copy_from_slice(&field.to_be_bytes());r[4..8].copy_from_slice(&action.to_be_bytes());r[52..56].copy_from_slice(&68u32.to_be_bytes());
+    r[56..64].copy_from_slice(&value.to_be_bytes());r[76..80].copy_from_slice(&1u32.to_be_bytes());r[80..88].copy_from_slice(&value.to_be_bytes());r[100..104].copy_from_slice(&1u32.to_be_bytes());r
+}
+fn static_smart_info()->Vec<u8>{let mut v=folder_info();v[0]=0;v}
+fn static_smart_criteria(rule:&StaticSmartRule)->Result<Vec<u8>,String>{
+    let visible=match rule{
+        StaticSmartRule::GenreIs{value}=>{
+            if value.is_empty()||value.len()>128||value.trim()!=value||!value.bytes().all(|c|c.is_ascii_graphic()||c==b' '){return Err("Native static genre rule requires a bounded plain ASCII value".into())}
+            let bytes=value.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<_>>();let mut r=vec![0;56];
+            r[..4].copy_from_slice(&8u32.to_be_bytes());r[4..8].copy_from_slice(&0x0100_0001u32.to_be_bytes());r[52..56].copy_from_slice(&(bytes.len() as u32).to_be_bytes());r.extend(bytes);r
+        }
+        StaticSmartRule::YearGreaterThan{value}=>{
+            if *value==0||*value>9999{return Err("Invalid static year threshold".into())}
+            smart_number(7,0x10,u64::from(*value))
+        }
+    };
+    let hidden=smart_group(&[smart_number(0x3c,1,1),smart_number(0x3c,1,0x20)],true);
+    Ok(smart_group(&[smart_nested(&hidden),smart_nested(&smart_group(&[visible],false))],false))
+}
+fn parse_static_smart_criteria(v:&[u8])->Result<StaticSmartRule,String>{
+    if v.len()<824||v.len()>1080{return Err("Unknown static smart criterion length".into())}
+    let r=&v[768..];let be=|at:usize|u32::from_be_bytes(r[at..at+4].try_into().unwrap());
+    let rule=match (be(0),be(4)){
+        (8,0x0100_0001)=>{
+            let n=be(52) as usize;if n==0||n>256||n%2!=0||r.len()!=56+n{return Err("Unknown static genre rule".into())}
+            let code=r[56..].chunks_exact(2).map(|c|u16::from_be_bytes(c.try_into().unwrap())).collect::<Vec<_>>();
+            let value=String::from_utf16(&code).map_err(|_|"Invalid static genre rule")?;StaticSmartRule::GenreIs{value}
+        }
+        (7,0x10)=>{
+            if r.len()!=124{return Err("Unknown static year rule".into())}
+            let value=u16::try_from(u64::from_be_bytes(r[56..64].try_into().unwrap())).map_err(|_|"Invalid static year threshold")?;StaticSmartRule::YearGreaterThan{value}
+        }
+        _=>return Err("Unknown smart criterion; refusing editable graph".into())
+    };
+    if static_smart_criteria(&rule)?!=v{return Err("Unrecognized static smart rule representation".into())}Ok(rule)
+}
+fn check_static_smart(r:&[u8])->Result<(),String>{
+    let (fields,_,entries)=playlist_parts(r)?;
+    if r.get(465)!=Some(&0)||r.get(522)!=Some(&0)||get32(r,20)?!=0||get32(r,24)?!=0x10001||get64(r,528)?!=0||get32(r,568)?!=0||get32(r,3188)?!=0x100||
+        fields.iter().map(|(_,k)|*k).collect::<Vec<_>>()!=[0x64,0x66,0x65,0x6c]{return Err("Unsupported static smart playlist layout".into())}
+    if folder_field(r,&fields,0x66)?!=static_smart_info()||folder_field(r,&fields,0x6c)?!=[0u8;196]{return Err("Live or unknown smart playlist protected".into())}
+    parse_static_smart_criteria(folder_field(r,&fields,0x65)?)?;
+    let mut ids=HashSet::new();for e in entries{if !ids.insert(get32(&e,24)?){return Err("Duplicate static smart occurrence".into())}}
+    Ok(())
+}
+fn static_smart_record(pid:u64,numeric:u32,name:&str,rule:&StaticSmartRule,date:u32,items:Vec<Vec<u8>>)->Result<Vec<u8>,String>{
+    let mut r=playlist(pid,numeric,name,0x10001,0,4,date,vec![],false);r.truncate(3500);put(&mut r,3188,0x100);put(&mut r,12,4);put(&mut r,16,items.len() as u32);
+    for field in [text(0x64,4,name,false),opaque(0x66,0,&static_smart_info()),opaque(0x65,0,&static_smart_criteria(rule)?),opaque(0x6c,0,&[0;196])]{r.extend(field)}
+    for item in items{r.extend(item)}let n=r.len() as u32;put(&mut r,8,n);Ok(r)
+}
+#[cfg(test)]
+mod static_smart_descriptor_tests{
+    use super::*;
+    #[test]
+    fn exact_independent_static_oracle_hashes_and_refusal(){
+        let genre=static_smart_criteria(&StaticSmartRule::GenreIs{value:"Jazz".into()}).unwrap();
+        let year=static_smart_criteria(&StaticSmartRule::YearGreaterThan{value:1990}).unwrap();
+        assert_eq!(native_sha(&static_smart_info()),"a8461c1612ba501d969a6f920d867d843e7bf520f3511fc9d5362310e82125dd");
+        assert_eq!(native_sha(&genre),"d32b59a9ac8a12b28be9dd51e23c2d989d4a2ff76dbbddaf07428d1b53ee4d35");
+        assert_eq!(native_sha(&year),"7186e790aaea21379734622ab1589318db1efb88121dc644d64d0234fba1c0ad");
+        assert!(matches!(parse_static_smart_criteria(&genre),Ok(StaticSmartRule::GenreIs{value}) if value=="Jazz"));
+        assert!(matches!(parse_static_smart_criteria(&year),Ok(StaticSmartRule::YearGreaterThan{value:1990})));
+        let mut changed=genre;changed[200]^=1;assert!(parse_static_smart_criteria(&changed).is_err());
+        let mut changed=year;changed[772]=1;assert!(parse_static_smart_criteria(&changed).is_err());
+    }
 }
 fn folder_member_ids(r:&[u8])->Result<Vec<u32>,String>{
     let (_,_,rows)=playlist_parts(r)?;rows.iter().map(|e|get32(e,24)).collect()
@@ -1091,7 +1203,7 @@ impl NativeGraph{
             let (fields,_,entries)=playlist_parts(l)?;
             if i<SYSTEM.len(){
                 if text_kind(l,&fields,0x64)?.as_deref()!=Some(SYSTEM[i].1)||get32(l,3392)?!=SYSTEM[i].0||get32(l,24)?!=SYSTEM[i].2||get32(l,568)?!=SYSTEM[i].3{return Err("System playlist layout mismatch".into())}
-            }else if is_owned_folder(l){folder_children(l)?;}else{check_ordinary(l)?}
+            }else if is_owned_folder(l){folder_children(l)?;}else if fields.iter().any(|(_,k)|*k==0x65||*k==0x66){check_static_smart(l)?;}else{check_ordinary(l)?}
             next=next.max(get32(l,3392)?);let pid=get64(l,440)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate playlist PID".into())}
             for e in entries{
                 next=next.max(get32(&e,16)?).max(get32(&e,32)?);
@@ -1113,6 +1225,34 @@ impl NativeGraph{
     }
     fn target(&self,pid:&str)->Result<usize,String>{
         let i=self.target_node(pid)?;check_ordinary(&self.lists[i])?;Ok(i)
+    }
+    fn static_smart_members(&self,rule:&StaticSmartRule)->Result<Vec<u32>,String>{
+        static_smart_criteria(rule)?;
+        let mut members=Vec::new();
+        // The observed hidden music filter was tested only on independent
+        // audio records. Do not infer membership for arbitrary media kinds.
+        let formats=["mp3","aac","m4a","alac","flac","wav","ogg","opus","aiff"].into_iter().filter_map(format).collect::<Vec<_>>();
+        for t in &self.tracks{
+            let (fields,_)=field_offsets(t,756)?;
+            let kind=text_kind(t,&fields,6)?.ok_or("Unknown music track kind")?;
+            let tag=get32(t,80)?;
+            if get32(t,20)?!=1||!formats.iter().any(|f|f.tag==tag&&t.get(140..144)==Some(f.code.as_slice())&&kind==f.kind){return Err("Static smart creation is limited to verified independent audio records".into())}
+            let matches=match rule{
+                StaticSmartRule::GenreIs{value}=>{
+                    let genre=text_kind(t,&fields,5)?.unwrap_or_default();
+                    // Genuine iTunes matched Rock/rock/ROCK and did not
+                    // ignore punctuation, spaces or the observed accent.
+                    // Do not guess Unicode collation for a mixed library.
+                    if !genre.is_ascii(){return Err("Genre is for native static smart lists requires ASCII genre metadata; Unicode comparison is not verified".into())}
+                    genre.eq_ignore_ascii_case(value)
+                }
+                StaticSmartRule::YearGreaterThan{value}=>{
+                    let year=u16::from_le_bytes(t.get(52..54).ok_or("Missing track year")?.try_into().unwrap());year>*value
+                }
+            };
+            if matches{members.push(get32(t,16)?)}
+        }
+        self.members_valid(&members)?;Ok(members)
     }
     fn members_valid(&self,ids:&[u32])->Result<(),String>{
         if ids.len()>250_000{return Err("Playlist too large".into())}
@@ -1280,17 +1420,34 @@ fn verify_append_track(t:&TrackSpec,id:u32,pid:u64,row:&Value)->Result<(),String
     for (field,wanted) in [("Year",t.year as u64),("Track Number",t.track as u64),("Track Count",t.track_count as u64),("Disc Number",t.disc as u64),("Disc Count",t.disc_count as u64),("Bit Rate",t.bitrate as u64),("Sample Rate",t.sample_rate as u64),("Play Count",t.play_count as u64),("Rating",t.rating as u64)]{if row[field].as_u64().unwrap_or(0)!=wanted{return Err(format!("Appended {field} fails readback"))}}
     Ok(())
 }
-fn edit_native_bytes(raw:&[u8],edit:NativeEdit,managed_paths:&HashSet<std::path::PathBuf>)->Result<(Vec<u8>,Value),String>{
-    let before=crate::itl::import_experimental_bytes(raw)?;
+// Verify untouched bytes without cloning the complete track graph for
+// a static list creation (important on 40k+ track libraries).
+fn record_digest(records:&[Vec<u8>])->[u8;32]{
+    use sha2::{Digest,Sha256};let mut h=Sha256::new();for r in records{h.update((r.len() as u64).to_le_bytes());h.update(r);}h.finalize().into()
+}
+/// Candidate bytes and their independently parsed, fully checked projection
+/// are returned together, so the transaction can bind its marker and ledger
+/// to exactly the validated buffer without reparsing that identical buffer.
+struct VerifiedNativeEdit{
+    bytes:Vec<u8>,
+    report:Value,
+    projection:Value,
+}
+/// `before` must be the immutable projection independently parsed from the
+/// exact `raw` bytes by the transaction under its pinned-parent edit lock.
+/// NativeGraph still independently validates the input and output; the
+/// output projection is always freshly decoded and compared to expectations.
+fn edit_native_bytes(raw:&[u8],before:&Value,edit:NativeEdit,managed_paths:&HashSet<std::path::PathBuf>)->Result<VerifiedNativeEdit,String>{
     let mut g=NativeGraph::parse(raw)?;
-    let mut expected=native_projection_lists(&before)?;
+    let mut expected=native_projection_lists(before)?;
     let mut tracks=before["Tracks"].clone();
     let mut report=json!({});
     let (old_raw_tracks,old_raw_lists)=if matches!(&edit,NativeEdit::AppendTracks{..}){(g.tracks.clone(),g.lists.clone())}else{(Vec::new(),Vec::new())};
+    let old_static_graph=matches!(&edit,NativeEdit::CreateStaticSmartPlaylist{..}).then(||(record_digest(&g.tracks),record_digest(&g.lists),g.lists.len()));
     let mut appended:Option<(Vec<TrackSpec>,Vec<(u32,u64)>)>=None;
     match edit{
         NativeEdit::AppendTracks{tracks:specs}=>{
-            let assigned=g.append_references(&specs,&before,&mut expected,managed_paths)?;
+            let assigned=g.append_references(&specs,before,&mut expected,managed_paths)?;
             report["added"]=json!(assigned.len());report["mode"]=json!("native-reference");report["media_copied"]=json!(false);
             appended=Some((specs,assigned));
         }
@@ -1304,6 +1461,18 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit,managed_paths:&HashSet<std::path:
             g.lists.push(playlist(pid,id,&name,0x10001,0,4,date,items,false));
             let pid=format!("{pid:016X}");report["playlist_pid"]=json!(pid);
             expected.push(json!({"Name":name,"Playlist Persistent ID":pid,"Playlist Items":members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>() }));
+        }
+        NativeEdit::CreateStaticSmartPlaylist{name,rule,accept_frozen}=>{
+            if !accept_frozen{return Err("Liste intelligente figée : confirmer qu’elle ne s’actualise pas automatiquement".into())}
+            checked_label(&name)?;if g.lists.len()>=2014{return Err("Playlist limit exceeded".into())}
+            let members=g.static_smart_members(&rule)?;
+            let pid=g.pids.create()?;let id=g.next_id()?;let mut items=Vec::with_capacity(members.len());
+            for &track in &members{items.push(g.new_occurrence(track)?)}
+            let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
+            g.lists.push(static_smart_record(pid,id,&name,&rule,date,items)?);
+            let pid=format!("{pid:016X}");report["playlist_pid"]=json!(pid);report["mode"]=json!("native-static-smart");report["live_updating"]=json!(false);
+            report["label"]=json!("Liste intelligente figée, ne s’actualise pas automatiquement");report["member_count"]=json!(members.len());report["rule"]=json!(&rule);
+            expected.push(json!({"Name":name,"Playlist Persistent ID":pid,"Smart Info":{"$type":"data","base64":crate::itl::base64(&static_smart_info())},"Smart Criteria":{"$type":"data","base64":crate::itl::base64(&static_smart_criteria(&rule)?)},"Playlist Items":members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>() }));
         }
         NativeEdit::CreatePlaylistFolder{name,parent}=>{
             checked_label(&name)?;if g.lists.len()>=2014{return Err("Playlist limit exceeded".into())}
@@ -1412,6 +1581,9 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit,managed_paths:&HashSet<std::path:
     g.order_folder_hierarchy(&mut expected)?;
     let out=g.finish()?;let after=crate::itl::import_experimental_bytes(&out)?;
     let parsed=NativeGraph::parse(&out)?;
+    if let Some((tracks_sum,lists_sum,count))=old_static_graph{
+        if record_digest(&parsed.tracks)!=tracks_sum||parsed.lists.len()!=count+1||record_digest(&parsed.lists[..count])!=lists_sum{return Err("Static smart creation changed existing raw records; no write".into())}
+    }
     if let Some((specs,assigned))=appended{
         if parsed.tracks.get(..old_raw_tracks.len())!=Some(old_raw_tracks.as_slice())||parsed.lists.get(3..)!=old_raw_lists.get(3..){return Err("Existing track/ordinary playlist record changed; no append".into())}
         for i in 0..3{let (_,_,old)=playlist_parts(&old_raw_lists[i])?;let (_,_,new)=playlist_parts(&parsed.lists[i])?;if new.get(..old.len())!=Some(old.as_slice()){return Err("Existing system occurrences changed; no append".into())}}
@@ -1423,10 +1595,10 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit,managed_paths:&HashSet<std::path:
             tracks[id.to_string()]=row.clone();
         }
     }
-    matches_projection(&after,&before,expected,&tracks)?;
+    matches_projection(&after,before,expected,&tracks)?;
     report["library_persistent_id"]=after["Library Persistent ID"].clone();
     report["tracks"]=json!(after["Tracks"].as_object().unwrap().len());report["playlists"]=json!(after["Playlists"].as_array().unwrap().len());
-    Ok((out,report))
+    Ok(VerifiedNativeEdit{bytes:out,report,projection:after})
 }
 /// The source remains unchanged. Only an explicitly selected NEW copy can
 /// become editable; a genuine Apple-authored or historical ITL is rejected.
@@ -1486,9 +1658,71 @@ pub(crate) fn owned_native_revision(path:&Path)->Result<OwnedNativeRevision,Stri
     let marker_sha256=native_sha(marker_state(&source,&raw,&projection)?.marker.to_string().as_bytes());
     Ok(OwnedNativeRevision{source,sha256:native_sha(&raw),marker_sha256,projection})
 }
+/// Read-only static smart preview. Bind exact source path, current owned
+/// revision and schema2 marker, visible rule/name and ordered membership.
+/// Nothing is written and no media file is opened.
+fn review_static_native(path:&Path,expected_sha:&str,name:&str,rule:&StaticSmartRule)->Result<(Value,String),String>{
+    checked_label(name)?;let raw=regular_bytes(path)?;let sha=native_sha(&raw);
+    if sha!=expected_sha{return Err("Library revision changed; review again".into())}
+    let graph=NativeGraph::parse(&raw)?;
+    if graph.lists.len()>=2014{return Err("Playlist limit exceeded".into())}
+    let projection=crate::itl::import_experimental_bytes(&raw)?;
+    if !projection["RockDock ITL Warnings"].as_array().is_some_and(|v|v.is_empty()){return Err("Owned ITL has projection warnings; review refused".into())}
+    let source=path.canonicalize().map_err(|e|e.to_string())?;
+    let marker=marker_state(path,&raw,&projection)?.marker;
+    let marker_sha=native_sha(marker.to_string().as_bytes());
+    let members=graph.static_smart_members(rule)?;
+    if regular_bytes(&source)?!=raw||marker_state(&source,&raw,&projection)?.marker!=marker{return Err("Library revision or ownership changed during preview".into())}
+    let binding=json!({"version":"native-static-smart-review-v1","source":source.to_str().ok_or("Invalid native ITL path")?,"library_pid":projection["Library Persistent ID"],"sha256":sha,"marker_sha256":marker_sha,"name":name,"rule":rule,"members":members});
+    let token=native_sha(&serde_json::to_vec(&binding).map_err(|e|e.to_string())?);
+    Ok((json!({"review_token":token,"sha256":sha,"name":name,"rule":rule,"member_count":members.len(),"live_updating":false,"label":"Liste intelligente figée, ne s’actualise pas automatiquement"}),marker_sha))
+}
+pub fn preview_native_static_smart(path:&Path,expected_sha:&str,name:&str,rule:&StaticSmartRule)->Result<Value,String>{review_static_native(path,expected_sha,name,rule).map(|(v,_)|v)}
+pub fn apply_reviewed_native_static_smart(path:&Path,expected_sha:&str,name:&str,rule:StaticSmartRule,token:&str,confirmed:bool,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    if !confirmed||cancel.load(Ordering::Relaxed){return Err("Confirmer la création de la liste figée après aperçu".into())}
+    let (review,marker_sha)=review_static_native(path,expected_sha,name,&rule)?;
+    if review["review_token"].as_str()!=Some(token){return Err("Aperçu périmé ou modifié; refaire la vérification".into())}
+    if cancel.load(Ordering::Relaxed){return Err("Création annulée".into())}
+    edit_native_candidate_inner(path,expected_sha,Some(&marker_sha),NativeEdit::CreateStaticSmartPlaylist{name:name.into(),rule,accept_frozen:true},None,cancel)
+}
 pub fn is_native_editable(path:&Path)->bool{
     if edit_marker(path).ok().and_then(|p|fs::symlink_metadata(p).ok()).is_none(){return false}
     (||{let raw=regular_bytes(path)?;let projection=crate::itl::import_experimental_bytes(&raw)?;validate_marker(path,&raw,&projection)})().is_ok()
+}
+struct OwnedEmptyRevision{
+    source:std::path::PathBuf,parent_id:(u64,u64),empty:NativeArtifact,token:NativeArtifact,
+    old_raw:Vec<u8>,marker_raw:Vec<u8>,projection:Value,
+}
+impl OwnedEmptyRevision{
+    fn open(path:&Path,expected_sha:&str)->Result<Self,String>{
+        use std::os::unix::fs::MetadataExt;
+        let source=path.canonicalize().map_err(|e|e.to_string())?;
+        if source!=path||!fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()){return Err("Select the exact real precreated owned empty ITL".into())}
+        let parent=source.parent().ok_or("Missing library parent")?;
+        let m=fs::symlink_metadata(parent).map_err(|e|e.to_string())?;
+        if !m.is_dir()||m.file_type().is_symlink(){return Err("Initial library parent is not a real directory".into())}
+        let pid=owned_empty_pid(&source)?;
+        let old_raw=regular_bytes(&source)?;
+        if native_sha(&old_raw)!=expected_sha{return Err("Initial empty ITL revision changed; reopen".into())}
+        let projection=crate::itl::import_experimental_bytes(&old_raw)?;
+        let graph=NativeGraph::parse(&old_raw)?;
+        if !graph.tracks.is_empty()||projection["Tracks"].as_object().is_none_or(|t|!t.is_empty())||projection["Library Persistent ID"]!=pid||!projection["RockDock ITL Warnings"].as_array().is_some_and(|w|w.is_empty()){return Err("Not an exact owned generated zero-track ITL".into())}
+        let marker_path=marker(&source);let marker_raw=regular_bytes(&marker_path)?;
+        let owner:Value=serde_json::from_slice(&marker_raw).map_err(|_|"Invalid initial owner marker")?;
+        if owner!=json!({"sha256":expected_sha,"library_persistent_id":pid})||!fs::symlink_metadata(&marker_path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&m.mode()&0o777==0o600&&m.uid()==unsafe{libc::geteuid()}){return Err("Invalid private empty owner marker".into())}
+        let empty=NativeArtifact::capture(&source,&old_raw)?;let token=NativeArtifact::capture(&marker_path,&marker_raw)?;
+        let a=Self{source,parent_id:(m.dev(),m.ino()),empty,token,old_raw,marker_raw,projection};
+        a.check(&a.source)?;Ok(a)
+    }
+    fn parent_exact(&self)->bool{
+        use std::os::unix::fs::MetadataExt;
+        self.source.parent().is_some_and(|p|fs::symlink_metadata(p).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==self.parent_id))
+    }
+    fn check(&self,path:&Path)->Result<(),String>{
+        if !self.parent_exact()||!self.empty.at(path)||!self.token.at(&marker(path))||!absent_native_path(&edit_marker(path)?){return Err("Initial empty ITL/owner/parent changed; no copy authority".into())}
+        Ok(())
+    }
 }
 /// Hash-bound optimistic transaction. The original bytes survive as a
 /// unique backup, and a crash or external change invalidates the marker.
@@ -1497,7 +1731,10 @@ pub fn edit_native_candidate(path:&Path,expected_sha:&str,edit:NativeEdit)->Resu
 }
 #[cfg(test)]
 thread_local!{static COPY_AFTER_PUBLISH_HOOK:std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = std::cell::RefCell::new(None);}
-fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:Option<&str>,edit:NativeEdit,mut managed:Option<&mut crate::folder::NativeManagedStage>,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:Option<&str>,edit:NativeEdit,managed:Option<&mut crate::folder::NativeManagedStage>,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    edit_native_candidate_authority(path,expected_sha,expected_marker_sha,edit,managed,None,cancel)
+}
+fn edit_native_candidate_authority(path:&Path,expected_sha:&str,expected_marker_sha:Option<&str>,edit:NativeEdit,mut managed:Option<&mut crate::folder::NativeManagedStage>,empty:Option<&OwnedEmptyRevision>,cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
     use std::{ffi::CString,os::unix::{ffi::OsStrExt,fs::MetadataExt},os::fd::AsRawFd,sync::atomic::Ordering};
     // Pin the exact real parent for all lock/marker/sidecar/ITL operations.
     // Recheck the canonical path's identity before each publish boundary.
@@ -1517,34 +1754,50 @@ fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:
     let lock=mark.with_extension("lock");
     let guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Library edit already in progress; inspect stale lock after a crash")?;
     let lock_md=guard.metadata().map_err(|e|e.to_string())?;
+    let mut artifacts=Vec::<NativeArtifact>::new();
     let result=(||{
         let raw=regular_bytes(path)?;let before=crate::itl::import_experimental_bytes(&raw)?;
-        let state=marker_state(path,&raw,&before)?;let old_marker=regular_bytes(&mark)?;
+        let (state,old_marker)=if let Some(a)=empty{
+            a.check(path)?;
+            if managed.is_none()||raw!=a.old_raw||before!=a.projection||!matches!(&edit,NativeEdit::AppendTracks{..}){return Err("Invalid first managed-copy authority".into())}
+            (NativeMarkerState{marker:serde_json::from_slice(&a.marker_raw).map_err(|_|"Invalid empty owner")?,digest:None,ledger:None},a.marker_raw.clone())
+        }else{(marker_state(path,&raw,&before)?,regular_bytes(&mark)?)};
+
         if native_sha(&raw)!=expected_sha||expected_marker_sha.is_some_and(|expected|native_sha(state.marker.to_string().as_bytes())!=expected){return Err("Library revision or copy ownership changed; reload before editing".into())}
         let managed_paths=if let Some(stage)=managed.as_ref(){stage.copies.iter().map(|e|checked_local_copy_uri(&e.copy_uri)).collect::<Result<HashSet<_>,_>>()?}else{HashSet::new()};
         if managed.is_some()&&(!matches!(&edit,NativeEdit::AppendTracks{..})||managed_paths.is_empty()){return Err("Invalid staged native copy operation".into())}
-        let (candidate,mut report)=edit_native_bytes(&raw,edit,&managed_paths)?;
-        let after=crate::itl::import_experimental_bytes(&candidate)?;
+        let VerifiedNativeEdit{bytes:candidate,mut report,projection:after}=edit_native_bytes(&raw,&before,edit,&managed_paths)?;
         let mut ledger=state.ledger;let mut digest=state.digest;
         if let Some(stage)=managed.as_ref(){
             let library=before["Library Persistent ID"].as_str().ok_or("Missing native library identity")?.to_owned();
             let ledger=ledger.get_or_insert(NativeCopyLedger{schema:1,library_pid:library,entries:Vec::new()});
             let tracks=after["Tracks"].as_object().ok_or("Missing native tracks after managed append")?;
+            let mut by_location=HashMap::new();
+            for row in tracks.values(){
+                let loc=checked_local_copy_uri(row["Location"].as_str().ok_or("Missing native location")?)?;
+                if by_location.insert(loc,row).is_some(){return Err("Ambiguous candidate location".into())}
+            }
             for copy in &stage.copies{
-                let mut matches=tracks.values().filter(|row|same_reference(&row["Location"],&copy.copy_uri));
-                let row=matches.next().ok_or("Published copy missing in candidate ITL")?;
-                if matches.next().is_some()||row["Size"].as_u64()!=Some(copy.size){return Err("Ambiguous managed copy candidate reference".into())}
+                let loc=checked_local_copy_uri(&copy.copy_uri)?;
+                let row=*by_location.get(&loc).ok_or("Published copy missing in candidate ITL")?;
+                if row["Size"].as_u64()!=Some(copy.size){return Err("Ambiguous managed copy candidate reference".into())}
                 let track_pid=row["Persistent ID"].as_str().ok_or("Missing copied track PID")?.to_owned();
                 ledger.entries.push(NativeCopyProof{original_uri:copy.original_uri.clone(),copy_uri:copy.copy_uri.clone(),size:copy.size,sha256:copy.sha256.clone(),track_pid});
             }
-            ledger.validate(&after)?;digest=Some(store_copy_ledger(path,ledger)?);
+            ledger.validate(&after)?;let (d,created)=store_copy_ledger_tracked(path,ledger)?;digest=Some(d);
+            if empty.is_some(){if let Some(a)=created{artifacts.push(a);}}
             report["mode"]=json!("native-copy-organized");report["media_copied"]=json!(true);report["managed_copy_ledger_sha256"]=json!(digest);
         }else if let Some(ledger)=&ledger{ledger.validate(&after)?;}
         let next_marker=marker_for_digest(marker_data(&candidate,&after),digest.as_deref()).to_string().into_bytes();
-        write_exclusive(&backup,&candidate)?;write_exclusive(&next_mark,&next_marker)?;
+        let candidate_file=write_tracked(&backup,&candidate)?;
+        if empty.is_some(){artifacts.push(candidate_file.clone());}
+        let next_marker_file=write_tracked(&next_mark,&next_marker)?;
+        if empty.is_some(){artifacts.push(next_marker_file.clone());}
         let old_still_valid=||->Result<(),String>{
-            if !parent_matches()||regular_bytes(&backup)?!=candidate||regular_bytes(path)?!=raw||regular_bytes(&mark)?!=old_marker{return Err("Library/marker/parent changed before installation".into())}
-            if marker_state(path,&raw,&before)?.marker!=state.marker{return Err("Owner changed before installation".into())}Ok(())
+            if !parent_matches()||!candidate_file.at(&backup)||regular_bytes(path)?!=raw||!next_marker_file.at(&next_mark){return Err("Library/marker/parent changed before installation".into())}
+            if let Some(a)=empty{a.check(path)?;}else{
+                if regular_bytes(&mark)?!=old_marker||marker_state(path,&raw,&before)?.marker!=state.marker{return Err("Owner changed before installation".into())}
+            }Ok(())
         };
         old_still_valid()?;
         if let Some(stage)=managed.as_mut(){
@@ -1567,6 +1820,46 @@ fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:
             if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){let _=exchange(&backup,path);}
             return Err(format!("Managed copy changed during native commit: {e}"))
         }}
+        if let Some(a)=empty{
+            let restore=||{if candidate_file.at(path)&&a.empty.at(&backup){let _=exchange(&backup,path);}};
+            if !a.parent_exact()||!a.empty.at(&backup)||!a.token.at(&marker(path))||!candidate_file.at(path)||!next_marker_file.at(&next_mark)||!absent_native_path(&mark){restore();return Err("Initial owner/parent changed during commit; preserve recovery".into())}
+            // Edit marker appears for the first time only after media and ITL
+            // have been atomically installed. No-clobber publication.
+            if let Err(e)=fs::hard_link(&next_mark,&mark){restore();return Err(format!("First edit ownership publication failed: {e}"))}
+            let withdraw_new_owner=||{if next_marker_file.at(&mark){let _=fs::remove_file(&mark);}restore();};
+            if !next_marker_file.at(&mark)||!a.parent_exact()||!a.token.at(&marker(path))||!candidate_file.at(path)||managed.as_ref().is_none_or(|s|s.verify_published().is_err()){
+                withdraw_new_owner();return Err("Initial ownership verification failed; retain ambiguous state for recovery".into())
+            }
+            // Preserve the exact empty marker as a unique backup as well.
+            let empty_backup=path.with_file_name(format!(".wapititune-initial-owner-backup-{token:016x}.json"));
+            let em=marker(path);let c=CString::new(em.as_os_str().as_bytes()).map_err(|_|"Invalid owner path")?;let b=CString::new(empty_backup.as_os_str().as_bytes()).map_err(|_|"Invalid owner backup path")?;
+            if unsafe{libc::renameat2(libc::AT_FDCWD,c.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_NOREPLACE)}!=0{
+                withdraw_new_owner();return Err("Unable to retire exact empty marker; old library preserved when verifiable".into())
+            }
+            // If an external file was exchanged concurrently, never destroy
+            // it; roll back only a provably exact original state.
+            if !a.token.at(&empty_backup)||!a.parent_exact()||!candidate_file.at(path)||!next_marker_file.at(&mark){
+                if absent_native_path(&em){let _=unsafe{libc::renameat2(libc::AT_FDCWD,b.as_ptr(),libc::AT_FDCWD,c.as_ptr(),libc::RENAME_NOREPLACE)};}
+                withdraw_new_owner();return Err("Empty marker changed during retirement; preserve recovery".into())
+            }
+            // Exact schema2 authority now installed and validated. Don't
+            // falsely report cancellation after this point.
+            let verified=validate_marker(path,&candidate,&after).and_then(|_|managed.as_ref().ok_or("Missing managed stage".to_owned())?.verify_published());
+            if let Err(e)=verified{
+                // A failure after empty-marker retirement is ambiguous.
+                // Withdraw only our exact edit owner, retain old and new
+                // bytes, old marker backup and verified/uncertain media.
+                if next_marker_file.at(&mark){let _=fs::remove_file(&mark);}
+                return Err(format!("First managed publication verification failed; retain recovery and reopen read-only: {e}"))
+            }
+            dir.sync_all().map_err(|e|format!("First managed commit published, durability uncertain; preserve recovery: {e}"))?;
+            if let Some(stage)=managed.as_mut(){stage.commit()}
+            next_marker_file.withdraw();
+            report["first_fill"]=json!(true);report["native_editable"]=json!(true);
+            report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(parent.join(backup.file_name().ok_or("Missing backup name")?));
+            report["previous_marker_backup"]=json!(parent.join(empty_backup.file_name().ok_or("Missing marker backup name")?));
+            return Ok(report)
+        }
         if !parent_matches()||regular_bytes(&mark).ok().as_deref()!=Some(old_marker.as_slice()){
             if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice())&&regular_bytes(&backup).ok().as_deref()==Some(raw.as_slice()){let _=exchange(&backup,path);}
             return Err("Native owner/parent changed during commit; preserve backup".into())
@@ -1589,6 +1882,9 @@ fn edit_native_candidate_inner(path:&Path,expected_sha:&str,expected_marker_sha:
         report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(parent.join(backup.file_name().ok_or("Missing backup name")?));report["previous_marker_backup"]=json!(parent.join(next_mark.file_name().ok_or("Missing marker backup name")?));
         Ok(report)
     })();
+    if result.is_err()&&empty.is_some_and(|a|a.check(path).is_ok()){
+        for artifact in artifacts.iter().rev(){artifact.withdraw();}
+    }
     drop(guard);if fs::symlink_metadata(&lock).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(lock_md.dev(),lock_md.ino())){let _=fs::remove_file(&lock);}result
 }
 
@@ -1652,6 +1948,74 @@ pub fn append_native_references(dest:&Path,expected_sha:&str,paths:&[std::path::
         else{if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; no write".into())}edit_native_candidate_inner(dest,expected_sha,Some(&revision.marker_sha256),NativeEdit::AppendTracks{tracks:specs},None,cancel)?};
     add_scan_report(&mut report,&scan,&omitted,verified);Ok(report)
 }
+fn managed_root_checked(source:&Path,paths:&[std::path::PathBuf],media_root:&Path)->Result<std::path::PathBuf,String>{
+    let root=crate::folder::native_media_root(media_root)?;
+    let management=source.parent().ok_or("Missing native folder")?;
+    if management.starts_with(&root){return Err("Choose a distinct dedicated Wapititune Media directory, not a library ancestor".into())}
+    // Genuine iTunes relocates paths below its recorded management URI when
+    // opening a library elsewhere. Keep every new managed path external to
+    // that URI, so copied locations remain exact in both applications.
+    let graph=NativeGraph::parse(&regular_bytes(&source)?)?;
+    let recorded=checked_local_copy_uri(std::str::from_utf8(&graph.sections[10].2).map_err(|_|"Invalid management URI")?)?;
+    if root.starts_with(&recorded)||recorded.starts_with(&root){return Err("Native managed destination must be outside the ITL recorded management directory; choose sibling Wapititune Media to prevent iTunes re-locating references".into())}
+    for p in paths {let canonical=p.canonicalize().map_err(|e|e.to_string())?;if canonical.starts_with(&root)||(canonical.is_dir()&&root.starts_with(&canonical)){return Err("Managed sources and destination must be separate; choose an explicit source outside Wapititune Media".into())}}
+    Ok(root)
+}
+fn first_managed_root(a:&OwnedEmptyRevision,source:&Path,media_root:&Path)->Result<std::path::PathBuf,String>{
+    if !fs::symlink_metadata(source).is_ok_and(|m|m.is_dir()&&!m.file_type().is_symlink())||source.canonicalize().map_err(|e|e.to_string())?!=source{return Err("Select a real canonical source folder".into())}
+    if source.starts_with(a.source.parent().ok_or("Missing library directory")?){return Err("Source folder cannot be inside the native ITL management directory".into())}
+    let root=managed_root_checked(&a.source,&[source.to_owned()],media_root)?;
+    if root.starts_with(a.source.parent().ok_or("Missing library directory")?){return Err("Managed root must be outside the actual ITL directory".into())}
+    let pid=a.projection["Library Persistent ID"].as_str().ok_or("Missing library PID")?;
+    crate::folder::validate_native_empty_batch_root(&root,pid)?;
+    Ok(root)
+}
+pub fn preview_owned_managed_default(source:&Path,dest:&Path,expected_sha:&str,media_root:&Path)->Result<(),String>{
+    let a=OwnedEmptyRevision::open(dest,expected_sha)?;
+    first_managed_root(&a,source,media_root)?;Ok(())
+}
+pub fn fill_owned_managed_default_observed(source:&Path,dest:&Path,expected_sha:&str,media_root:&Path,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(&str,usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
+    use std::{os::fd::AsRawFd,os::unix::fs::MetadataExt,sync::atomic::Ordering};
+    if cancel.load(Ordering::Relaxed){return Err("Initial import cancelled".into())}
+    let a=OwnedEmptyRevision::open(dest,expected_sha)?;
+    let parent=a.source.parent().ok_or("Missing library parent")?;
+    let dir=fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC).open(parent).map_err(|e|e.to_string())?;
+    let m=dir.metadata().map_err(|e|e.to_string())?;
+    if (m.dev(),m.ino())!=a.parent_id{return Err("Initial parent changed".into())}
+    let pinned=std::path::PathBuf::from(format!("/proc/self/fd/{}",dir.as_raw_fd()));
+    let lock=pinned.join(".wapititune-initial-fill.lock");
+    let guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Another initial import is in progress")?;
+    let lm=guard.metadata().map_err(|e|e.to_string())?;
+    let result=(||{
+        a.check(dest)?;let root=first_managed_root(&a,source,media_root)?;
+        let library=a.projection["Library Persistent ID"].as_str().ok_or("Missing initial library ID")?;
+        let scan=crate::folder::scan_observed(source,cancel,|x,y|progress("scan",x,y),observe)?;
+        // Reject unsupported fields before copies or new marker.
+        let _=scan_track_specs(&scan,false,cancel)?;
+        a.check(dest)?;if first_managed_root(&a,source,media_root)?!=root{return Err("Initial media root changed".into())}
+        let mut stage=crate::folder::stage_native_managed_media(&root,library,scan,&HashMap::new(),HashSet::new(),cancel,|phase,x,y|progress(phase,x,y))?;
+        let result=(||{
+            a.check(dest)?;
+            let (specs,omitted)=scan_track_specs(&stage.scan,false,cancel)?;
+            let mut report=if specs.is_empty(){json!({"added":0,"sha256":expected_sha,"no_op":true,"mode":"native-copy-organized","media_copied":false,"tracks":0,"batch":null,"copied_bytes":0})}
+            else{
+                if cancel.load(Ordering::Relaxed){return Err("Initial managed import cancelled".into())}
+                let mut report=edit_native_candidate_authority(dest,expected_sha,None,NativeEdit::AppendTracks{tracks:specs},Some(&mut stage),Some(&a),cancel)?;
+                report["batch"]=json!(stage.batch_path());report["copied_bytes"]=json!(stage.copies.iter().map(|e|e.size).sum::<u64>());report
+            };
+            add_scan_report(&mut report,&stage.scan,&omitted,stage.duplicate_bytes);Ok(report)
+        })();
+        match result{
+            Ok(report)=>Ok(report),
+            Err(e)=>if a.check(dest).is_ok(){
+                if let Err(recovery)=stage.rollback(){Err(format!("{e}; {recovery}; originaux intacts"))}else{Err(e)}
+            }else{stage.retain();Err(format!("{e}; initial native revision uncertain, managed copies retained for recovery at {:?}",stage.batch_path()))}
+        }
+    })();
+    drop(guard);if fs::symlink_metadata(&lock).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()&&(m.dev(),m.ino())==(lm.dev(),lm.ino())){let _=fs::remove_file(&lock);}
+    result
+}
+
 /// Explicit managed additions. Only a hash-owned native ITL may publish a
 /// staged verified copy. Origins, unrelated media and unknown batches are
 /// never replaced/deleted. Commit writes native track references and an
@@ -1660,16 +2024,7 @@ pub fn append_native_managed(dest:&Path,expected_sha:&str,paths:&[std::path::Pat
     use std::sync::atomic::Ordering;
     let (revision,state)=checked_owned_snapshot(dest,expected_sha,cancel)?;
     if recursive&&paths.len()!=1{return Err("Choose one recursive folder".into())}
-    let root=crate::folder::native_media_root(media_root)?;
-    let management=revision.source.parent().ok_or("Missing native folder")?;
-    if management.starts_with(&root){return Err("Choose a distinct dedicated Wapititune Media directory, not a library ancestor".into())}
-    // Genuine iTunes relocates paths below its recorded management URI when
-    // opening a library elsewhere. Keep every new managed path external to
-    // that URI, so copied locations remain exact in both applications.
-    let graph=NativeGraph::parse(&regular_bytes(&revision.source)?)?;
-    let recorded=checked_local_copy_uri(std::str::from_utf8(&graph.sections[10].2).map_err(|_|"Invalid management URI")?)?;
-    if root.starts_with(&recorded)||recorded.starts_with(&root){return Err("Native managed destination must be outside the ITL recorded management directory; choose sibling Wapititune Media to prevent iTunes re-locating references".into())}
-    for p in paths {let canonical=p.canonicalize().map_err(|e|e.to_string())?;if canonical.starts_with(&root)||(canonical.is_dir()&&root.starts_with(&canonical)){return Err("Managed sources and destination must be separate; choose an explicit source outside Wapititune Media".into())}}
+    let root=managed_root_checked(&revision.source,paths,media_root)?;
     let library=revision.projection["Library Persistent ID"].as_str().ok_or("Missing native library ID")?;
     let mut known_hashes=HashMap::new();let mut batches=HashSet::new();
     if let Some(ledger)=&state.ledger{for proof in &ledger.entries{
@@ -1745,4 +2100,23 @@ mod native_managed_commit_tests{
         COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |batch|{fs::write(&edit,b"external marker change").unwrap();*path.lock().unwrap()=Some(batch.to_owned());})));
         let err=append_native_managed(&lab.library,&lab.sha,&[lab.source.clone()],false,&lab.media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err();assert!(err.contains("revision uncertain"),"{err}");assert_eq!(fs::read(&lab.library).unwrap(),lab.old);assert_eq!(fs::read(&mark).unwrap(),b"external marker change");assert!(!is_native_editable(&lab.library));assert!(captured.lock().unwrap().as_ref().unwrap().exists());
     }
+    #[test]
+    fn first_managed_post_publish_cancel_restores_empty_and_withdraws_exact_artifacts(){
+        let lab=Lab::new();let lib=lab.root.join("empty").join("Music.itl");create_empty_at(&lib).unwrap();
+        let old=fs::read(&lib).unwrap();let sha=native_sha(&old);let oldmark=fs::read(marker(&lib)).unwrap();let names=||{let mut p=fs::read_dir(lib.parent().unwrap()).unwrap().map(|e|e.unwrap().file_name()).collect::<Vec<_>>();p.sort();p};let files=names();
+        let c=Arc::new(AtomicBool::new(false));let cc=c.clone();COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |_|cc.store(true,Ordering::Relaxed))));
+        let e=fill_owned_managed_default_observed(lab.source.parent().unwrap(),&lib,&sha,&lab.media,&c,|_,_,_|{},|_|Ok(())).unwrap_err();
+        assert!(e.contains("annulé"),"{e}");
+        assert_eq!(fs::read(&lib).unwrap(),old);assert_eq!(fs::read(marker(&lib)).unwrap(),oldmark);assert_eq!(names(),files);assert!(!lab.media.exists());assert!(!is_native_editable(&lib));
+    }
+    #[test]
+    fn first_managed_changed_empty_owner_retains_batch_but_grants_no_edit(){
+        let lab=Lab::new();let lib=lab.root.join("empty").join("Music.itl");create_empty_at(&lib).unwrap();
+        let old=fs::read(&lib).unwrap();let sha=native_sha(&old);let mark=marker(&lib);
+        let changed=mark.clone();let captured=Arc::new(Mutex::new(None::<PathBuf>));let path=captured.clone();
+        COPY_AFTER_PUBLISH_HOOK.with(|h|*h.borrow_mut()=Some(Box::new(move |batch|{fs::write(&changed,b"external authority mutation").unwrap();*path.lock().unwrap()=Some(batch.to_owned());})));
+        let e=fill_owned_managed_default_observed(lab.source.parent().unwrap(),&lib,&sha,&lab.media,&AtomicBool::new(false),|_,_,_|{},|_|Ok(())).unwrap_err();
+        assert!(e.contains("uncertain"),"{e}");assert_eq!(fs::read(&lib).unwrap(),old);assert_eq!(fs::read(&mark).unwrap(),b"external authority mutation");assert!(!edit_marker(&lib).unwrap().exists());assert!(!is_native_editable(&lib));assert!(captured.lock().unwrap().as_ref().unwrap().exists());
+    }
+
 }

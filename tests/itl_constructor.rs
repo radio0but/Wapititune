@@ -302,7 +302,9 @@ fn native_managed_copy_ledger_preserves_authority_and_duplicate_identity(){
     let folder=edit_native_candidate(&dest,rev3,NativeEdit::CreatePlaylistFolder{name:"Fictional folder".into(),parent:None}).unwrap();
     let folder_pid=folder["playlist_pid"].as_str().unwrap().to_owned();let list_pid=edit["playlist_pid"].as_str().unwrap().to_owned();
     let moved=edit_native_candidate(&dest,folder["sha256"].as_str().unwrap(),NativeEdit::MovePlaylist{pid:list_pid.clone(),expected_parent:None,parent:Some(folder_pid.clone())}).unwrap();
-    let rev3=moved["sha256"].as_str().unwrap();
+    let frozen=edit_native_candidate(&dest,moved["sha256"].as_str().unwrap(),NativeEdit::CreateStaticSmartPlaylist{name:"Frozen managed snapshot".into(),rule:rockdock::itl_constructor::StaticSmartRule::YearGreaterThan{value:1990},accept_frozen:true}).unwrap();
+    assert_eq!(frozen["live_updating"],false);
+    let rev3=frozen["sha256"].as_str().unwrap();
     let combined=rockdock::itl::import_experimental(&dest).unwrap();let lists=combined["Playlists"].as_array().unwrap();
     let nested=lists.iter().find(|p|p["Playlist Persistent ID"]==list_pid).unwrap();
     assert_eq!(nested["Parent Persistent ID"],folder_pid);assert_eq!(nested["Playlist Items"],serde_json::json!([{"Track ID":track_id},{"Track ID":track_id}]));
@@ -353,4 +355,134 @@ fn native_managed_stage_symlink_substitution_does_not_redirect_copy(){
     // A substituted stage is retained, not recursively deleted or reused.
     let parent=media.join("Ajouts-ITL").join(pid);assert_eq!(std::fs::read_dir(&parent).unwrap().count(),1);
     assert!(append_native_managed(&dest,&sha,&[b],false,&media,&AtomicBool::new(false),|_,_,_|{}).unwrap_err().contains("Unknown managed ITL batch"));
+}
+
+#[test]
+fn owned_static_smart_rules_are_frozen_version_scoped_and_transactional(){
+    use rockdock::itl_constructor::{create_native_editable_copy,edit_native_candidate,is_native_editable,NativeEdit,StaticSmartRule};
+    use serde_json::{json,Value};
+    let d=TestDir::new();let source=d.path().join("source.itl");let owned=d.path().join("static-owned.itl");
+    let mut spec=candidate();spec.tracks[0].genre="Rock".into();spec.tracks[0].year=1980;spec.tracks[1].genre="rOcK".into();spec.tracks[1].year=2005;
+    let mut third=spec.tracks[1].clone();third.source_id=3;third.name="Fictional C".into();third.genre="Rock ".into();third.year=2010;third.native_path="/lab/media/c.flac".into();third.location="file://localhost/lab/media/c.flac".into();spec.tracks.push(third);
+    let initial=write_new_candidate(&spec,&source).unwrap();let initial_bytes=std::fs::read(&source).unwrap();
+    let base=rockdock::itl::import_experimental(&source).unwrap();let ids=initial["tracks"].as_array().unwrap().iter().map(|r|r["track_id"].as_u64().unwrap() as u32).collect::<Vec<_>>();
+    let adoption=create_native_editable_copy(&source,&owned).unwrap();let rev=adoption["sha256"].as_str().unwrap();
+    let genre=|accept|NativeEdit::CreateStaticSmartPlaylist{name:"Frozen Rock".into(),rule:StaticSmartRule::GenreIs{value:"Rock".into()},accept_frozen:accept};
+    assert!(edit_native_candidate(&owned,rev,genre(false)).is_err());assert_eq!(std::fs::read(&owned).unwrap(),initial_bytes);
+    let created=edit_native_candidate(&owned,rev,genre(true)).unwrap();assert_eq!(created["live_updating"],false);assert_eq!(created["member_count"],2);assert_eq!(std::fs::read(created["backup"].as_str().unwrap()).unwrap(),initial_bytes);
+    let rock=created["playlist_pid"].as_str().unwrap().to_owned();let rev=created["sha256"].as_str().unwrap();
+    let year=edit_native_candidate(&owned,rev,NativeEdit::CreateStaticSmartPlaylist{name:"Frozen Year".into(),rule:StaticSmartRule::YearGreaterThan{value:1990},accept_frozen:true}).unwrap();let year_pid=year["playlist_pid"].as_str().unwrap().to_owned();let rev=year["sha256"].as_str().unwrap();
+    let after=rockdock::itl::import_experimental(&owned).unwrap();let find=|lib:&Value,pid:&str|lib["Playlists"].as_array().unwrap().iter().find(|p|p["Playlist Persistent ID"].as_str()==Some(pid)).unwrap().clone();
+    let rock_before=find(&after,&rock);let year_before=find(&after,&year_pid);
+    assert_eq!(rock_before["Playlist Items"],json!([{"Track ID":ids[0]},{"Track ID":ids[1]}]));assert_eq!(year_before["Playlist Items"],json!([{"Track ID":ids[1]},{"Track ID":ids[2]}]));
+    assert!(rock_before["Smart Info"]["base64"].as_str().is_some());assert!(rock_before["Smart Criteria"]["base64"].as_str().is_some());
+    assert_eq!(after["Tracks"],base["Tracks"]);assert_eq!(after["Library Persistent ID"],base["Library Persistent ID"]);assert_eq!(&after["Playlists"].as_array().unwrap()[..base["Playlists"].as_array().unwrap().len()],base["Playlists"].as_array().unwrap());
+    let unchanged=std::fs::read(&owned).unwrap();
+    for edit in [NativeEdit::RenamePlaylist{pid:rock.clone(),name:"No rename".into()},NativeEdit::DeletePlaylist{pid:rock.clone()},NativeEdit::ReplacePlaylistMembers{pid:rock.clone(),expected:vec![ids[0],ids[1]],members:vec![]},NativeEdit::MovePlaylist{pid:rock.clone(),expected_parent:None,parent:None}]{assert!(edit_native_candidate(&owned,rev,edit).is_err());assert_eq!(std::fs::read(&owned).unwrap(),unchanged);}
+    // After a metadata change the same predicates no longer match the same
+    // current tracks; frozen members must remain unchanged, not recalc.
+    let meta=edit_native_candidate(&owned,rev,NativeEdit::TrackMetadata{ids:vec![ids[0]],patch:json!({"Genre":"Röck","Year":2020})}).unwrap();let rev=meta["sha256"].as_str().unwrap();
+    let after=rockdock::itl::import_experimental(&owned).unwrap();assert_eq!(find(&after,&rock),rock_before);assert_eq!(find(&after,&year_pid),year_before);
+    let unchanged=std::fs::read(&owned).unwrap();assert!(edit_native_candidate(&owned,rev,genre(true)).unwrap_err().contains("Unicode"));assert_eq!(std::fs::read(&owned).unwrap(),unchanged);
+    // Year comparison still valid in a mixed-Unicode genre library.
+    let next=edit_native_candidate(&owned,rev,NativeEdit::CreateStaticSmartPlaylist{name:"Frozen Year 2".into(),rule:StaticSmartRule::YearGreaterThan{value:1990},accept_frozen:true}).unwrap();assert_eq!(next["member_count"],3);
+    let mut added=spec.tracks[1].clone();added.source_id=4;added.name="New qualifying track".into();added.year=2025;added.native_path="/lab/media/add-static.flac".into();added.location="file://localhost/lab/media/add-static.flac".into();
+    let append=edit_native_candidate(&owned,next["sha256"].as_str().unwrap(),NativeEdit::AppendTracks{tracks:vec![added]}).unwrap();assert_eq!(append["added"],1);
+    let after=rockdock::itl::import_experimental(&owned).unwrap();assert_eq!(find(&after,&rock),rock_before);assert_eq!(find(&after,&year_pid),year_before);
+    assert!(is_native_editable(&owned));assert_eq!(std::fs::read(&source).unwrap(),initial_bytes);
+    // A static descriptor is allowed only in its exact known representation.
+    // Make a disposable unknown/live variant from owned bytes (never the
+    // owned file itself), and verify fresh adoption refuses both.
+    let (header,inner)=itl_rs::unwrap_1210_candidate_experimental(&std::fs::read(&owned).unwrap()).unwrap();
+    let get=|b:&[u8],n:usize|u32::from_le_bytes(b[n..n+4].try_into().unwrap()) as usize;
+    let mut at=0;let mut target=None;
+    while at<inner.len(){let size=get(&inner,at+8);if get(&inner,at+12)==2{
+        let base=at+96;let mut list=base+get(&inner,base+4);for _ in 0..get(&inner,base+8){let n=get(&inner,list+8);let pid=u64::from_le_bytes(inner[list+440..list+448].try_into().unwrap());if format!("{pid:016X}")==rock{let mut field=list+3500;for _ in 0..get(&inner,list+12){let n=get(&inner,field+8);if get(&inner,field+12)==0x66{target=Some(field+24);break}field+=n;}}list+=n;}
+    }at+=size;}
+    let info=target.unwrap();let mut altered=inner.clone();altered[info]=1;
+    let live=d.path().join("unsupported-live.itl");std::fs::write(&live,itl_rs::wrap_1210_candidate_experimental(header,&altered).unwrap()).unwrap();let refusal=d.path().join("refused-live-copy.itl");assert!(create_native_editable_copy(&live,&refusal).is_err());assert!(!refusal.exists());
+    let mut altered=inner;altered[info+24]=0x7f;let unknown=d.path().join("unsupported-info.itl");std::fs::write(&unknown,itl_rs::wrap_1210_candidate_experimental(header,&altered).unwrap()).unwrap();let refusal=d.path().join("refused-unknown-copy.itl");assert!(create_native_editable_copy(&unknown,&refusal).is_err());assert!(!refusal.exists());
+}
+
+#[test]
+fn static_smart_review_count_binds_revision_name_and_rule_without_writes(){
+    use rockdock::itl_constructor::{create_native_editable_copy,edit_native_candidate,preview_native_static_smart,apply_reviewed_native_static_smart,NativeEdit,StaticSmartRule};
+    let d=TestDir::new();let source=d.path().join("source.itl");let dest=d.path().join("owned.itl");let mut spec=candidate();spec.tracks[0].year=1980;spec.tracks[1].year=2000;
+    let report=write_new_candidate(&spec,&source).unwrap();let id=report["tracks"][0]["track_id"].as_u64().unwrap() as u32;
+    let adoption=create_native_editable_copy(&source,&dest).unwrap();let rev=adoption["sha256"].as_str().unwrap();let initial=std::fs::read(&dest).unwrap();let rule=StaticSmartRule::YearGreaterThan{value:1990};let count=std::fs::read_dir(d.path()).unwrap().count();
+    let review=preview_native_static_smart(&dest,rev,"Reviewed snapshot",&rule).unwrap();assert_eq!(review["member_count"],1);assert_eq!(review["live_updating"],false);
+    let token=review["review_token"].as_str().unwrap();let c=AtomicBool::new(false);
+    assert!(apply_reviewed_native_static_smart(&dest,rev,"Reviewed snapshot",rule.clone(),token,false,&c).is_err());
+    assert!(apply_reviewed_native_static_smart(&dest,rev,"Changed name",rule.clone(),token,true,&c).is_err());
+    assert!(apply_reviewed_native_static_smart(&dest,rev,"Reviewed snapshot",StaticSmartRule::YearGreaterThan{value:1970},token,true,&c).is_err());
+    assert!(preview_native_static_smart(&source,rev,"Historical",&rule).is_err());assert_eq!(std::fs::read(&dest).unwrap(),initial);assert_eq!(std::fs::read_dir(d.path()).unwrap().count(),count);
+    let edit=edit_native_candidate(&dest,rev,NativeEdit::TrackMetadata{ids:vec![id],patch:serde_json::json!({"Year":2020})}).unwrap();let new_rev=edit["sha256"].as_str().unwrap();let unchanged=std::fs::read(&dest).unwrap();
+    assert!(apply_reviewed_native_static_smart(&dest,rev,"Reviewed snapshot",rule.clone(),token,true,&c).is_err());assert!(apply_reviewed_native_static_smart(&dest,new_rev,"Reviewed snapshot",rule.clone(),token,true,&c).is_err());assert_eq!(std::fs::read(&dest).unwrap(),unchanged);
+    let valid=preview_native_static_smart(&dest,new_rev,"Reviewed snapshot",&rule).unwrap();assert_eq!(valid["member_count"],2);
+    let applied=apply_reviewed_native_static_smart(&dest,new_rev,"Reviewed snapshot",rule,valid["review_token"].as_str().unwrap(),true,&c).unwrap();assert_eq!(applied["member_count"],2);assert_eq!(std::fs::read(applied["backup"].as_str().unwrap()).unwrap(),unchanged);
+}
+
+#[test]
+fn first_native_managed_preserves_empty_pid_provenance_and_single_progressive_scan(){
+    use rockdock::itl_constructor::{create_empty_at,preview_owned_managed_default,fill_owned_managed_default_observed,append_native_references,is_native_editable,is_owned_empty};
+    use sha2::{Sha256,Digest};
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Music.itl");let src=d.path().join("source");let media=d.path().join("Wapititune Media");
+    std::fs::create_dir(&src).unwrap();
+    let a=src.join("A.mp3");let alias=src.join("A-copy.mp3");let b=src.join("B.m4a");
+    std::fs::write(&a,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&alias,include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(&b,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    let hashes=[(&a,std::fs::read(&a).unwrap()),(&alias,std::fs::read(&alias).unwrap()),(&b,std::fs::read(&b).unwrap())];
+    create_empty_at(&dest).unwrap();let empty=std::fs::read(&dest).unwrap();let sha=format!("{:x}",Sha256::digest(&empty));let old=rockdock::itl::import_experimental(&dest).unwrap();
+    let empty_marker=lib.join(".wapititune-empty-owner.json");let owner=lib.join(".Music.itl.wapititune-edit-owner.json");let before_marker=std::fs::read(&empty_marker).unwrap();
+    preview_owned_managed_default(&src,&dest,&sha,&media).unwrap();assert!(!media.exists());assert!(!owner.exists());
+    let mut seen=vec![];let mut barriers=0;let mut phases=vec![];
+    let r=fill_owned_managed_default_observed(&src,&dest,&sha,&media,&AtomicBool::new(false),|phase,_,_|{assert!(!owner.exists());phases.push(phase.to_owned())},|row|{
+        assert!(!owner.exists());assert_eq!(std::fs::read(&dest).unwrap(),empty);
+        if let Some(row)=row{seen.push(row["Location"].clone())}else{barriers+=1}Ok(())
+    }).unwrap();
+    assert_eq!(seen.len(),3);assert_eq!(barriers,1);assert!(phases.contains(&"copy".into()));
+    assert_eq!(r["first_fill"],true);assert_eq!(r["added"],2);assert_eq!(r["managed_duplicates_verified"],1);assert_eq!(std::fs::read(r["backup"].as_str().unwrap()).unwrap(),empty);assert_eq!(std::fs::read(r["previous_marker_backup"].as_str().unwrap()).unwrap(),before_marker);
+    assert!(is_native_editable(&dest));assert!(!is_owned_empty(&dest));assert!(!empty_marker.exists());
+    let owner_json:serde_json::Value=serde_json::from_slice(&std::fs::read(&owner).unwrap()).unwrap();assert_eq!(owner_json["schema"],2);
+    let ledger=lib.join(format!(".Music.itl.wapititune-copy-{}.json",owner_json["managed_copy_ledger_sha256"].as_str().unwrap()));
+    let proofs:serde_json::Value=serde_json::from_slice(&std::fs::read(&ledger).unwrap()).unwrap();assert_eq!(proofs["entries"].as_array().unwrap().len(),2);
+    let now=rockdock::itl::import_experimental(&dest).unwrap();assert_eq!(now["Library Persistent ID"],old["Library Persistent ID"]);
+    for proof in proofs["entries"].as_array().unwrap(){
+        let copy=rockdock::catalog::decode_local_file_uri(proof["copy_uri"].as_str().unwrap()).unwrap();let orig=rockdock::catalog::decode_local_file_uri(proof["original_uri"].as_str().unwrap()).unwrap();
+        assert!(copy.starts_with(&media));assert_eq!(std::fs::read(&copy).unwrap(),std::fs::read(&orig).unwrap());
+        assert!(now["Tracks"].as_object().unwrap().values().any(|v|v["Persistent ID"]==proof["track_pid"]&&rockdock::catalog::decode_local_file_uri(v["Location"].as_str().unwrap()).unwrap()==copy));
+    }
+    for (p,bytes) in hashes{assert_eq!(std::fs::read(p).unwrap(),bytes);}
+    let ref_file=d.path().join("reference.flac");std::fs::write(&ref_file,include_bytes!("fixtures/synthetic-silence.flac")).unwrap();
+    let next=append_native_references(&dest,r["sha256"].as_str().unwrap(),&[ref_file],false,&AtomicBool::new(false),|_,_|{}).unwrap();
+    assert_eq!(next["added"],1);assert_eq!(next["library_count"],3);assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&owner).unwrap()).unwrap()["managed_copy_ledger_sha256"],owner_json["managed_copy_ledger_sha256"]);
+}
+#[test]
+fn first_native_managed_preview_refuses_invalid_roots_stale_or_foreign_authority(){
+    use rockdock::itl_constructor::{create_empty_at,preview_owned_managed_default,fill_owned_managed_default_observed,is_native_editable};
+    use sha2::{Sha256,Digest};
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Music.itl");let src=d.path().join("source");let media=d.path().join("media");
+    std::fs::create_dir(&src).unwrap();std::fs::write(src.join("A.mp3"),include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();
+    create_empty_at(&dest).unwrap();let empty=std::fs::read(&dest).unwrap();let sha=format!("{:x}",Sha256::digest(&empty));let root=rockdock::itl::import_experimental(&dest).unwrap();
+    for invalid in [&lib.join("media"),&src.join("media"),d.path()]{assert!(preview_owned_managed_default(&src,&dest,&sha,invalid).is_err());assert!(!lib.join("media").exists());assert!(!src.join("media").exists());}
+    assert!(preview_owned_managed_default(&src,&dest,"stale",&media).is_err());
+    let orphan=media.join("Ajouts-ITL").join(root["Library Persistent ID"].as_str().unwrap()).join("Lot-unknown");std::fs::create_dir_all(&orphan).unwrap();std::fs::write(orphan.join("sentinel"),b"unrelated").unwrap();
+    assert!(preview_owned_managed_default(&src,&dest,&sha,&media).is_err());
+    let owner=lib.join(".Music.itl.wapititune-edit-owner.json");std::fs::write(&owner,b"foreign owner").unwrap();
+    assert!(fill_owned_managed_default_observed(&src,&dest,&sha,&d.path().join("another"),&AtomicBool::new(false),|_,_,_|panic!("scan cannot begin"),|_|panic!("no preview")).is_err());
+    assert!(!is_native_editable(&dest));assert_eq!(std::fs::read(&dest).unwrap(),empty);assert_eq!(std::fs::read(&owner).unwrap(),b"foreign owner");assert_eq!(std::fs::read(orphan.join("sentinel")).unwrap(),b"unrelated");
+}
+#[test]
+fn first_native_managed_cancel_scan_and_copy_preserve_exact_empty_artifacts(){
+    use rockdock::itl_constructor::{create_empty_at,fill_owned_managed_default_observed};
+    use sha2::{Sha256,Digest};
+    use std::sync::atomic::Ordering;
+    let d=TestDir::new();let lib=d.path().join("library");let dest=lib.join("Music.itl");let src=d.path().join("source");let media=d.path().join("media");
+    std::fs::create_dir(&src).unwrap();std::fs::write(src.join("A.mp3"),include_bytes!("fixtures/synthetic-silence.mp3")).unwrap();std::fs::write(src.join("B.m4a"),include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+    create_empty_at(&dest).unwrap();let empty=std::fs::read(&dest).unwrap();let sha=format!("{:x}",Sha256::digest(&empty));let mark=std::fs::read(lib.join(".wapititune-empty-owner.json")).unwrap();
+    let names=||{let mut p=std::fs::read_dir(&lib).unwrap().map(|e|e.unwrap().file_name()).collect::<Vec<_>>();p.sort();p};let before=names();
+    for phase in ["scan","copy"] {
+        let cancel=AtomicBool::new(false);
+        assert!(fill_owned_managed_default_observed(&src,&dest,&sha,&media,&cancel,|p,_,_|{if p==phase{cancel.store(true,Ordering::Relaxed)}},|_|Ok(())).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(),empty);assert_eq!(std::fs::read(lib.join(".wapititune-empty-owner.json")).unwrap(),mark);assert_eq!(names(),before);assert!(!media.exists());
+    }
 }

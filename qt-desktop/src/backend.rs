@@ -48,6 +48,7 @@ pub mod qobject {
         #[qproperty(QString, ios_snapshot_report, cxx_name = "iosSnapshotReport")]
         #[qproperty(QString, playlist_import_report, cxx_name = "playlistImportReport")]
         #[qproperty(QString, recommendation_report, cxx_name="recommendationReport")]
+        #[qproperty(QString, native_static_review, cxx_name="nativeStaticReview")]
         #[qproperty(QString, recording_candidates, cxx_name="recordingCandidates")]
         #[qproperty(QString, ios_route_report, cxx_name = "iosRouteReport")]
         #[qproperty(QString, ios_review_report, cxx_name = "iosReviewReport")]
@@ -247,6 +248,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "createItlFromFolder"]
         fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString);
+        #[qinvokable]
+        #[cxx_name = "previewFirstManagedImport"]
+        fn preview_first_managed_import(&self,source:&QString,dest:&QString,parent:&QString,name:&QString)->QString;
+        #[qinvokable]
+        #[cxx_name = "createFirstItlFromFolder"]
+        fn create_first_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString,copy:bool,parent:&QString,name:&QString,remember:bool);
+
         #[qinvokable]
         #[cxx_name = "defaultItlLocation"]
         fn default_itl_location(&self)->QString;
@@ -529,6 +537,12 @@ pub mod qobject {
         #[cxx_name="saveSmartPlaylist"]
         fn save_smart_playlist(self:Pin<&mut Self>,ordinal:i32,name:&QString,parent:&QString,rules:&QString)->bool;
         #[qinvokable]
+        #[cxx_name="previewNativeStaticSmart"]
+        fn preview_native_static_smart(self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString)->bool;
+        #[qinvokable]
+        #[cxx_name="applyNativeStaticSmart"]
+        fn apply_native_static_smart(self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString,token:&QString,confirmed:bool)->bool;
+        #[qinvokable]
         #[cxx_name="createPlaylistFolder"]
         fn create_playlist_folder(self:Pin<&mut Self>,name:&QString,parent:&QString);
         #[qinvokable]
@@ -640,6 +654,7 @@ enum Event {
 enum Outcome {
     Open(PathBuf, String),
     OpenDirect(PathBuf,String),
+    FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>),
     NativeEdited(PathBuf,String,Option<String>),
     NativeAppended(PathBuf,Value),
     Appended(PathBuf,Value),
@@ -653,6 +668,7 @@ enum Outcome {
     SelectionReport(Value),
     IosSnapshotReport(Value),
     IosReviewReport(Value),
+    NativeStaticSmartReview(Value),
     IosRouteReport(Value),
     ImportedNativePlaylist(usize),
     PlaylistImportReport(Value),
@@ -692,6 +708,15 @@ fn native_apply(ctx:NativeContext,edit:rockdock::itl_constructor::NativeEdit,sel
         .map_err(|e|format!("ITL enregistré et sauvegarde conservée; rouvrez la bibliothèque pour reconstruire l’index: {e}"))?;
     let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après modification")?);
     Ok(Outcome::NativeEdited(path,"ITL expérimental enregistré · sauvegarde de la révision précédente · médias intacts".into(),pid))
+}
+fn static_smart_ui_rule(field:&QString,value:&QString)->Result<rockdock::itl_constructor::StaticSmartRule,String>{
+    use rockdock::itl_constructor::StaticSmartRule as R;
+    let value=value.to_string();
+    match field.to_string().as_str(){
+        "genre_is"=>Ok(R::GenreIs{value}),
+        "year_greater_than"=>Ok(R::YearGreaterThan{value:value.parse::<u16>().map_err(|_|"Année invalide")?}),
+        _=>Err("Seules les règles Genre est et Année supérieure à sont vérifiées".into())
+    }
 }
 fn native_ordinary(path:&std::path::Path,id:usize)->Result<(String,Vec<u32>),String>{
     let p=rockdock::catalog::imported_playlist_snapshot(path,id)?;
@@ -790,6 +815,7 @@ pub struct Controller {
     ios_route_report:QString,
     playlist_import_report:QString,
     recommendation_report:QString,
+    native_static_review:QString,
     recording_candidates:QString,
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
@@ -1135,7 +1161,7 @@ impl qobject::LibraryController {
                 rust.column_filter=Default::default();
                 rust.thumb_tx=None;rust.thumb_rx=None;rust.thumb_waiting.clear();rust.thumb_cache.clear();rust.thumb_order.clear();
                 self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
-                self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
+                self.as_mut().set_native_static_review(q(""));self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
                 self.as_mut().refresh_location_undo();
                 self.as_mut().set_removal_preview(q(""));self.as_mut().set_removal_result(q(""));self.as_mut().refresh_removal_undo();self.as_mut().clear_triage();
                 self.as_mut().set_sort_key(q("default"));self.as_mut().set_sort_descending(false);
@@ -1186,7 +1212,17 @@ impl qobject::LibraryController {
         if *self.busy()||!*self.native_editable(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
-        self.start(move|cancel,_|native_apply(ctx,edit,select,&cancel));true
+        // Metadata edits do not select a new playlist. Preserve the stable
+        // current playlist PID across replacement of the derived index, so
+        // Get Info behaves like an edit in place rather than a navigation.
+        let keep=if matches!(&edit,rockdock::itl_constructor::NativeEdit::TrackMetadata{..})&&*self.selected_playlist(){
+            let ordinal=*self.selected_ordinal();
+            serde_json::from_str::<Value>(&self.playlists().to_string()).ok().and_then(|v|v.as_array()?.iter().find(|p|p["ordinal"].as_str().and_then(|s|s.parse::<i32>().ok())==Some(ordinal)).and_then(|p|p["persistent_id"].as_str()).map(str::to_owned))
+        }else{None};
+        self.start(move|cancel,_|{
+            let result=native_apply(ctx,edit,select,&cancel)?;
+            Ok(match result{Outcome::NativeEdited(path,message,None)=>Outcome::NativeEdited(path,message,keep),other=>other})
+        });true
     }
     fn submit_native_playlist_action(mut self:Pin<&mut Self>,ordinal:usize,action:rockdock::catalog::PlaylistEdit,select:bool){
         if *self.busy()||!*self.native_editable(){return}
@@ -1789,7 +1825,60 @@ impl qobject::LibraryController {
         let json=if changed{serde_json::to_string(&state.preview_art_cache).ok()}else{None};
         if let Some(json)=json{self.as_mut().set_import_preview_art(q(&json))}
     }
-    pub fn create_itl_from_folder(mut self:Pin<&mut Self>,source:&QString,dest:&QString){
+    fn first_managed_context(&self,source:&QString,dest:&QString,parent:&QString,name:&QString)->Result<(NativeContext,PathBuf,PathBuf),String>{
+        if *self.busy()||!*self.direct_readonly()||*self.native_editable(){return Err("Ouvrez une bibliothèque ITL vide créée par Wapititune.".into())}
+        let index=self.rust().path.as_ref().ok_or("Bibliothèque vide absente")?;
+        let ctx=native_context(index)?;
+        if !ctx.rules.is_empty()||self.rust().settings.last_catalog.as_ref()!=Some(&ctx.source)||local_path(dest)!=ctx.source{
+            return Err("La bibliothèque vide active a changé ou possède un mappage.".into())
+        }
+        let mut options=self.rust().settings.clone();
+        options.copy_files=true;options.media_parent=local_path(parent);options.media_name=name.to_string();
+        options.validate()?;
+        let media=options.media_parent.join(&options.media_name);let source=local_path(source);
+        rockdock::itl_constructor::preview_owned_managed_default(&source,&ctx.source,&ctx.sha,&media)?;
+        Ok((ctx,source,media))
+    }
+    pub fn preview_first_managed_import(&self,source:&QString,dest:&QString,parent:&QString,name:&QString)->QString{
+        q(&self.first_managed_context(source,dest,parent,name).err().unwrap_or_default())
+    }
+    pub fn create_first_itl_from_folder(mut self:Pin<&mut Self>,source:&QString,dest:&QString,copy:bool,parent:&QString,name:&QString,remember:bool){
+        if *self.busy(){return}
+        if !copy{
+            let preference=remember.then(||(false,self.rust().settings.media_parent.clone(),self.rust().settings.media_name.clone()));
+            // Active default/custom empty target is resolved only if it is
+            // still the exact selected target. Never fall back to another ITL.
+            let loc:Value=serde_json::from_str(&self.default_itl_location().to_string()).unwrap_or_default();
+            if loc["path"].as_str()==local_path(dest).to_str()&&((loc["fillable"]==true&&loc["active"]==true)||loc["exists"]==false){
+                self.start_reference_import(source,&q(""),preference);
+            }else{
+                self.start_reference_import(source,dest,preference);
+            }
+            return
+        }
+        let (ctx,source,media)=match self.first_managed_context(source,dest,parent,name){
+            Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}
+        };
+        let preference=remember.then(||(true,local_path(parent),name.to_string()));
+        if !self.as_mut().begin_import_preview(){return}
+        self.start(move|cancel,tx|{
+            let preview_tx=tx.clone();
+            let mut preview=rockdock::import_preview::PreviewSession::start(cancel.clone(),move|index,n|{let _=preview_tx.send(Event::ImportPreview(index,n));})?;
+            let report=rockdock::itl_constructor::fill_owned_managed_default_observed(&source,&ctx.source,&ctx.sha,&media,&cancel,|phase,a,b|{
+                if a%16==0||a==b{if phase=="copy"{let _=tx.send(Event::CopyProgress(a,b));}else{let _=tx.send(Event::Progress(a,b));}}
+            },|row|preview.observe(row))?;
+            if report["no_op"]==true{return Ok(Outcome::Done("Aucun média compatible ajouté · bibliothèque et préférences intactes".into()))}
+            let _=tx.send(Event::ImportPublished);
+            let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&ctx.source,&cache,&[],&AtomicBool::new(false)))
+                .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
+            let message=format!("{} morceaux copiés et vérifiés · originaux conservés · ITL sauvegardé",report["added"]);
+            Ok(Outcome::FirstImportCommitted(path,message,preference))
+        })
+    }
+    pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
+        self.start_reference_import(source,dest,None)
+    }
+    fn start_reference_import(mut self:Pin<&mut Self>,source:&QString,dest:&QString,preference:Option<(bool,PathBuf,String)>){
         if !self.as_mut().begin_import_preview(){return}
         let source=local_path(source);let default=dest.to_string().is_empty();let dest=local_path(dest);
         let active=self.rust().settings.last_catalog.as_ref().filter(|p|rockdock::itl_constructor::is_owned_empty(p)).cloned();
@@ -1804,11 +1893,10 @@ impl qobject::LibraryController {
                 }else{rockdock::itl_constructor::scan_to_default_itl_observed(&source,&cancel,progress,observe)?}
             }else{let report=rockdock::itl_constructor::scan_to_new_itl_observed(&source,&dest,&cancel,progress,observe)?;(dest,report)};
             let _=tx.send(Event::ImportPublished);
-            let cache=rockdock::itl::direct_cache_home().map_err(|e|format!("ITL enregistrée; index indisponible : {e}"))?;
-            let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false)).map_err(|e|format!("ITL enregistrée; index indisponible : {e}"))?;
-            let path=PathBuf::from(result["catalog"].as_str().ok_or("ITL enregistrée; index introuvable")?);
+            let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&dest,&cache,&[],&AtomicBool::new(false)))
+                .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
             let mode=if report["native_editable"]==true{"édition ITL native expérimentale".to_owned()}else{format!("lecture seule · {}",report["native_edit_warning"].as_str().unwrap_or("propriété non vérifiée"))};
-            Ok(Outcome::OpenDirect(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"])))
+            Ok(Outcome::FirstImportCommitted(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"]),preference))
         })
     }
     pub fn import_folder(mut self: Pin<&mut Self>, source: &QString, dest: &QString) {
@@ -2533,6 +2621,32 @@ impl qobject::LibraryController {
             Err(e)=>{self.as_mut().set_status(q(&e));false}
         }
     }
+    pub fn preview_native_static_smart(mut self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString)->bool{
+        if *self.busy()||!*self.native_editable(){return false}
+        let Some(path)=self.rust().path.clone()else{return false};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        self.as_mut().set_native_static_review(q(""));
+        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};let name=name.to_string();
+        self.start(move|cancel,_|{
+            if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé".into())}
+            Ok(Outcome::NativeStaticSmartReview(rockdock::itl_constructor::preview_native_static_smart(&ctx.source,&ctx.sha,&name,&rule)?))
+        });true
+    }
+    pub fn apply_native_static_smart(mut self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString,token:&QString,confirmed:bool)->bool{
+        if *self.busy()||!*self.native_editable()||!confirmed{return false}
+        let Some(path)=self.rust().path.clone()else{return false};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let (name,token)=(name.to_string(),token.to_string());self.as_mut().set_native_static_review(q(""));
+        self.start(move|cancel,_|{
+            let report=rockdock::itl_constructor::apply_reviewed_native_static_smart(&ctx.source,&ctx.sha,&name,rule,&token,true,&cancel)?;
+            let pid=report["playlist_pid"].as_str().map(str::to_owned);
+            let index=rockdock::itl::direct_index(&ctx.source,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))
+                .map_err(|e|format!("Liste figée enregistrée et sauvegarde conservée; rouvrez l’ITL pour reconstruire l’index: {e}"))?;
+            let path=PathBuf::from(index["catalog"].as_str().ok_or("Index ITL introuvable après modification")?);
+            Ok(Outcome::NativeEdited(path,format!("Liste intelligente figée · {} morceau(x) · ne s’actualise pas automatiquement · sauvegarde ITL conservée",report["member_count"]),pid))
+        });true
+    }
     pub fn create_playlist_folder(mut self:Pin<&mut Self>,name:&QString,parent:&QString){
         if *self.native_editable(){
             let parent=parent.to_string();
@@ -2996,6 +3110,18 @@ impl qobject::LibraryController {
                         self.as_mut().set_append_report(q(&report.to_string()));
                         self.as_mut().set_status(q(&format!("{} ajout(s) ITL {} · {} anciennes références à vérifier · {} avertissements · originaux intacts{}",report["added"],if report["mode"]=="native-copy-organized"{"copiés et vérifiés"}else{"par référence"},report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
                     }
+                    Ok(Outcome::FirstImportCommitted(path,mut message,preference))=>{
+                        match path{
+                            Ok(path)=>self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true),
+                            Err(e)=>message+=&format!(" · index indisponible, rouvrez la bibliothèque : {e}"),
+                        }
+                        if let Some((copy,parent,name))=preference{
+                            let mut settings=self.rust().settings.clone();
+                            settings.copy_files=copy;settings.media_parent=parent;settings.media_name=name;
+                            if !self.as_mut().persist_settings(settings){message+=" · préférences non enregistrées";}
+                        }
+                        self.as_mut().set_status(q(&message));
+                    }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
                         self.as_mut().set_status(q(&message));
@@ -3077,6 +3203,7 @@ impl qobject::LibraryController {
                     Ok(Outcome::ImportedXmlPlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste XML disponible dans le catalogue local, sans recopier les morceaux."));}
                     Ok(Outcome::ImportedNativePlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste copiée dans la bibliothèque locale. Aucun appareil ni fichier audio modifié."));}
                     Ok(Outcome::IosRouteReport(report))=>{self.as_mut().set_ios_route_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu iPad → bibliothèque → iPod · lecture seule, aucune synchronisation matérielle")); }
+                    Ok(Outcome::NativeStaticSmartReview(report))=>{self.as_mut().set_native_static_review(q(&report.to_string()));self.as_mut().set_status(q(&format!("Aperçu : {} morceau(x) · liste figée · aucune écriture",report["member_count"])));}
                     Ok(Outcome::IosReviewReport(report))=>{self.as_mut().set_ios_review_report(q(&report.to_string()));self.as_mut().set_status(q("Correspondances candidates calculées · vérification indépendante requise"));}
                     Ok(Outcome::IosSnapshotReport(report))=>{self.as_mut().set_ios_snapshot_report(q(&report.to_string()));self.as_mut().set_status(q("Copie Music examinée · aucune identité ni synchronisation matérielle validée"));}
                     Ok(Outcome::SelectionReport(report))=>{self.as_mut().set_selection_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu local calculé · aucun appareil cible ni transfert"));}
