@@ -47,8 +47,8 @@ ApplicationWindow {
         return [
             refreshRecommendationConfirm,recommendationDialog,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
             iosWalPicker,iosTargetDbPicker,iosTargetWalPicker,locationDestinationPicker,locationReportPicker,undoLocationDialog,locationDialog,
-            appendReportDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,removeMembersDialog,
-            tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,
+            appendReportDialog,nativeMediaReviewDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,removeMembersDialog,
+            tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,fileTextDialog,
             playlistNameDialog,selectionPlaylistDialog,addTrackDialog,deletePlaylistDialog,triageSave,triageDialog,trackRemovalDialog,trackRemovalUndoDialog,
             infoDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
             experimentalItlSource,experimentalItlWarning,firstImportConfirm,experimentalItlDest,folderPicker,mediaParentPicker,folderImportOptions,
@@ -646,7 +646,7 @@ ApplicationWindow {
     }
     Dialog{
         id:appendReportDialog;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(490,root.height-35)
-        title:"Résultat de l’ajout à la bibliothèque"
+        title:root.appendSummary.initial_import?"Résultat de l’importation initiale":"Résultat de l’ajout à la bibliothèque"
         standardButtons:Dialog.Ok
         ColumnLayout{
             anchors.fill:parent
@@ -657,10 +657,11 @@ ApplicationWindow {
             Label{text:(root.appendSummary.changed||0)+" fichier(s) référencé(s) modifié(s) · métadonnées locales conservées";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendSummary.changed>0}
             Label{text:(root.appendSummary.unverified||0)+" ancienne(s) référence(s) sans empreinte suffisante · non certifiées inchangées";Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{visible:root.appendSummary.mode==="native-copy-organized";text:(root.appendSummary.managed_duplicates_verified||0)+" copie(s) identique(s) vérifiée(s) · ignorées. "+(root.appendSummary.no_op?"Aucun changement ITL.":"ITL enregistré · révision précédente sauvegardée.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{visible:root.appendSummary.mode==="native-reference";text:root.appendSummary.no_op?"Aucun changement ITL (déjà référencé ou aucun fichier pris en charge).":"ITL éditable enregistré · révision précédente sauvegardée · fichiers audio à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            Label{visible:root.appendSummary.mode==="native-reference";text:root.appendSummary.no_op?"Aucun changement ITL (déjà référencé ou aucun fichier pris en charge).":root.appendSummary.initial_import?"ITL initial créé · fichiers audio à leur place.":"ITL éditable enregistré · révision précédente sauvegardée · fichiers audio à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
             Label{visible:(root.appendSummary.mode==="native-reference"||root.appendSummary.mode==="native-copy-organized")&&Object.keys(root.appendSummary.omitted_metadata_fields||{}).length>0;text:"Métadonnées non représentées dans cet ITL expérimental : "+Object.keys(root.appendSummary.omitted_metadata_fields||{}).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{text:"L’ajout ne réécrit jamais les tags ni les fichiers audio existants. Il ne remplace pas une référence déjà présente.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.8}
-            Label{text:(root.appendSummary.warning_count||0)+" avertissement(s) · jusqu’à 100 affichés";font.bold:true}
+            Label{visible:root.appendSummary.ignored_entries!==undefined;text:(root.appendSummary.ignored_entries||0)+" élément(s) ignoré(s), dont "+(root.appendSummary.other_unscanned_files||0)+" fichier(s) d’autres types non examinés.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.warning_count||0)+" avertissement(s) · fichiers non ajoutés ou à vérifier · jusqu’à 100 affichés";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ListView{
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.appendSummary.warnings||[]
                 delegate:ColumnLayout{required property var modelData;width:ListView.view.width
@@ -1353,6 +1354,106 @@ ApplicationWindow {
     readonly property bool fileArtworkSupported:root.infoIds.length===1&&[".mp3",".flac"].some(ext=>String(root.infoData.Location||"").toLowerCase().endsWith(ext))&&root.infoData.Protected!==true
     readonly property bool fileArtworkNotPlaying:root.infoIds.length===1&&(root.playingTrackId!==root.infoIds[0]||player.playbackState===MediaPlayer.StoppedState)
 
+    property bool fileTextEligible:false
+    readonly property bool fileTextAvailable:root.fileTextEligible&&root.infoIds.length===1&&!backend.directReadonly&&root.fileArtworkNotPlaying&&Object.keys(root.infoPatch).length===0
+    readonly property var fileTextPlan:backend.fileTextReview.length?JSON.parse(backend.fileTextReview):({})
+    readonly property var fileTextResult:backend.fileTextResult.length?JSON.parse(backend.fileTextResult):({})
+    function openFileText(){
+        if(!root.fileTextAvailable||backend.busy)return
+        fileTextDialog.sourceCatalog=backend.catalog;fileTextDialog.trackId=String(root.infoIds[0])
+        let initial={}
+        for(const f of fileTextDialog.definitions) initial[f.key]=String(root.infoData[f.key]??"")
+        fileTextDialog.draft=initial;fileTextDialog.chosen={}
+        backend.discardFileTextReview();fileTextConfirm.checked=false
+        fileTextDialog.open()
+    }
+    Dialog{
+        id:fileTextDialog;anchors.centerIn:parent;modal:true;popupType:Popup.Item
+        title:"Balises du fichier original (expérimental)"
+        width:Math.min(670,root.width-30);height:Math.min(600,root.height-32)
+        closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
+        property string sourceCatalog:""
+        property string trackId:""
+        property var definitions:[
+            {key:"Name",label:"Titre"},{key:"Artist",label:"Artiste"},{key:"Album",label:"Album"},
+            {key:"Album Artist",label:"Artiste de l’album"},{key:"Genre",label:"Genre"},
+            {key:"Track Number",label:"N° de piste",numeric:true},{key:"Year",label:"Année",numeric:true}
+        ]
+        property var draft:({})
+        property var chosen:({})
+        readonly property bool scopeCurrent:infoDialog.opened&&root.fileTextAvailable&&root.infoIds[0]===trackId&&sourceCatalog===backend.catalog
+        readonly property var proposal:makeProposal()
+        readonly property bool reviewCurrent:scopeCurrent&&!!root.fileTextPlan.token&&samePatch(proposal,root.fileTextPlan.requested_patch)
+        function invalidate(){fileTextConfirm.checked=false;backend.discardFileTextReview()}
+        function setChosen(key,on){let next=Object.assign({},chosen);next[key]=on;chosen=next;invalidate()}
+        function setDraft(key,value){let next=Object.assign({},draft);next[key]=value;draft=next;invalidate()}
+        function makeProposal(){
+            let result={}
+            for(const f of definitions){
+                if(!chosen[f.key])continue
+                const v=String(draft[f.key]??"")
+                if(f.numeric){
+                    if(!/^\d{1,5}$/.test(v))return null
+                    const n=Number(v)
+                    if(f.key==="Year"?(n<1000||n>9999):(n<1||n>65535))return null
+                    result[f.key]=n
+                }else{
+                    if(!v.trim().length||/[\u0000-\u001f\u007f-\u009f]/.test(v))return null
+                    result[f.key]=v
+                }
+            }
+            return Object.keys(result).length?result:null
+        }
+        function samePatch(a,b){
+            return !!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k])
+        }
+        onClosed:backend.discardFileTextReview()
+        ColumnLayout{
+            anchors.fill:parent;spacing:7
+            ScrollView{
+                id:fileTextScroll;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
+                ColumnLayout{
+                    width:fileTextScroll.availableWidth;spacing:6
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"Cette commande modifie le fichier original uniquement, pas les informations de la bibliothèque. FLAC ou MP3 local ordinaire uniquement ; MP3 ID3v2.3/2.4 simple, sans ambiguïté. ITL et copies organisées exclus."}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les valeurs proposées ci-dessous viennent du catalogue. Cochez explicitement chaque balise à écrire et modifiez sa valeur au besoin. L’aperçu lira les vraies valeurs du fichier et expliquera un profil refusé."}
+                    Repeater{
+                        id:fileTextFields;model:fileTextDialog.definitions
+                        delegate:RowLayout{
+                            required property var modelData
+                            property alias fieldCheck:fieldOptIn
+                            property alias fieldInput:fieldValue
+                            Layout.fillWidth:true
+                            CheckBox{id:fieldOptIn;Layout.preferredWidth:155;text:modelData.label;checked:!!fileTextDialog.chosen[modelData.key];enabled:!backend.busy;onClicked:fileTextDialog.setChosen(modelData.key,checked)}
+                            TextField{id:fieldValue;Layout.fillWidth:true;enabled:fieldOptIn.checked&&!backend.busy;text:String(fileTextDialog.draft[modelData.key]??"");maximumLength:modelData.numeric?5:4096;selectByMouse:true;inputMethodHints:modelData.numeric?Qt.ImhDigitsOnly:Qt.ImhNone;onTextEdited:fileTextDialog.setDraft(modelData.key,text)}
+                        }
+                    }
+                    Label{visible:!fileTextDialog.scopeCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"La sélection, la bibliothèque ou les informations du catalogue ont changé, ou ce morceau est en lecture. Fermez et recommencez."}
+                    Label{visible:backend.busy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Vérification ou préparation du fichier en cours…"}
+                    Label{visible:!!root.fileTextResult.error;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.fileTextResult.error||"";font.bold:true}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Fichier original : "+(root.fileTextPlan.source||"")+" · "+(root.fileTextPlan.format||"")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Sauvegarde vérifiée prévue : "+(root.fileTextPlan.backup||"")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"SHA-256 du fichier original : "+(root.fileTextPlan.source_sha256||"")}
+                    Repeater{
+                        model:fileTextDialog.reviewCurrent?Object.keys(root.fileTextPlan.fields||{}):[]
+                        delegate:Label{required property string modelData;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:modelData+" : "+String(root.fileTextPlan.fields[modelData].previous??"(absente)")+" → "+String(root.fileTextPlan.fields[modelData].proposed??"")}
+                    }
+                    Label{visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===false;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Ces valeurs sont déjà présentes. Aucune modification nécessaire."}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les autres balises, les pochettes et la totalité des données audio seront conservées. Une date complète, un numéro avec total ou des valeurs multiples ambiguës sont refusés.";font.bold:true}
+                    Label{visible:root.fileTextResult.changed===true;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"Balises du fichier modifiées et audio vérifié. La bibliothèque n’a pas changé. Les autres applications pourront relire les balises du fichier."}
+                    Label{visible:!!root.fileTextResult.backup;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Sauvegarde originale conservée : "+(root.fileTextResult.backup||"")}
+                }
+            }
+            CheckBox{id:fileTextConfirm;visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===true;enabled:visible&&!backend.busy;text:"Je confirme l’écriture des balises dans ce fichier original"}
+            RowLayout{
+                Layout.fillWidth:true
+                Button{id:fileTextCancel;text:backend.busy?"Interrompre":root.fileTextResult.changed===true?"Fermer":"Annuler";onClicked:if(backend.busy)backend.cancel();else fileTextDialog.close()}
+                Item{Layout.fillWidth:true}
+                Button{id:fileTextPreview;text:"Vérifier le fichier";enabled:fileTextDialog.scopeCurrent&&!!fileTextDialog.proposal&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.previewFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog)}}
+                Button{id:fileTextApply;text:"Modifier le fichier";highlighted:true;enabled:fileTextDialog.reviewCurrent&&fileTextConfirm.checked&&root.fileTextPlan.changes_required===true&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.applyFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog,root.fileTextPlan.token,true)}}
+            }
+        }
+    }
+
     property var tagProposal: ({})
     property string tagExtension:""
     function showTaggedCopy() {
@@ -1477,6 +1578,7 @@ ApplicationWindow {
             if(!summary.common)return
             root.infoData=summary.common;root.infoMixed=summary.mixed||[]
         }else root.infoData=JSON.parse(backend.trackInfo(root.infoIds[0]))
+        root.fileTextEligible=root.infoIds.length===1&&!backend.directReadonly&&backend.fileTextEligible(String(root.infoIds[0]))
         root.coverData="";if(root.infoIds.length===1)backend.requestThumbnail(root.infoIds[0])
         infoTabs.currentIndex=0;infoDialog.open()
     }
@@ -1865,6 +1967,11 @@ ApplicationWindow {
             }
             Label{visible:root.infoError.length>0;text:root.infoError;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+" champ(s) préparé(s) pour "+root.infoIds.length+" morceaux · ":"")+(backend.nativeEditable?"Copie ITL d’essai uniquement · fichiers audio intacts":backend.directReadonly?"ITL source en consultation; créer une copie d’essai pour modifier":"Catalogue local uniquement · fichiers originaux intacts");color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            RowLayout{
+                visible:root.infoIds.length===1;Layout.fillWidth:true
+                Button{id:fileTextOriginalButton;text:"Balises physiques du fichier…";enabled:root.fileTextAvailable&&!backend.busy;onClicked:root.openFileText()}
+                Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:.7;font.pixelSize:11;text:"Expérimental : fichier original FLAC ou MP3 ID3v2 simple, hors ITL et copies organisées."}
+            }
             RowLayout {
                 Layout.fillWidth:true
                 Button {text:"Copie avec tags…";enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
@@ -2863,6 +2970,92 @@ ApplicationWindow {
         }
     }
     Timer{
+        id:fileTextSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&["flac-file-text","mp3-file-text"].includes(backend.smokeCaptureMode)
+        property int phase:0
+        property int tries:0
+        property var scenario:({})
+        property string originalName:""
+        property string originalGenre:""
+        property string token:""
+        function fail(msg){stop();backend.smokeLog("File text UI: "+msg+" · "+backend.status);Qt.exit(239)}
+        function fill(index,value){
+            const item=fileTextFields.itemAt(index)
+            if(!item){fail("missing field");return}
+            if(!item.fieldCheck.checked)item.fieldCheck.click()
+            item.fieldInput.text=value;item.fieldInput.textEdited()
+        }
+        onTriggered:{
+            if(++tries>320){fail("timeout "+phase);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                if(root.trackRows.length!==1)return
+                scenario=JSON.parse(backend.smokeFolderChoice());root.selectTracks(0,"single");root.openTrackInfo();phase=1
+            }else if(phase===1&&infoDialog.opened){
+                originalName=String(root.infoData.Name||"");originalGenre=String(root.infoData.Genre||"")
+                if(scenario.kind!=="local"&&scenario.kind!=="profile-refused"){
+                    if(fileTextOriginalButton.enabled||root.fileTextEligible){fail("forbidden file advertised");return}
+                    backend.previewFileText(String(root.infoIds[0]),'{"Name":"Forbidden"}',backend.catalog)
+                    if(backend.busy||!root.fileTextResult.error||fileTextDialog.opened){fail("forbidden preview admitted");return}
+                    stop();root.endSmoke();return
+                }
+                if(!fileTextOriginalButton.enabled||!root.fileTextEligible){fail("local file blocked");return}
+                fileTextOriginalButton.clicked();phase=2
+            }else if(phase===2&&fileTextDialog.opened){
+                if(fileTextPreview.enabled||fileTextApply.enabled){fail("opt-in not required");return}
+                fill(0,"Fictional new title")
+                if(!fileTextPreview.enabled||fileTextDialog.proposal.Name!=="Fictional new title"||Object.keys(fileTextDialog.proposal).length!==1){fail("field opt-in");return}
+                fileTextPreview.clicked();phase=3
+            }else if(phase===3){
+                const r=root.fileTextPlan
+                if(scenario.kind==="profile-refused"){
+                    if(r.token||!root.fileTextResult.error||fileTextApply.enabled){fail("unsupported physical profile accepted");return}
+                    stop();root.endSmoke();return
+                }
+                if(scenario.format&&r.format!==scenario.format){fail("reviewed wrong format");return}
+                if(!r.token||r.fields.Name.previous!==originalName||r.fields.Name.proposed!=="Fictional new title"||!r.backup||fileTextApply.enabled){fail("preview mismatch or confirmation");return}
+                token=r.token
+                backend.applyFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog,token,false)
+                if(backend.busy||fileTextApply.enabled){fail("unconfirmed write");return}
+                fill(0,"Changed after preview")
+                if(fileTextApply.enabled||root.fileTextPlan.token){fail("stale field proposal not invalidated");return}
+                backend.applyFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog,token,true)
+                if(backend.busy||!root.fileTextResult.error){fail("stale token admitted");return}
+                const catalog=fileTextDialog.sourceCatalog
+                fileTextDialog.sourceCatalog="not-current.sqlite"
+                if(fileTextPreview.enabled||fileTextApply.enabled){fail("changed catalogue admitted");return}
+                fileTextDialog.sourceCatalog=catalog;fileTextCancel.clicked();phase=4
+            }else if(phase===4&&!fileTextDialog.opened){
+                if(String(root.infoData.Name)!==originalName||Object.keys(root.infoPatch).length){fail("cancel altered catalogue draft");return}
+                fileTextOriginalButton.clicked();phase=5
+            }else if(phase===5&&fileTextDialog.opened){
+                fill(0,"Fictional new title");fileTextPreview.clicked();phase=6
+            }else if(phase===6){
+                if(!root.fileTextPlan.token){fail("second review");return}
+                fileTextConfirm.click()
+                if(!fileTextApply.enabled){fail("valid review confirmation");return}
+                fileTextCancel.clicked();phase=7
+            }else if(phase===7&&!fileTextDialog.opened){
+                fileTextOriginalButton.clicked();phase=8
+            }else if(phase===8&&fileTextDialog.opened){
+                fill(0,"Fictional new title");fill(4,"Blues")
+                fileTextPreview.clicked();phase=9
+            }else if(phase===9){
+                if(!root.fileTextPlan.token||root.fileTextPlan.fields.Genre.previous!==originalGenre||root.fileTextPlan.fields.Genre.proposed!=="Blues"||fileTextApply.enabled){fail("final review");return}
+                fileTextConfirm.click()
+                if(!fileTextApply.enabled||!backend.captureSmoke()){fail("final confirmation capture");return}
+                fileTextApply.clicked();phase=10
+            }else if(phase===10){
+                const r=root.fileTextResult
+                if(r.changed!==true||r.catalog_untouched!==true||r.audio_payload_verified!==true||r.unrelated_tag_payloads_verified!==true||!r.backup){fail("verified result");return}
+                const raw=JSON.parse(backend.trackInfo(String(root.infoIds[0])))
+                if(raw.Name!==originalName||String(raw.Genre||"")!==originalGenre||root.infoData.Name!==originalName||Object.keys(root.infoPatch).length){fail("catalogue changed");return}
+                backend.smokeLog("Physical file text UI: explicit opt-in, stale/cancel guards, original backup, catalogue unchanged")
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:nativeUndoSmoke;interval:150;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-itl-undo"
         property int phase:0
@@ -3380,10 +3573,39 @@ ApplicationWindow {
             }
         }
     }
+    Timer{
+        id:nativeMixedReviewSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-mixed-review"
+        property int phase:0
+        property int attempts:0
+        onTriggered:{
+            if(++attempts>200){backend.smokeLog("Native mixed review timeout "+phase+" "+backend.status);Qt.exit(115);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                if(!backend.nativeEditable||root.trackRows.length!==1){Qt.exit(116);return}
+                root.appendSources=[backend.smokeAppendPath()];root.appendIsFolder=true;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open();phase=1
+            }else if(phase===1&&appendConfirm.opened){
+                if(!reviewAppendMedia.enabled){Qt.exit(117);return}
+                const p=reviewAppendMedia.mapToItem(null,reviewAppendMedia.width/2,reviewAppendMedia.height/2);phase=2
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(118);return}
+            }else if(phase===2&&nativeMediaReviewDialog.opened&&nativeMediaReviewDialog.report.read_only){
+                const r=nativeMediaReviewDialog.report
+                if(r.eligible_profile_count!==1||r.recognized_unscanned_media.count!==2||r.other_unscanned_files!==1||!r.native_format_blocked||root.trackRows.length!==1){backend.smokeLog(JSON.stringify(r));Qt.exit(119);return}
+                nativeMediaReviewDialog.close();phase=3
+            }else if(phase===3&&!nativeMediaReviewDialog.opened&&appendConfirm.opened){
+                const b=appendConfirm.standardButton(Dialog.Ok),p=b.mapToItem(null,b.width/2,b.height/2);phase=4
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(120);return}
+            }else if(phase===4&&nativeMediaReviewDialog.opened&&nativeMediaReviewDialog.report.blocked){
+                const e=nativeMediaReviewDialog.report.error||""
+                if(!e.includes("2 recognized potential media")||!e.includes("fixture.m4v")||!e.includes("fixture.pdf")||root.trackRows.length!==1||!backend.nativeEditable){backend.smokeLog(e);Qt.exit(121);return}
+                stop();backend.smokeLog("Native mixed selection preview and full append refusal; no subset published");root.endSmoke()
+            }
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="music-view-scope"){
@@ -4578,6 +4800,57 @@ ApplicationWindow {
             }
         }
     }
+    function startNativeMediaReview(paths,recursive){
+        if(backend.busy)return
+        backend.previewNativeMedia(JSON.stringify(paths),recursive);nativeMediaReviewDialog.open()
+    }
+    Connections{
+        target:backend
+        function onNativeMediaReviewChanged(){
+            if(backend.nativeMediaReview.length&&JSON.parse(backend.nativeMediaReview).blocked&&!nativeMediaReviewDialog.visible)nativeMediaReviewDialog.open()
+        }
+    }
+    Dialog{
+        id:nativeMediaReviewDialog;anchors.centerIn:parent;modal:true;width:Math.min(760,root.width-30);height:Math.min(600,root.height-35);popupType:Popup.Item;closePolicy:Popup.NoAutoClose
+        title:"Compatibilité des sources · lecture seule"
+        readonly property var report:backend.nativeMediaReview.length?JSON.parse(backend.nativeMediaReview):({})
+        function examples(title,items){
+            return title+"\n"+items.map(e=>(e.path||e.uri||"")+(e.reason?"\n  "+e.reason:"")+(e.uri?"\n  URI : "+e.uri:"")).join("\n")
+        }
+        ColumnLayout{
+            anchors.fill:parent
+            Label{text:"Cet examen lit uniquement les métadonnées locales nécessaires. Aucun ITL ni fichier média n’est créé, copié, réécrit ou sélectionné automatiquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true}
+            Label{visible:backend.busy;text:backend.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:!!nativeMediaReviewDialog.report.blocked;text:"L’importation intégrale est refusée. Aucun ITL ni copie média n'a été publié. Choisissez manuellement des fichiers ou un autre dossier.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{visible:!!nativeMediaReviewDialog.report.read_only;text:{
+                    const r=nativeMediaReviewDialog.report
+                    if(!r.read_only)return ""
+                    return r.eligible_profile_count+" fichier(s) au profil natif reconnu · "+r.recognized_unscanned_media.count+" média(s) potentiel(s) non examinés · "+r.native_profile_rejected.count+" profil(s) natifs refusés · "+r.metadata_warning_count+" avertissement(s) · "+r.other_unscanned_files+" autres fichiers non examinés"
+                }
+                wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!nativeMediaReviewDialog.report.native_format_blocked;text:"L’ajout intégral sera refusé. Sélectionnez manuellement les seuls fichiers/dossiers compatibles. L'aperçu ne modifie jamais la sélection.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{visible:!!nativeMediaReviewDialog.report.read_only;text:"Jusqu’à 100 chemins exacts par groupe. Les comptes couvrent les entrées examinées; la compatibilité d’une bibliothèque existante ou d’un appareil n’est pas garantie.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            ScrollView{
+                Layout.fillWidth:true;Layout.fillHeight:true;visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.report.error
+                TextArea{
+                    readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere
+                    text:{
+                        const r=nativeMediaReviewDialog.report
+                        if(r.error)return r.error
+                        if(!r.read_only)return ""
+                        return [nativeMediaReviewDialog.examples("Médias potentiels non pris en charge ("+r.recognized_unscanned_media.count+")",r.recognized_unscanned_media.examples),
+                                nativeMediaReviewDialog.examples("Profils natifs non validés ("+r.native_profile_rejected.count+")",r.native_profile_rejected.examples),
+                                nativeMediaReviewDialog.examples("Avertissements / fichiers non vérifiés ("+r.metadata_warning_count+")",r.metadata_warning_examples),
+                                nativeMediaReviewDialog.examples("Profils reconnus ("+r.eligible_profile_count+")",r.eligible_profile_examples)].join("\n\n")
+                    }
+                }
+            }
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:backend.busy?"Annuler l’examen":"Fermer";onClicked:if(backend.busy)backend.cancel();else nativeMediaReviewDialog.close()}
+            }
+        }
+    }
     property var appendSources:[]
     property bool appendIsFolder:false
     property bool appendCopy:false
@@ -4586,7 +4859,7 @@ ApplicationWindow {
     FileDialog {
         id: appendFilePicker; title:"Choisir les fichiers audio à ajouter"
         fileMode:FileDialog.OpenFiles
-        nameFilters:["Fichiers audio (*.mp3 *.flac *.wav *.m4a *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)","Tous les fichiers (*)"]
+        nameFilters:["Fichiers audio (*.mp3 *.flac *.wav *.m4a *.m4b *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)","Tous les fichiers (*)"]
         onAccepted:{root.appendSources=selectedFiles.map(v=>v.toString());root.appendIsFolder=false;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open()}
     }
     FolderDialog {
@@ -4643,6 +4916,7 @@ ApplicationWindow {
                 Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Nouveau lot dans "+root.appendMediaName+(backend.nativeEditable?"/Ajouts-ITL/<bibliothèque>/Lot-…/Artiste/Album":"/Ajouts/Lot-…/Artiste/Album")}
             }
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les fichiers déjà présents sont ignorés. Les originaux, les listes de lecture et les fichiers existants restent intacts. La copie vérifie les octets et n’écrase jamais un dossier."}
+            Button{id:reviewAppendMedia;visible:backend.nativeEditable;text:"Vérifier la compatibilité des sources…";enabled:!backend.busy;onClicked:root.startNativeMediaReview(root.appendIsFolder?[appendSourceField.text.trim()]:root.appendSources,root.appendIsFolder)}
             CheckBox{id:appendRemember;text:"Mémoriser ce choix dans les préférences"}
         }
         onAccepted:{
@@ -4720,6 +4994,7 @@ ApplicationWindow {
                 TextField{id:firstMediaName;Layout.fillWidth:true;text:experimentalItlWarning.mediaName;onTextEdited:{experimentalItlWarning.mediaName=text;experimentalItlWarning.preflightError=""}}
                 Label{Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Destination distincte : choisissez un dossier hors de la source musicale et hors du dossier ITL. Les originaux restent intacts ; les copies sont vérifiées et jamais écrasées."}
             }
+            Button{id:reviewFirstMedia;visible:!experimentalItlWarning.mustOpen;text:"Vérifier la compatibilité des sources…";enabled:!backend.busy;onClicked:root.startNativeMediaReview([root.chosenSource],true)}
             CheckBox{id:rememberFirstMode;visible:!experimentalItlWarning.mustOpen;text:"Mémoriser ce choix après réussite"}
             Label{visible:experimentalItlWarning.preflightError.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.preflightError}
             RowLayout{

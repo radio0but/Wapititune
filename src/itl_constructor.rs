@@ -308,10 +308,14 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
 /// Convert only supported container/codec rows to the independently verified
 /// native representation. Scanner-generated IDs are retained for initial
 /// creation; append allocates fresh IDs from the existing native graph.
-fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std::sync::atomic::AtomicBool)->Result<(Vec<TrackSpec>,BTreeMap<String,usize>),String>{
+struct NativeScanAssessment{
+    tracks:Vec<TrackSpec>, omitted_fields:BTreeMap<String,usize>, reasons:BTreeMap<String,usize>, rejected:crate::folder::MediaOmissions,
+}
+fn assess_scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std::sync::atomic::AtomicBool)->Result<NativeScanAssessment,String>{
     use std::sync::atomic::Ordering;
     let rows=scan.library["Tracks"].as_object().ok_or("Missing scanned tracks")?;
     let mut counts=BTreeMap::<String,usize>::new();
+    let mut rejected=crate::folder::MediaOmissions::default();
     let mut omitted_fields=BTreeMap::<String,usize>::new();
     let mut tracks=Vec::new();
     let represented=["Track ID","Persistent ID","Name","Artist","Album","Album Artist","Genre","Composer","Comments","Location","Kind","Size","Total Time","Year","Track Number","Track Count","Disc Number","Disc Count","Bit Rate","Sample Rate","Play Count","Rating","Date Added"];
@@ -337,7 +341,8 @@ fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std:
                 field("Album Artist").is_empty()&&field("Composer").is_empty()&&number("Disc Number")==0&&number("Disc Count")==0&&number("Play Count")==0&&number("Rating")==0)
         }else{None};
         if audiobook.is_none()&&(ext=="m4b" || (kind=="Mp4" && *media_kind!=json!("absent") && media_kind.as_u64()!=Some(1))){
-            *counts.entry("M4B / catégorie MP4 non musicale ou indéterminée : profil natif AAC-LC strict non validé ; lecture locale conservée".into()).or_default()+=1;
+            let reason="M4B / catégorie MP4 non musicale ou indéterminée : profil natif AAC-LC strict non validé ; lecture locale conservée";
+            *counts.entry(reason.into()).or_default()+=1;rejected.record(&path,reason);
             continue
         }
         // Lofty reports container types, not the specific MP4/Ogg codec.
@@ -349,25 +354,59 @@ fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std:
             ("Mp4","m4a"|"mp4") if row["RockDock MP4 Codec"]=="ALAC"=>"alac",
             ("Wav","wav")=>"wav",("Vorbis","ogg"|"oga")=>"vorbis",
             ("Opus","opus"|"ogg"|"oga")=>"opus",("Aiff","aiff"|"aif"|"aifc")=>"aiff",
-            _=>{*counts.entry(format!("{kind}/{ext}/{}",row["RockDock MP4 Codec"].as_str().unwrap_or("?"))).or_default()+=1;continue}
+            _=>{let reason=format!("{kind}/{ext}/{}",row["RockDock MP4 Codec"].as_str().unwrap_or("?"));rejected.record(&path,&reason);*counts.entry(reason).or_default()+=1;continue}
         };
         if ["Size","Total Time","Track ID","Sample Rate","Play Count"].iter().any(|k|number(k)>u32::MAX as u64)||["Year","Track Number","Track Count","Disc Number","Disc Count","Bit Rate"].iter().any(|k|number(k)>u16::MAX as u64)||number("Rating")>100{
-            *counts.entry("metadata exceeds native field capacity".into()).or_default()+=1;continue
+            let reason="metadata exceeds native field capacity";*counts.entry(reason.into()).or_default()+=1;rejected.record(&path,reason);continue
         }
         for k in row.as_object().ok_or("Invalid scan row")?.keys(){
             if !represented.contains(&k.as_str())&&!k.starts_with("RockDock "){*omitted_fields.entry(k.clone()).or_default()+=1;}
         }
+        let Some(native_path)=path.to_str()else{let reason="Non-UTF8 media path is not yet supported by this ITL writer";*counts.entry(reason.into()).or_default()+=1;rejected.record(&path,reason);continue};
         tracks.push(TrackSpec{source_id:number("Track ID") as u32,persistent_id:if retain_pid{row["Persistent ID"].as_str().map(str::to_owned)}else{None},
             name:field("Name"),artist:field("Artist"),album:field("Album"),album_artist:field("Album Artist"),genre:field("Genre"),composer:field("Composer"),comments:field("Comments"),
-            location:loc,native_path:path.to_str().ok_or("Non-UTF8 media path is not yet supported by this ITL writer")?.to_owned(),format:fmt.into(),size:number("Size") as u32,duration:audiobook.as_ref().map(|b|b.timing.duration).unwrap_or(number("Total Time") as u32),
+            location:loc,native_path:native_path.to_owned(),format:fmt.into(),size:number("Size") as u32,duration:audiobook.as_ref().map(|b|b.timing.duration).unwrap_or(number("Total Time") as u32),
             year:u16::try_from(number("Year")).unwrap_or(0),track:u16::try_from(number("Track Number")).unwrap_or(0),track_count:u16::try_from(number("Track Count")).unwrap_or(0),
             disc:u16::try_from(number("Disc Number")).unwrap_or(0),disc_count:u16::try_from(number("Disc Count")).unwrap_or(0),bitrate:audiobook.as_ref().map(|b|b.timing.bitrate).unwrap_or(u16::try_from(number("Bit Rate")).unwrap_or(0)),sample_rate:audiobook.as_ref().map(|b|b.timing.sample_rate).unwrap_or(number("Sample Rate") as u32),
             play_count:number("Play Count") as u32,rating:number("Rating") as u8,date_added:None,audiobook});
     }
-    if !counts.is_empty(){return Err(format!("{} tracks scanned; no ITL written because these formats/fields are unverified: {}",scan.imported,json!(counts)))}
     if !retain_pid{tracks.sort_by_key(|t|t.source_id);}
-    Ok((tracks,omitted_fields))
+    Ok(NativeScanAssessment{tracks,omitted_fields,reasons:counts,rejected})
 }
+fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std::sync::atomic::AtomicBool)->Result<(Vec<TrackSpec>,BTreeMap<String,usize>),String>{
+    if scan.recognized_unsupported.count>0{return Err(scan.recognized_unsupported.refusal())}
+    let assessed=assess_scan_track_specs(scan,retain_pid,cancel)?;
+    if !assessed.reasons.is_empty(){return Err(format!("Native media selection refused: {} tracks scanned; no ITL written because these formats/fields are unverified: {}. Rejected paths (up to 100): {}",scan.imported,json!(assessed.reasons),json!(assessed.rejected.examples)))}
+    Ok((assessed.tracks,assessed.omitted_fields))
+}
+/// Explicit source-only compatibility report. Uses the actual scanner and
+/// exact same profile validator as native writes; no library destination,
+/// managed media staging, token, or automatic subset. Profile eligibility
+/// is not a guarantee that an existing native graph can accept associations,
+/// that the files stay unchanged, or that a physical device supports them.
+pub fn preview_native_media(paths:&[std::path::PathBuf],recursive:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    if paths.is_empty()||paths.len()>1000||(recursive&&paths.len()!=1){return Err("Choose one folder or up to 1000 selected files/folders".into())}
+    let scan=if recursive {crate::folder::scan_native_review(&paths[0],cancel,|a,b|progress(a,b))?}else{
+        let expanded=crate::folder::expand_native_preview(paths,cancel)?;
+        let mut scan=if expanded.files.is_empty(){empty_native_scan()}else{crate::folder::scan_files(&expanded.files,cancel,|a,b|progress(a,b))?};
+        scan.recognized_unsupported.count+=expanded.recognized_unsupported.count;
+        scan.recognized_unsupported.examples.extend(expanded.recognized_unsupported.examples);scan.recognized_unsupported.examples.truncate(100);
+        scan.other_unscanned_files+=expanded.other_unscanned_files;
+        scan.ignored+=expanded.other_unscanned_files+expanded.recognized_unsupported.count;
+        scan
+    };
+    if cancel.load(Ordering::Relaxed){return Err("Compatibility review cancelled; no files changed".into())}
+    let assessed=assess_scan_track_specs(&scan,false,cancel)?;
+    let candidate_examples=assessed.tracks.iter().take(100).map(|t|json!({"uri":t.location,"path":t.native_path,"format":t.format,"category":if t.audiobook.is_some(){"audiobooks"}else{"music"}})).collect::<Vec<_>>();
+    if cancel.load(Ordering::Relaxed){return Err("Compatibility review cancelled; no files changed".into())}
+    Ok(json!({"read_only":true,"complete_metadata_fidelity":false,"examples_limit_per_group":100,"audio_rows_scanned":scan.imported,
+        "eligible_profile_count":assessed.tracks.len(),"eligible_profile_examples":candidate_examples,"recognized_unscanned_media":scan.recognized_unsupported,
+        "native_profile_rejected":assessed.rejected,"native_profile_reasons":assessed.reasons,"other_unscanned_files":scan.other_unscanned_files,"ignored_entries":scan.ignored,
+        "metadata_warning_count":scan.warnings.len(),"metadata_warning_examples":scan.warnings.iter().take(100).collect::<Vec<_>>(),
+        "omitted_metadata_fields":assessed.omitted_fields,"native_format_blocked":scan.recognized_unsupported.count>0||assessed.rejected.count>0}))
+}
+
 
 /// Folder scan to a new, experimental ITL, preserving external references.
 pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
@@ -402,7 +441,7 @@ fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owne
     let spec=LibrarySpec{name:if owned_empty{"Wapititune Library".into()}else{dest.file_stem().and_then(|v|v.to_str()).unwrap_or("Wapititune Preview").into()},library_persistent_id:library_pid,management_uri,tracks,playlists:vec![]};
     let book_sources=spec.tracks.iter().filter_map(|t|t.audiobook.clone()).collect::<Vec<_>>();
     let mut report=write_new_candidate_cancellable(&spec,dest,cancel)?;
-    report["scan"]=json!({"imported":scan.imported,"ignored":scan.ignored,"warning_count":scan.warnings.len(),"omitted_metadata_fields":omitted_fields,"complete_metadata_fidelity":false});
+    report["scan"]=json!({"imported":scan.imported,"ignored":scan.ignored,"other_unscanned_files":scan.other_unscanned_files,"warning_count":scan.warnings.len(),"warnings":scan.warnings.iter().take(100).collect::<Vec<_>>(),"omitted_metadata_fields":omitted_fields,"complete_metadata_fidelity":false});
     Ok((report,book_sources))
 }
 
@@ -2353,20 +2392,21 @@ fn select_nonmanaged_origins(paths:Vec<std::path::PathBuf>,ledger:Option<&Native
         }else{remaining.push(path)}
     }Ok((remaining,duplicates))
 }
-fn empty_native_scan()->crate::folder::ScanResult{crate::folder::ScanResult{library:json!({"Tracks":{}}),imported:0,ignored:0,existing_unchanged:0,existing_changed:0,existing_unverified:0,warnings:vec![]}}
+fn empty_native_scan()->crate::folder::ScanResult{crate::folder::ScanResult{library:json!({"Tracks":{}}),imported:0,ignored:0,existing_unchanged:0,existing_changed:0,existing_unverified:0,warnings:vec![],recognized_unsupported:Default::default(),other_unscanned_files:0}}
 fn scan_native_inputs(paths:&[std::path::PathBuf],recursive:bool,known:&HashMap<std::path::PathBuf,crate::folder::KnownMedia>,ledger:Option<&NativeCopyLedger>,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<(crate::folder::ScanResult,usize),String>{
     if recursive&&paths.len()!=1{return Err("Choose one recursive folder".into())}
     // Preserve established fast recursive reference scan when no copy
     // provenance is present. Managed origins are hash-reviewed if selected.
     if recursive&&ledger.is_none(){return Ok((crate::folder::scan_with_known(&paths[0],cancel,known,|a,b|progress(a,b))?,0))}
-    let selected=crate::folder::expand_dropped_paths(paths,cancel)?;
-    let (files,verified)=select_nonmanaged_origins(selected,ledger,cancel)?;
-    let scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,known,|a,b|progress(a,b))?};
+    let selected=crate::folder::expand_native_paths(paths,cancel)?;
+    let (files,verified)=select_nonmanaged_origins(selected.files,ledger,cancel)?;
+    let mut scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,known,|a,b|progress(a,b))?};
+    scan.other_unscanned_files+=selected.other_unscanned_files;scan.ignored+=selected.other_unscanned_files;
     Ok((scan,verified))
 }
 fn add_scan_report(report:&mut Value,scan:&crate::folder::ScanResult,omitted:&BTreeMap<String,usize>,managed_duplicates:usize){
     report["library_count"]=report["tracks"].clone();report["unchanged"]=json!(scan.existing_unchanged);report["changed"]=json!(scan.existing_changed);report["unverified"]=json!(scan.existing_unverified);
-    report["warning_count"]=json!(scan.warnings.len());report["warnings"]=json!(scan.warnings.iter().take(100).collect::<Vec<_>>());report["omitted_metadata_fields"]=json!(omitted);report["managed_duplicates_verified"]=json!(managed_duplicates);
+    report["warning_count"]=json!(scan.warnings.len());report["warnings"]=json!(scan.warnings.iter().take(100).collect::<Vec<_>>());report["ignored_entries"]=json!(scan.ignored);report["other_unscanned_files"]=json!(scan.other_unscanned_files);report["omitted_metadata_fields"]=json!(omitted);report["managed_duplicates_verified"]=json!(managed_duplicates);
 }
 /// Explicit local additions to a Wapititune-owned editable native ITL.
 /// Historical/foreign libraries and changed ownership markers are excluded.
@@ -2469,9 +2509,10 @@ pub fn append_native_managed(dest:&Path,expected_sha:&str,paths:&[std::path::Pat
         known_hashes.insert(proof.sha256.clone(),path);
     }}
     let known=known_native_references(&revision.projection)?;
-    let selected=crate::folder::expand_dropped_paths(paths,cancel)?;
-    let (files,verified)=select_nonmanaged_origins(selected,state.ledger.as_ref(),cancel)?;
-    let scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,&known,|a,b|progress("scan",a,b))?};
+    let selected=crate::folder::expand_native_paths(paths,cancel)?;
+    let (files,verified)=select_nonmanaged_origins(selected.files,state.ledger.as_ref(),cancel)?;
+    let mut scan=if files.is_empty(){empty_native_scan()}else{crate::folder::scan_files_with_known(&files,cancel,&known,|a,b|progress("scan",a,b))?};
+    scan.other_unscanned_files+=selected.other_unscanned_files;scan.ignored+=selected.other_unscanned_files;
     // Refuse unsupported native metadata/codec before creating any copy.
     let _=scan_track_specs(&scan,false,cancel)?;
     let (after_scan,_)=checked_owned_snapshot(dest,expected_sha,cancel)?;

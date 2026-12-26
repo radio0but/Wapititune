@@ -265,3 +265,99 @@ library logic or persisted media data.
   consumer restart, same application re-exported menu with binary unchanged.
   No actual family
   library or physical hardware involved, no public binary distribution.
+
+## Explicit FLAC graphical review and strict MP3 CLI intermediate checkpoint
+
+Full Rust suite with optional synthetic AAC fixture oracle: 200 passed,
+zero failed, six benchmark tests ignored; CLI/examples and actual native Qt
+linked. Actual FLAC GUI test passes on an ordinary legacy synthetic source:
+individual fields explicitly opted in, no write before confirmed preview,
+cancel (twice), stale token/catalogue/field refusal, exact original backup,
+unrelated comments/vendor/metadata blocks/audio tail and local catalogue
+hash unchanged. Owned/direct/imported historical ITL, recognized managed
+paths and MP3 are disabled in this FLAC-only GUI. Test-only private profile
+directory name/cache/config corrections required to avoid a fixture collision;
+no application behavior changed by those fixture corrections.
+
+Actual strict MP3 physical text CLI passes synthetic ID3v2.3/v2.4 scalar
+profile acceptance and all tested refusals: exact untouched frames, padding,
+container/audio tail and decoded PCM, original backup, catalogue hash. No
+automatic file or catalogue writes; generalized ID3 and physical device
+support not claimed, MP3 GUI remains separate unmerged source only.
+
+Actual preceding File-tab technical inspection, explicit artwork review and
+verified PCM backup, FLAC CLI, native nullable batch, A–B–A selection,
+schema1/2 native undo and compact player regressions pass on the same
+runtime. No real user media or physical hardware involved.
+
+## Shared strict physical tag dialog and mixed native media review intermediate
+
+Exact combined CLI/examples and actual Qt link pass. Core 202 passed,
+zero failures, six explicit benchmarks ignored, with synthetic AAC oracle.
+
+- All four actual isolated explicit physical tag tests pass (FLAC/MP3 CLI
+  and GUI). Both strict MP3 ID3v2.3/v2.4 profiles, FLAC specific Vorbis
+  comments, opt-in selected fields/review/backup, cancel/stale/no-confirm
+  refused, exact original backup, unchanged unrelated raw tags/frames,
+  audio tail and local catalogue. Existing decoded PCM guard core remains
+  verified. Direct/historical/managed and unsupported AAC refused. No
+  automatic physical or catalogue update, no general format claim.
+- Mixed-source compatibility report actual Qt and CLI preview: one eligible
+  synthetic WAV, two recognized potential unsupported media M4V/PDF, one
+  sidecar, exact examples; full native reference append refused before
+  any ITL/media writes, no subset chosen. Original ITL/owner/media exact.
+  Core initial fill, reference and managed copy, drop, explicit new
+  compatible selection, cancel, bounded 105/100 examples and unsupported
+  M4B profile guards pass; legacy and recoverable malformed-audio warning
+  behavior preserved, warnings exposed. Narrow genuine AAC book profile
+  still passes actual GUI and independent category system membership.
+- Actual same-binary native 12 first-fill sessions, progressive explicit
+  muted playback/cancel, reference and managed append, nullable batch,
+  schema1/2 undo, ordered selection, MiniPlayer, File inspection, physical
+  artwork and Music/All routes all pass.
+- Historical parser separate safety audit found certain synthetic malformed
+  yet decompressible legacy records can yield a partial projection; no
+  source write or crash was observed. Structural completeness hardening is
+  pending separately before a further packaged family candidate. Do not
+  treat this intermediate as a certification for arbitrary historic ITLs.
+
+No physical user library/device/media access or public binary release.
+
+## Historical ITL structural guard and final combined regression
+
+Full offline Rust suite with optional genuine synthetic AAC oracle:
+203 passed, zero failed, six benchmark tests ignored. Native CLI/examples
+and CXX-Qt linked successfully. The supported 12.10.11.2 envelope now
+requires both primary track/playlist datasets and the declared MSDH count;
+well-framed remaining known album/artist/track/metadata siblings establish
+an undercount and are rejected. The ten explicit malformed cases in the
+core regression do not publish a derived index or change the original.
+Valid empty and permitted padding controls remain accepted. Existing
+outer compressed trailing-data and unknown padding policy is unchanged,
+and other versions remain diagnostic-only. Derived direct index key v5
+prevents reuse of indexes made by older readers; this is not arbitrary
+historical completeness or a family library certification.
+
+Actual combined private namespace Qt and CLI regressions pass: first-fill
+reference/copy and Remember (12 sessions), progressive cancellation and
+commit (first row ~112 ms, album/art and explicit muted playback ~192 ms),
+reference/managed append, selected native nullable batch, folders and
+repeated occurrences, reviewed copied Music playlist, frozen smart preview,
+native schema1/2 undo, ordered playlist from selection, both FLAC/MP3
+explicit physical text CLI/GUI, mixed media compatibility report and whole
+refusal, narrow AAC audiobook native append, source artwork consent and
+File-tab technical read-only inspection. These use generated test material
+only, with the relevant source, backup, ownership marker, ledger and
+catalogue integrity checks; no personal media, network, physical devices,
+or host audio/display access.
+
+Final combined structural matrix rerun: all 36 cases and three CLI paths
+(108 invocations); probe 30 refusals/6 accepted, direct and experimental
+import each 31 refusals/5 accepted. Unknown-version probe diagnostics
+remain distinct from opening. No panic, timeout, partial index publication,
+or source SHA change. Five genuine/generated synthetic laboratory controls
+(empty, mixed, audiobook, folder, smart) have identical ordered and raw
+direct/import projections. Actual native Qt direct file/folder and explicit
+mapping A–B–A preserve the original and readonly derived cache; the five
+historical migration cases (missing, collision, ambiguity, stale and valid
+explicit mapping) all pass. No proprietary family library was opened.

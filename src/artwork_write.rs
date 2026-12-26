@@ -3,9 +3,10 @@
 //! edits remain catalogue/ITL operations. No external media/device access.
 //! Keep unrelated tag frames/blocks and the complete media tail verbatim.
 mod flac_text;
+mod mp3_text;
 use lofty::{
     config::ParseOptions, file::{AudioFile,FileType,TaggedFileExt},
-    picture::{Picture,PictureInformation,PictureType}, probe::Probe, tag::{Accessor,ItemKey},
+    picture::{Picture,PictureInformation,PictureType}, probe::Probe, tag::{Accessor,ItemKey,TagType},
 };
 use serde::Serialize;
 use serde_json::{Value,json};
@@ -262,7 +263,7 @@ fn old_cover_report(tagged:&lofty::file::TaggedFile)->Result<Vec<Value>,String>{
 }
 #[derive(Clone,Serialize,PartialEq,Eq)]
 struct TextBinding{catalog_stamp:Stamp,row_sha256:String,library_sha256:String}
-enum Change{Cover(Cover),FlacText(flac_text::TextPlan,TextBinding)}
+enum Change{Cover(Cover),FlacText(flac_text::TextPlan,TextBinding),Mp3Text(mp3_text::TextPlan,TextBinding)}
 struct Prepared{
     file:File,dir:File,source:PathBuf,backup:PathBuf,source_stamp:Stamp,catalog:PathBuf,id:String,native:Option<NativeBinding>,
     source_sha:String,tail_sha:String,tag_layout:TagLayout,change:Change,fmt:Format,report:Value,
@@ -327,10 +328,34 @@ fn text_catalog_binding(catalog:&Path,id:&str)->Result<(PathBuf,Value,TextBindin
     let binding=TextBinding{catalog_stamp,row_sha256:sha(&serde_json::to_vec(&row).map_err(err)?),library_sha256:sha(&serde_json::to_vec(&meta).map_err(err)?)};
     Ok((source,row,binding))
 }
-fn prepare_text(catalog:&Path,id:&str,patch:&Value,backup_path:Option<&Path>,cancel:&AtomicBool)->Result<Prepared,String>{
+/// Cheap authority/format gate for showing the separate physical-text UI.
+/// This does not open media or grant write access; preview still verifies all
+/// source/parent identities, payloads and backup constraints.
+fn text_candidate_format(catalog:&Path,id:&str)->Result<Format,String>{
+    let (source,_,_)=text_catalog_binding(catalog,id)?;
+    match source.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).as_deref(){
+        Some("flac")=>Ok(Format::Flac),Some("mp3")=>Ok(Format::Mp3),
+        _=>Err("Only local FLAC or strict MP3 ID3v2 profiles are supported".into())
+    }
+}
+pub fn text_candidate(catalog:&Path,id:&str)->bool{text_candidate_format(catalog,id).is_ok()}
+/// Dispatch from the authoritative catalogue path, never a caller's format hint.
+/// Both preview and apply revalidate the current binding and format.
+pub fn reviewed_text_preview_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,cancel:&AtomicBool)->Result<Value,String>{
+    let fmt=text_candidate_format(catalog,id)?;
+    Ok(prepare_text(catalog,id,patch,backup,cancel,fmt)?.report)
+}
+pub fn reviewed_text_apply_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool)->Result<Value,String>{
+    let fmt=text_candidate_format(catalog,id)?;
+    text_apply_format(catalog,id,patch,backup,token,confirmed,cancel,fmt,||{})
+}
+fn prepare_text(catalog:&Path,id:&str,patch:&Value,backup_path:Option<&Path>,cancel:&AtomicBool,fmt:Format)->Result<Prepared,String>{
     cancelled(cancel)?;
     let (source,row,binding)=text_catalog_binding(catalog,id)?;
-    if !source.extension().and_then(OsStr::to_str).is_some_and(|s|s.eq_ignore_ascii_case("flac")){return Err("Physical text tags currently support native FLAC only; MP3 and other formats deferred".into())}
+    let extension=match fmt{Format::Flac=>"flac",Format::Mp3=>"mp3"};
+    if !source.extension().and_then(OsStr::to_str).is_some_and(|s|s.eq_ignore_ascii_case(extension)){
+        return Err(match fmt{Format::Flac=>"This physical text command supports native FLAC only",Format::Mp3=>"This physical text command supports the strict MP3 ID3v2 profile only"}.into())
+    }
     if source.to_str().is_none()||backup_path.is_some_and(|p|p.to_str().is_none()){return Err("UTF-8 paths required for exact visible file review".into())}
     if !source.is_absolute()||source.canonicalize().ok().as_deref()!=Some(source.as_path()){return Err("Canonical local source required; symlinks refused".into())}
     let dir_path=source.parent().ok_or("Source directory missing")?;
@@ -341,9 +366,30 @@ fn prepare_text(catalog:&Path,id:&str,patch:&Value,backup_path:Option<&Path>,can
     let mut file=openat(&dir,name,libc::O_RDONLY,0)?;
     let source_stamp=owned_regular(&file)?;
     let source_sha=sha_at_checked(&mut file,0,cancel)?;
-    let mut plan=flac_text::plan(&mut file,patch)?;
-    let tail_sha=sha_at_checked(&mut file,plan.tail_at,cancel)?;
-    inspect(&mut file,Format::Flac)?;
+    let (prefix,tail_at,changes,changed,format_name,change)=match fmt{
+        Format::Flac=>{
+            let mut p=flac_text::plan(&mut file,patch)?;
+            (std::mem::take(&mut p.prefix),p.tail_at,p.changes.clone(),p.changed,"FLAC / VorbisComment".to_owned(),Change::FlacText(p,binding.clone()))
+        },
+        Format::Mp3=>{
+            let mut p=mp3_text::plan(&mut file,patch)?;
+            (std::mem::take(&mut p.prefix),p.tail_at,p.changes.clone(),p.changed,format!("MP3 / ID3v2.{}",p.major),Change::Mp3Text(p,binding.clone()))
+        }
+    };
+    let tail_sha=sha_at_checked(&mut file,tail_at,cancel)?;
+    let tagged=inspect(&mut file,fmt)?;
+    if fmt==Format::Mp3{
+        if tagged.tags().iter().any(|t|t.tag_type()!=TagType::Id3v2){return Err("Independent reader found a secondary MP3 tag; no edit".into())}
+        let tag=tagged.primary_tag().ok_or("Independent reader cannot read the original ID3 tag")?;
+        let previous=changes.as_object().ok_or("Invalid MP3 field review")?;
+        for (name,row) in previous{
+            let expected=row["previous"].as_str().map(|value|if name=="Year"||name=="Track Number"{value.parse::<u32>().map(|n|n.to_string()).unwrap_or_else(|_|value.to_owned())}else{value.to_owned()});
+            // An independent reader must agree with the raw old value too:
+            // e.g. an alternate tag/frame must not silently mask it.
+            let actual=read_text_value(tag,name);
+            if actual.as_deref().filter(|s|!s.is_empty())!=expected.as_deref().filter(|s|!s.is_empty()){return Err(format!("Independent reader disagrees on original ID3 field {name}; no edit"))}
+        }
+    }
     if stamp(&file)?!=source_stamp||sha_at_checked(&mut file,0,cancel)?!=source_sha{return Err("Source changed while reviewing".into())}
     if text_catalog_binding(catalog,id)?.2!=binding{return Err("Catalogue changed while reviewing".into())}
     let backup=backup_path.map(Path::to_owned).unwrap_or_else(||{
@@ -351,25 +397,34 @@ fn prepare_text(catalog:&Path,id:&str,patch:&Value,backup_path:Option<&Path>,can
     });
     if !backup.is_absolute()||backup.parent()!=Some(dir_path)||backup.file_name().is_none()||backup==source{return Err("Choose a different sibling backup file path".into())}
     if fs::symlink_metadata(&backup).is_ok(){return Err("Backup path exists; no overwrite".into())}
-    let tag_layout=TagLayout{prefix:std::mem::take(&mut plan.prefix),tail_at:plan.tail_at,nonfront:vec![],front_count:0};
+    let tag_layout=TagLayout{prefix,tail_at,nonfront:vec![],front_count:0};
     let mut report=json!({"source":source,"source_stamp":source_stamp,"source_sha256":source_sha,"backup":backup,
         "catalog":catalog,"catalog_binding":binding,"track_id":id,"persistent_id":row["Persistent ID"],"name":row["Name"],
-        "format":"FLAC / VorbisComment","fields":plan.changes,"media_tail_sha256":tail_sha,
-        "changes_required":plan.changed,"source_untouched":true,"catalog_untouched":true,
-        "operation":"Set selected FLAC text fields only; exact backup retained on success; catalogue not automatically changed"});
+        "format":format_name,"fields":changes,"media_tail_sha256":tail_sha,
+        "changes_required":changed,"source_untouched":true,"catalog_untouched":true,
+        "operation":format!("Set selected {format_name} text fields only; exact backup retained on success; catalogue not automatically changed")});
     let token=sha(&serde_json::to_vec(&report).map_err(err)?);report["token"]=json!(token);
     Ok(Prepared{file,dir,source,backup,source_stamp,catalog:catalog.to_owned(),id:id.to_owned(),native:None,
-        source_sha,tail_sha,tag_layout,change:Change::FlacText(plan,binding),fmt:Format::Flac,report})
+        source_sha,tail_sha,tag_layout,change,fmt,report})
 }
 pub fn text_preview(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>)->Result<Value,String>{text_preview_cancellable(catalog,id,patch,backup,&AtomicBool::new(false))}
-pub fn text_preview_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,cancel:&AtomicBool)->Result<Value,String>{Ok(prepare_text(catalog,id,patch,backup,cancel)?.report)}
+pub fn text_preview_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,cancel:&AtomicBool)->Result<Value,String>{Ok(prepare_text(catalog,id,patch,backup,cancel,Format::Flac)?.report)}
 pub fn text_apply_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool)->Result<Value,String>{
     text_apply_inner(catalog,id,patch,backup,token,confirmed,cancel,||{})
 }
 fn text_apply_inner(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
+    text_apply_format(catalog,id,patch,backup,token,confirmed,cancel,Format::Flac,before_exchange)
+}
+pub fn mp3_text_preview(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>)->Result<Value,String>{
+    Ok(prepare_text(catalog,id,patch,backup,&AtomicBool::new(false),Format::Mp3)?.report)
+}
+pub fn mp3_text_apply_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool)->Result<Value,String>{
+    text_apply_format(catalog,id,patch,backup,token,confirmed,cancel,Format::Mp3,||{})
+}
+fn text_apply_format(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool,fmt:Format,before_exchange:impl FnOnce())->Result<Value,String>{
     cancelled(cancel)?;
-    if !confirmed{return Err("Explicit confirmation of original FLAC file replacement required".into())}
-    let p=prepare_text(catalog,id,patch,backup,cancel)?;
+    if !confirmed{return Err("Explicit confirmation of original media file replacement required".into())}
+    let p=prepare_text(catalog,id,patch,backup,cancel,fmt)?;
     apply_prepared(p,token,cancel,before_exchange)
 }
 fn stage_name()->Result<std::ffi::OsString,String>{
@@ -387,7 +442,7 @@ fn verify_native(p:&Prepared)->Result<(),String>{
         let (source,_,actual)=source_from_catalog(&p.catalog,&p.id)?;
         if source!=p.source||actual.as_ref()!=Some(expected){return Err("Owned ITL binding changed; reload before file edit".into())}
     }
-    if let Change::FlacText(_,expected)=&p.change{
+    if let Change::FlacText(_,expected)|Change::Mp3Text(_,expected)=&p.change{
         let (source,_,actual)=text_catalog_binding(&p.catalog,&p.id)?;
         if source!=p.source||&actual!=expected{return Err("Catalogue binding changed; no file replacement".into())}
     }
@@ -409,6 +464,28 @@ fn verify_source(p:&mut Prepared,cancel:&AtomicBool)->Result<(),String>{
     if stamp(&p.file)?!=p.source_stamp||current_stamp(&p.dir,name)?!=p.source_stamp||sha_at_checked(&mut p.file,0,cancel)?!=p.source_sha{return Err("Source changed since review; no edit".into())}
     Ok(())
 }
+fn read_text_value(tag:&lofty::tag::Tag,name:&str)->Option<String>{
+    match name{
+        "Name"=>tag.title().map(|v|v.into_owned()),
+        "Artist"=>tag.artist().map(|v|v.into_owned()),
+        "Album"=>tag.album().map(|v|v.into_owned()),
+        "Album Artist"=>tag.get_string(ItemKey::AlbumArtist).map(str::to_owned),
+        "Genre"=>tag.genre().map(|v|v.into_owned()),
+        "Track Number"=>tag.track().map(|n|n.to_string()),
+        "Year"=>tag.date().filter(|d|d.month.is_none()&&d.day.is_none()&&d.hour.is_none()&&d.minute.is_none()&&d.second.is_none()).map(|d|d.year.to_string()),
+        _=>None
+    }
+}
+fn verify_text_values(stage:&mut File,fmt:Format,desired:&std::collections::BTreeMap<String,String>)->Result<(),String>{
+    let after=inspect(stage,fmt)?;
+    if fmt==Format::Mp3&&after.tags().iter().any(|t|t.tag_type()!=TagType::Id3v2){return Err("Independent reader found a secondary MP3 tag; no edit".into())}
+    let tag=after.primary_tag().ok_or("Rewritten text tag not readable")?;
+    for(name,value)in desired{
+        let actual=read_text_value(tag,name);
+        if actual.as_deref()!=Some(value.as_str()){return Err(format!("Independent tag reader disagrees on {name}; no edit"))}
+    }
+    Ok(())
+}
 fn verify_stage(p:&mut Prepared,stage:&mut File)->Result<(),String>{
     match &p.change{
         Change::Cover(cover)=>{
@@ -421,20 +498,12 @@ fn verify_stage(p:&mut Prepared,stage:&mut File)->Result<(),String>{
         Change::FlacText(plan,_)=>{
             let tail=flac_text::verify(stage,plan)?;
             if sha_at(stage,tail)?!=p.tail_sha{return Err("FLAC audio tail changed; source untouched".into())}
-            let after=inspect(stage,p.fmt)?;let tag=after.primary_tag().ok_or("Rewritten FLAC tag not readable")?;
-            for(name,value)in &plan.desired{
-                let actual=match name.as_str(){
-                    "Name"=>tag.title().map(|v|v.into_owned()),
-                    "Artist"=>tag.artist().map(|v|v.into_owned()),
-                    "Album"=>tag.album().map(|v|v.into_owned()),
-                    "Album Artist"=>tag.get_string(ItemKey::AlbumArtist).map(str::to_owned),
-                    "Genre"=>tag.genre().map(|v|v.into_owned()),
-                    "Track Number"=>tag.track().map(|n|n.to_string()),
-                    "Year"=>tag.date().filter(|d|d.month.is_none()&&d.day.is_none()&&d.hour.is_none()&&d.minute.is_none()&&d.second.is_none()).map(|d|d.year.to_string()),
-                    _=>None
-                };
-                if actual.as_deref()!=Some(value.as_str()){return Err(format!("Independent FLAC tag reader disagrees on {name}; no edit"))}
-            }
+            verify_text_values(stage,p.fmt,&plan.desired)?;
+        },
+        Change::Mp3Text(plan,_)=>{
+            let tail=mp3_text::verify(stage,plan)?;
+            if sha_at(stage,tail)?!=p.tail_sha{return Err("MP3 audio/container tail changed; source untouched".into())}
+            verify_text_values(stage,p.fmt,&plan.desired)?;
         }
     }
     let before=inspect(&mut p.file,p.fmt)?;let after=inspect(stage,p.fmt)?;
@@ -458,7 +527,7 @@ fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str
 fn apply_prepared(mut p:Prepared,token:&str,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
     cancelled(cancel)?;
     if p.report["token"].as_str()!=Some(token){return Err("Review token changed; create a fresh preview".into())}
-    if p.report["changes_required"]==false{return Ok(json!({"source":p.source,"changed":false,"source_untouched":true,"catalog_untouched":true,"reason":if matches!(&p.change,Change::Cover(_)){"Selected cover already present"}else{"Selected FLAC text values already present"}}))}
+    if p.report["changes_required"]==false{return Ok(json!({"source":p.source,"changed":false,"source_untouched":true,"catalog_untouched":true,"reason":if matches!(&p.change,Change::Cover(_)){"Selected cover already present"}else{"Selected text values already present"}}))}
     // Advisory lock blocks cooperative concurrent writers; SHA and identity
     // checks also detect other changes, including a race at exchange time.
     if unsafe{libc::flock(p.file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Source busy; no edit".into())}
@@ -519,6 +588,7 @@ fn apply_prepared(mut p:Prepared,token:&str,cancel:&AtomicBool,before_exchange:i
         match &p.change{
             Change::Cover(cover)=>report["new_cover_sha256"]=json!(cover.sha),
             Change::FlacText(plan,_)=>{report["fields"]=plan.changes.clone();report["format"]=json!("FLAC / VorbisComment");}
+            Change::Mp3Text(plan,_)=>{report["fields"]=plan.changes.clone();report["format"]=json!(format!("MP3 / ID3v2.{}",plan.major));}
         }
         Ok(report)
     })();
@@ -706,6 +776,167 @@ mod tests{
             fs::rename(&media,&captured).unwrap();fs::create_dir(&media).unwrap();fs::write(&source,b"Unrelated path content").unwrap();
         }).unwrap_err();
         assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&source).unwrap(),b"Unrelated path content");assert_eq!(fs::read(captured.join("source.flac")).unwrap(),original);assert_eq!(fs::read(captured.join("parent.backup")).unwrap(),original);
+    }
+    fn independent_mp3_raw(bytes:&[u8])->(u8,Vec<Vec<u8>>,usize,Vec<u8>){
+        assert_eq!(&bytes[..3],b"ID3");let major=bytes[3];
+        let read_sync=|data:&[u8]|data.iter().fold(0usize,|n,v|n*128+usize::from(*v));
+        let end=10+read_sync(&bytes[6..10]);let mut at=10;let mut frames=vec![];
+        while at<end&&bytes[at]!=0{
+            let len=if major==3{u32::from_be_bytes(bytes[at+4..at+8].try_into().unwrap())as usize}else{read_sync(&bytes[at+4..at+8])};
+            frames.push(bytes[at..at+10+len].to_vec());at+=10+len
+        }
+        assert!(bytes[at..end].iter().all(|b|*b==0));
+        (major,frames,end-at,bytes[end..].to_vec())
+    }
+    fn mp3_frame(major:u8,id:&[u8;4],payload:&[u8])->Vec<u8>{
+        let mut frame=id.to_vec();
+        frame.extend(if major==3{(payload.len()as u32).to_be_bytes()}else{syncbytes(payload.len()).unwrap()});
+        frame.extend([0,0]);frame.extend(payload);frame
+    }
+    fn mp3_original_tail()->Vec<u8>{
+        independent_mp3_raw(include_bytes!("../tests/fixtures/synthetic-silence.mp3")).3
+    }
+    fn mp3_build(major:u8,frames:&[Vec<u8>],padding:usize,tail:&[u8])->Vec<u8>{
+        let n=frames.iter().map(Vec::len).sum::<usize>()+padding;
+        let mut out=vec![b'I',b'D',b'3',major,0,0];out.extend(syncbytes(n).unwrap());
+        for f in frames{out.extend(f)}
+        out.resize(10+n,0);out.extend(tail);out
+    }
+    fn utf16_payload(value:&str,little:bool,bom:bool)->Vec<u8>{
+        let mut out=vec![if bom{1}else{2}];
+        if bom{out.extend(if little{[0xff,0xfe]}else{[0xfe,0xff]})}
+        for u in value.encode_utf16(){out.extend(if little{u.to_le_bytes()}else{u.to_be_bytes()})}
+        out
+    }
+    fn mp3_text_fixture(major:u8)->Vec<u8>{
+        let mut picture=b"\0image/png\0\x03\0".to_vec();picture.extend(png());
+        let frames=vec![
+            mp3_frame(major,b"TIT2",if major==3{b"\0Fictional caf\xe9"}else{b"\x03Fictional caf\xc3\xa9"}),
+            mp3_frame(major,b"PRIV",b"synthetic-owner\0\x01\x02\x03"),
+            mp3_frame(major,b"TPE1",&utf16_payload("Fictional Artist",false,major==3)),
+            mp3_frame(major,b"TXXX",if major==3{b"\0Picard custom\0Original value"}else{b"\x03Picard custom\0First\0Second"}),
+            mp3_frame(major,b"TALB",&utf16_payload("Fictional Album",true,true)),
+            mp3_frame(major,b"TPE2",b"\0Fictional Ensemble"),
+            mp3_frame(major,b"APIC",&picture),
+            mp3_frame(major,b"TCON",b"\0Rock"),
+            mp3_frame(major,b"TRCK",b"\x002"),
+            mp3_frame(major,if major==3{b"TYER"}else{b"TDRC"},b"\x001980"),
+            mp3_frame(major,b"COMM",b"\0eng\0Preserve this comment")
+        ];
+        mp3_build(major,&frames,73,&mp3_original_tail())
+    }
+    #[test]
+    fn mp3_text_both_versions_exact_untouched_frames_padding_tail_pcm_and_noop(){
+        for major in [3,4]{
+            let lab=Lab::new(&format!("mp3-text-{major}"));let source=lab.file("source.mp3");let original=mp3_text_fixture(major);
+            fs::write(&source,&original).unwrap();fs::set_permissions(&source,fs::Permissions::from_mode(0o640)).unwrap();
+            let db=catalog_for(&lab,&source,false);let db_before=fs::read(&db).unwrap();
+            let pcm=if Path::new("/usr/bin/ffmpeg").is_file(){Some(decoded_pcm(&source))}else{None};
+            let unchanged=json!({"Name":"Fictional café"});let noop=lab.file("initial-noop");
+            let unchanged_review=mp3_text_preview(&db,"1",&unchanged,Some(&noop)).unwrap();
+            assert_eq!(unchanged_review["changes_required"],false);
+            mp3_text_apply_cancellable(&db,"1",&unchanged,Some(&noop),unchanged_review["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap();
+            assert_eq!(fs::read(&source).unwrap(),original);assert!(!noop.exists());
+            let patch=json!({"Name":"Piste fictive nouvelle","Artist":"Artiste fictif","Album":"Album synthétique","Album Artist":"Ensemble fictif","Genre":"Blues","Track Number":3,"Year":2020});
+            let backup=lab.file("original.backup");let review=mp3_text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+            assert_eq!(review["fields"]["Name"]["previous"],"Fictional café");assert_eq!(review["format"],format!("MP3 / ID3v2.{major}"));
+            let token=review["token"].as_str().unwrap();
+            assert!(mp3_text_apply_cancellable(&db,"1",&patch,Some(&backup),token,false,&AtomicBool::new(false)).is_err());
+            assert!(mp3_text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(true)).is_err());
+            assert_eq!(fs::read(&source).unwrap(),original);assert!(!backup.exists());
+            let result=mp3_text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(false)).unwrap();
+            assert_eq!(result["audio_payload_verified"],true);assert_eq!(result["unrelated_tag_payloads_verified"],true);
+            assert_eq!(fs::read(&backup).unwrap(),original);assert_eq!(fs::read(&db).unwrap(),db_before);
+            assert_eq!(fs::metadata(&source).unwrap().mode()&0o777,0o640);
+            let (old_major,old_frames,old_pad,old_tail)=independent_mp3_raw(&original);
+            let (new_major,new_frames,new_pad,new_tail)=independent_mp3_raw(&fs::read(&source).unwrap());
+            assert_eq!((old_major,old_pad,old_tail),(new_major,new_pad,new_tail));
+            let target=[b"TIT2",b"TPE1",b"TALB",b"TPE2",b"TCON",b"TRCK",if major==3{b"TYER"}else{b"TDRC"}];
+            assert_eq!(old_frames.iter().filter(|f|!target.iter().any(|id|&f[..4]==*id)).collect::<Vec<_>>(),new_frames.iter().filter(|f|!target.iter().any(|id|&f[..4]==*id)).collect::<Vec<_>>());
+            assert_eq!(old_frames.iter().map(|f|&f[..4]).collect::<Vec<_>>(),new_frames.iter().map(|f|&f[..4]).collect::<Vec<_>>());
+            assert!(new_frames.iter().filter(|f|target.iter().any(|id|&f[..4]==*id)).all(|f|f[10]==if major==3{1}else{3}));
+            if let Some(audio)=pcm{assert_eq!(decoded_pcm(&source),audio)}
+            let no_backup=lab.file("unused");let again=mp3_text_preview(&db,"1",&patch,Some(&no_backup)).unwrap();
+            assert_eq!(again["changes_required"],false);assert_eq!(mp3_text_apply_cancellable(&db,"1",&patch,Some(&no_backup),again["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap()["changed"],false);
+            assert!(!no_backup.exists());
+        }
+    }
+    #[test]
+    fn mp3_text_guard_ambiguity_flags_encodings_dates_secondary_and_aliases(){
+        let lab=Lab::new("mp3-text-guards");let source=lab.file("source.mp3");fs::write(&source,mp3_text_fixture(4)).unwrap();let db=catalog_for(&lab,&source,false);
+        let tail=mp3_original_tail();let reject=|frames:Vec<Vec<u8>>,major:u8,patch:Value|{
+            let raw=mp3_build(major,&frames,4,&tail);fs::write(&source,&raw).unwrap();
+            assert!(mp3_text_preview(&db,"1",&patch,None).is_err(),"{patch} admitted");
+            assert_eq!(fs::read(&source).unwrap(),raw);
+        };
+        reject(vec![mp3_frame(4,b"TIT2",b"\0one"),mp3_frame(4,b"TIT2",b"\0two")],4,json!({"Name":"New"}));
+        reject(vec![mp3_frame(4,b"TPE1",b"\x03one\0two")],4,json!({"Artist":"New"}));
+        reject(vec![mp3_frame(4,b"TPE1",b"\0one/two")],4,json!({"Artist":"New"}));
+        reject(vec![mp3_frame(4,b"TPE1",b"\0one")],4,json!({"Artist":"AC/DC"}));
+        reject(vec![mp3_frame(4,b"TIT2",b"\x03\xff")],4,json!({"Name":"New"}));
+        reject(vec![mp3_frame(3,b"TIT2",b"\x01noBOM")],3,json!({"Name":"New"}));
+        reject(vec![mp3_frame(3,b"TIT2",b"\x03v23 UTF8")],3,json!({"Name":"New"}));
+        reject(vec![mp3_frame(4,b"TIT2",b"\x01\xff\xfeA")],4,json!({"Name":"New"}));
+        reject(vec![mp3_frame(4,b"TRCK",b"\x032/9")],4,json!({"Track Number":3}));
+        reject(vec![mp3_frame(4,b"TDRC",b"\x032020-01-01")],4,json!({"Year":2022}));
+        reject(vec![mp3_frame(3,b"TYER",b"\x001980"),mp3_frame(3,b"TDAT",b"\x000101")],3,json!({"Year":2022}));
+        reject(vec![mp3_frame(4,b"TYER",b"\x001980"),mp3_frame(4,b"TDRC",b"\x032020")],4,json!({"Year":2022}));
+        reject(vec![mp3_frame(3,b"TCON",b"\0(17)Rock")],3,json!({"Genre":"Blues"}));
+        reject(vec![mp3_frame(4,b"TXXX",b"\x03ALBUM ARTIST\0Conflicting")],4,json!({"Album Artist":"New"}));
+        let mut flagged=mp3_frame(4,b"PRIV",b"owner\0content");flagged[9]=2;
+        reject(vec![mp3_frame(4,b"TIT2",b"\0Old"),flagged],4,json!({"Name":"New"}));
+        for flag in [0x80,0x40,0x10]{
+            let mut raw=mp3_text_fixture(4);raw[5]=flag;fs::write(&source,&raw).unwrap();assert!(mp3_text_preview(&db,"1",&json!({"Name":"New"}),None).is_err());
+        }
+        for suffix in [b"TAG".iter().copied().chain(std::iter::repeat_n(0,125)).collect::<Vec<_>>(),b"APETAGEX".iter().copied().chain(std::iter::repeat_n(0,24)).collect::<Vec<_>>(),b"LYRICS200".to_vec()]{
+            let mut raw=mp3_text_fixture(4);raw.extend(suffix);fs::write(&source,&raw).unwrap();
+            assert!(mp3_text_preview(&db,"1",&json!({"Name":"New"}),None).is_err());assert_eq!(fs::read(&source).unwrap(),raw)
+        }
+        fs::write(&source,tail).unwrap();assert!(mp3_text_preview(&db,"1",&json!({"Name":"New"}),None).is_err());
+    }
+    #[test]
+    fn mp3_text_missing_field_stale_backup_and_external_race_guards(){
+        let lab=Lab::new("mp3-text-race");let source=lab.file("source.mp3");
+        let original=mp3_build(4,&[mp3_frame(4,b"TIT2",b"\x03Fiction")],16,&mp3_original_tail());
+        fs::write(&source,&original).unwrap();let db=catalog_for(&lab,&source,false);let patch=json!({"Artist":"Artiste absent"});let backup=lab.file("backup");
+        let review=mp3_text_preview(&db,"1",&patch,Some(&backup)).unwrap();assert!(review["fields"]["Artist"]["previous"].is_null());
+        let token=review["token"].as_str().unwrap();
+        assert!(mp3_text_apply_cancellable(&db,"1",&json!({"Artist":"Changed after preview"}),Some(&backup),token,true,&AtomicBool::new(false)).is_err());
+        fs::write(&backup,b"Unrelated backup").unwrap();assert!(mp3_text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(false)).is_err());assert_eq!(fs::read(&backup).unwrap(),b"Unrelated backup");fs::remove_file(&backup).unwrap();
+        let alias=lab.file("alias.mp3");fs::hard_link(&source,&alias).unwrap();assert!(mp3_text_preview(&db,"1",&patch,None).is_err());fs::remove_file(&alias).unwrap();
+        let review=mp3_text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+        let cancelled=AtomicBool::new(false);
+        assert!(text_apply_format(&db,"1",&patch,Some(&backup),review["token"].as_str().unwrap(),true,&cancelled,Format::Mp3,||cancelled.store(true,Ordering::Relaxed)).is_err());
+        assert_eq!(fs::read(&source).unwrap(),original);assert_eq!(fs::read(&backup).unwrap(),original);
+        let race_backup=lab.file("race.backup");let review=mp3_text_preview(&db,"1",&patch,Some(&race_backup)).unwrap();
+        let external=lab.file("external.mp3");let replacement=mp3_text_fixture(3);fs::write(&external,&replacement).unwrap();
+        let error=text_apply_format(&db,"1",&patch,Some(&race_backup),review["token"].as_str().unwrap(),true,&AtomicBool::new(false),Format::Mp3,||fs::rename(&external,&source).unwrap()).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&source).unwrap(),replacement);assert_eq!(fs::read(&race_backup).unwrap(),original);
+        fs::write(&source,&original).unwrap();let dest=lab.file("final.backup");let r=mp3_text_preview(&db,"1",&patch,Some(&dest)).unwrap();
+        mp3_text_apply_cancellable(&db,"1",&patch,Some(&dest),r["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap();
+        let (_,frames,pad,tail)=independent_mp3_raw(&fs::read(&source).unwrap());
+        assert_eq!(frames.len(),2);assert_eq!(&frames[0][..4],b"TIT2");assert_eq!(&frames[1][..4],b"TPE1");assert_eq!(pad,16);assert_eq!(tail,mp3_original_tail());
+    }
+    #[test]
+    fn mp3_text_local_only_and_unselected_target_like_frames_preserved(){
+        let lab=Lab::new("mp3-text-scope");let source=lab.file("source.mp3");
+        let original=mp3_text_fixture(4);fs::write(&source,&original).unwrap();let db=catalog_for(&lab,&source,false);
+        let patch=json!({"Name":"Only title"});
+        let media=lab.file("managed/Ajouts-ITL/Library/Lot");fs::create_dir_all(&media).unwrap();let copied=media.join("source.mp3");fs::copy(&source,&copied).unwrap();
+        let managed_db=lab.file("managed.sqlite");crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Name":"Fiction","Location":format!("file://{}",copied.display())}}}),&managed_db).unwrap();
+        assert!(mp3_text_preview(&managed_db,"1",&patch,None).unwrap_err().contains("Managed-copy"));
+        let hist=lab.file("historical.sqlite");crate::catalog::build_catalog(&json!({"RockDock Import Format":"ITL experimental","Tracks":{"1":{"Track ID":1,"Name":"Fiction","Location":format!("file://{}",source.display())}}}),&hist).unwrap();
+        assert!(mp3_text_preview(&hist,"1",&patch,None).unwrap_err().contains("historical ITL"));
+        let songs=lab.file("ordinary");fs::create_dir(&songs).unwrap();let owned=songs.join("a.mp3");fs::copy(&source,&owned).unwrap();
+        let itl=lab.file("management/Wapititune Library.itl");crate::itl_constructor::create_empty_at(&itl).unwrap();
+        crate::itl_constructor::fill_owned_default(&songs,&itl,&AtomicBool::new(false),|_,_|{}).unwrap();
+        let idx=crate::itl::direct_index(&itl,&lab.file("cache"),&[],&AtomicBool::new(false)).unwrap();let direct=PathBuf::from(idx["catalog"].as_str().unwrap());
+        let parsed=crate::itl::import_experimental(&itl).unwrap();let id=parsed["Tracks"].as_object().unwrap().keys().next().unwrap();
+        assert!(mp3_text_preview(&direct,id,&patch,None).unwrap_err().contains("historical ITL"));
+        assert_eq!(fs::read(&source).unwrap(),original);assert_eq!(fs::read(&copied).unwrap(),original);assert_eq!(fs::read(&owned).unwrap(),original);
+        let review=mp3_text_preview(&db,"1",&patch,None).unwrap();mp3_text_apply_cancellable(&db,"1",&patch,None,review["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap();
+        let (_,before,padding,tail)=independent_mp3_raw(&original);let (_,after,newpadding,newtail)=independent_mp3_raw(&fs::read(&source).unwrap());
+        assert_eq!((padding,tail),(newpadding,newtail));assert_eq!(before.iter().filter(|f|&f[..4]!=b"TIT2").collect::<Vec<_>>(),after.iter().filter(|f|&f[..4]!=b"TIT2").collect::<Vec<_>>());
     }
     #[test]
     fn real_mp3_flac_front_cover_and_pcm_exact_backup(){

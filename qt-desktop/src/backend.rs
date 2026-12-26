@@ -54,8 +54,11 @@ pub mod qobject {
         #[qproperty(QString, ios_review_report, cxx_name = "iosReviewReport")]
         #[qproperty(QString, sort_key, cxx_name = "sortKey")]
         #[qproperty(bool, sort_descending, cxx_name = "sortDescending")]
+        #[qproperty(QString, file_text_review, cxx_name="fileTextReview")]
+        #[qproperty(QString, file_text_result, cxx_name="fileTextResult")]
         #[qproperty(QString, file_artwork_review, cxx_name="fileArtworkReview")]
         #[qproperty(QString, file_artwork_result, cxx_name="fileArtworkResult")]
+        #[qproperty(QString,native_media_review,cxx_name="nativeMediaReview")]
         #[qproperty(QString, local_audio_details, cxx_name="localAudioDetails")]
         #[qproperty(QString, album_thumbs, cxx_name = "albumThumbs")]
         #[qproperty(QString, artist_detail, cxx_name = "artistDetail")]
@@ -287,6 +290,9 @@ pub mod qobject {
         fn preview_import_artwork(self:Pin<&mut Self>,id:&QString);
 
         #[qinvokable]
+        #[cxx_name="previewNativeMedia"]
+        fn preview_native_media(self:Pin<&mut Self>,sources:&QString,recursive:bool);
+        #[qinvokable]
         #[cxx_name="appendFolder"]
         fn append_folder(self:Pin<&mut Self>,source:&QString);
         #[qinvokable]
@@ -432,6 +438,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="discardFileArtworkReview"]
         fn discard_file_artwork_review(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="fileTextEligible"]
+        fn file_text_eligible(&self,id:&QString)->bool;
+        #[qinvokable]
+        #[cxx_name="previewFileText"]
+        fn preview_file_text(self:Pin<&mut Self>,id:&QString,patch:&QString,expected_catalog:&QString);
+        #[qinvokable]
+        #[cxx_name="applyFileText"]
+        fn apply_file_text(self:Pin<&mut Self>,id:&QString,patch:&QString,expected_catalog:&QString,token:&QString,confirmed:bool);
+        #[qinvokable]
+        #[cxx_name="discardFileTextReview"]
+        fn discard_file_text_review(self:Pin<&mut Self>);
+
         #[qinvokable]
         #[cxx_name = "exportCover"]
         fn export_cover(self: Pin<&mut Self>, id: &QString, dest: &QString) -> bool;
@@ -673,7 +692,9 @@ enum Event {
 enum Outcome {
     Open(PathBuf, String),
     OpenDirect(PathBuf,String),
-    FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>),
+    FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>,Option<Value>),
+    FirstImportNoOp(Value,String),
+    NativeMediaReview(Value),
     NativeEdited(PathBuf,String,Option<String>),
     NativeUndoReview(Value),
     NativeUndoApplied(Result<PathBuf,String>,Value,Option<String>),
@@ -681,6 +702,9 @@ enum Outcome {
     NativeAppended(PathBuf,Value),
     Appended(PathBuf,Value),
     Report(Value, bool, Option<PathBuf>),
+    FileTextPreview(PathBuf,Value),
+    FileTextApplied(PathBuf,Value),
+    FileTextFailed(PathBuf,String),
     FileArtworkPreview(PathBuf,Value),
     FileArtworkApplied(PathBuf,Value),
     LocalAudioInspected(PathBuf,Value),
@@ -843,8 +867,11 @@ pub struct Controller {
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
     sort_descending:bool,
+    file_text_review:QString,
+    file_text_result:QString,
     file_artwork_review:QString,
     file_artwork_result:QString,
+    native_media_review:QString,
     local_audio_details:QString,
     album_thumbs:QString,
     artist_detail:QString,
@@ -1156,6 +1183,7 @@ impl qobject::LibraryController {
             }
         }
         self.as_mut().set_native_undo_review(q(""));self.as_mut().set_native_undo_result(q(""));
+        self.as_mut().set_file_text_review(q(""));self.as_mut().set_file_text_result(q(""));
         if self.rust().path.as_ref()==Some(&path){
             // This direct source was freshly hashed by direct_index even
             // when its cache key did not change. Recheck the small marker.
@@ -1653,7 +1681,7 @@ impl qobject::LibraryController {
         let Some(index)=self.rust().path.clone()else{return false};
         let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
         if !ctx.rules.is_empty(){self.as_mut().set_status(q("Ajout ITL indisponible avec un mappage de chemins actif. Ouvrez la bibliothèque Wapititune locale éditable sans mappage."));return false}
-        self.as_mut().set_append_report(q(""));
+        self.as_mut().set_append_report(q(""));self.as_mut().set_native_media_review(q(""));
         self.start(move|cancel,tx|{
             let report=rockdock::itl_constructor::append_native_references(&ctx.source,&ctx.sha,&paths,recursive,&cancel,|a,b|{if a%16==0||a==b{let _=tx.send(Event::Progress(a,b));}})?;
             if report["no_op"]==true{return Ok(Outcome::NativeAppended(index,report))}
@@ -1675,11 +1703,11 @@ impl qobject::LibraryController {
         options.copy_files=true;options.media_parent=local_path(parent);options.media_name=name.to_string();
         if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return}
         let media=options.media_parent.join(options.media_name);
-        self.as_mut().set_append_report(q(""));
+        self.as_mut().set_append_report(q(""));self.as_mut().set_native_media_review(q(""));
         self.start(move|cancel,tx|{
             let report=rockdock::itl_constructor::append_native_managed(&ctx.source,&ctx.sha,&paths,recursive,&media,&cancel,|phase,a,b|{
                 if a%16==0||a==b{if phase=="copy"{let _=tx.send(Event::CopyProgress(a,b));}else{let _=tx.send(Event::Progress(a,b));}}
-            }).map_err(|e|format!("Copie ITL arrêtée : {e}"))?;
+            }).map_err(|e|if e.starts_with("Native media selection refused:"){e}else{format!("Copie ITL arrêtée : {e}")})?;
             if report["no_op"]==true{return Ok(Outcome::NativeAppended(index,report))}
             let result=rockdock::itl::direct_index(&ctx.source,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))
                 .map_err(|e|format!("Copie et ITL enregistrés avec sauvegarde; rouvrez la bibliothèque pour rafraîchir l’index : {e}"))?;
@@ -1780,6 +1808,28 @@ impl qobject::LibraryController {
             Ok(Outcome::Appended(dest,report))
         });
         true
+    }
+    pub fn preview_native_media(mut self:Pin<&mut Self>,sources:&QString,recursive:bool){
+        if *self.busy(){return}
+        self.as_mut().set_native_media_review(q(""));
+        let paths=(||->Result<Vec<PathBuf>,String>{
+            let inputs=serde_json::from_str::<Vec<String>>(&sources.to_string()).map_err(|_|"Sélection invalide")?;
+            if inputs.is_empty()||inputs.len()>1000||(recursive&&inputs.len()!=1){return Err("Choisissez un dossier ou des fichiers locaux".into())}
+            inputs.into_iter().map(|item|{
+                let p=if item.starts_with("file:"){rockdock::catalog::decode_local_file_uri(&item)?}else{PathBuf::from(item)};
+                if !p.is_absolute(){return Err("Seuls les chemins locaux absolus sont acceptés".into())}
+                let meta=std::fs::symlink_metadata(&p).map_err(|e|e.to_string())?;
+                if meta.file_type().is_symlink()||!(meta.is_file()||meta.is_dir()){return Err("Choisissez le véritable fichier/dossier local".into())}
+                Ok(p)
+            }).collect()
+        })();
+        let paths=match paths{Ok(p)=>p,Err(e)=>{self.as_mut().set_native_media_review(q(&serde_json::json!({"error":e}).to_string()));return}};
+        self.start(move|cancel,tx|{
+            let report=match rockdock::itl_constructor::preview_native_media(&paths,recursive,&cancel,|a,b|{if a%32==0{let _=tx.send(Event::Progress(a,b));}}){
+                Ok(r)=>r,Err(e)=>serde_json::json!({"error":e}),
+            };
+            Ok(Outcome::NativeMediaReview(report))
+        });
     }
     pub fn append_folder(mut self:Pin<&mut Self>,source:&QString){
         if *self.native_editable(){self.append_native_references(vec![local_path(source)],true);return}
@@ -1928,6 +1978,7 @@ impl qobject::LibraryController {
     }
     pub fn create_first_itl_from_folder(mut self:Pin<&mut Self>,source:&QString,dest:&QString,copy:bool,parent:&QString,name:&QString,remember:bool){
         if *self.busy(){return}
+        self.as_mut().set_native_media_review(q(""));
         if !copy{
             let preference=remember.then(||(false,self.rust().settings.media_parent.clone(),self.rust().settings.media_name.clone()));
             // Active default/custom empty target is resolved only if it is
@@ -1948,15 +1999,17 @@ impl qobject::LibraryController {
         self.start(move|cancel,tx|{
             let preview_tx=tx.clone();
             let mut preview=rockdock::import_preview::PreviewSession::start(cancel.clone(),move|index,n|{let _=preview_tx.send(Event::ImportPreview(index,n));})?;
-            let report=rockdock::itl_constructor::fill_owned_managed_default_observed(&source,&ctx.source,&ctx.sha,&media,&cancel,|phase,a,b|{
+            let mut report=rockdock::itl_constructor::fill_owned_managed_default_observed(&source,&ctx.source,&ctx.sha,&media,&cancel,|phase,a,b|{
                 if a%16==0||a==b{if phase=="copy"{let _=tx.send(Event::CopyProgress(a,b));}else{let _=tx.send(Event::Progress(a,b));}}
             },|row|preview.observe(row))?;
-            if report["no_op"]==true{return Ok(Outcome::Done("Aucun média compatible ajouté · bibliothèque et préférences intactes".into()))}
+            report["initial_import"]=serde_json::json!(true);
+            if report["no_op"]==true{return Ok(Outcome::FirstImportNoOp(report,"Aucun média compatible ajouté · bibliothèque et préférences intactes".into()))}
             let _=tx.send(Event::ImportPublished);
             let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&ctx.source,&cache,&[],&AtomicBool::new(false)))
                 .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
-            let message=format!("{} morceaux copiés et vérifiés · originaux conservés · ITL sauvegardé",report["added"]);
-            Ok(Outcome::FirstImportCommitted(path,message,preference))
+            let message=format!("{} morceaux copiés et vérifiés · {} élément(s) ignoré(s) · {} avertissement(s) · originaux conservés · ITL sauvegardé",report["added"],report["ignored_entries"],report["warning_count"]);
+            let warnings=(report["warning_count"].as_u64().unwrap_or(0)>0).then_some(report);
+            Ok(Outcome::FirstImportCommitted(path,message,preference,warnings))
         })
     }
     pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
@@ -1964,6 +2017,7 @@ impl qobject::LibraryController {
     }
     fn start_reference_import(mut self:Pin<&mut Self>,source:&QString,dest:&QString,preference:Option<(bool,PathBuf,String)>){
         if !self.as_mut().begin_import_preview(){return}
+        self.as_mut().set_native_media_review(q(""));
         let source=local_path(source);let default=dest.to_string().is_empty();let dest=local_path(dest);
         let active=self.rust().settings.last_catalog.as_ref().filter(|p|rockdock::itl_constructor::is_owned_empty(p)).cloned();
         self.start(move|cancel,tx|{
@@ -1980,7 +2034,8 @@ impl qobject::LibraryController {
             let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&dest,&cache,&[],&AtomicBool::new(false)))
                 .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
             let mode=if report["native_editable"]==true{"édition ITL native expérimentale".to_owned()}else{format!("lecture seule · {}",report["native_edit_warning"].as_str().unwrap_or("propriété non vérifiée"))};
-            Ok(Outcome::FirstImportCommitted(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"]),preference))
+            let warning_report=(report["scan"]["warning_count"].as_u64().unwrap_or(0)>0).then(||serde_json::json!({"mode":"native-reference","added":report["scan"]["imported"],"ignored_entries":report["scan"]["ignored"],"other_unscanned_files":report["scan"]["other_unscanned_files"],"warning_count":report["scan"]["warning_count"],"warnings":report["scan"]["warnings"],"omitted_metadata_fields":report["scan"]["omitted_metadata_fields"],"initial_import":true}));
+            Ok(Outcome::FirstImportCommitted(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"]),preference,warning_report))
         })
     }
     pub fn import_folder(mut self: Pin<&mut Self>, source: &QString, dest: &QString) {
@@ -2530,6 +2585,59 @@ impl qobject::LibraryController {
         match rockdock::catalog::artwork_data_uri(&path,&id.to_string()){
             Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_status(q(&e));q("")}
         }
+    }
+    pub fn file_text_eligible(&self,id:&QString)->bool{
+        !*self.direct_readonly()&&self.rust().path.as_ref().is_some_and(|path|rockdock::artwork_write::text_candidate(path,&id.to_string()))
+    }
+    pub fn discard_file_text_review(mut self:Pin<&mut Self>){
+        if *self.busy(){return}
+        self.as_mut().set_file_text_review(q(""));self.as_mut().set_file_text_result(q(""));
+    }
+    fn file_text_error(mut self:Pin<&mut Self>,message:&str){
+        self.as_mut().set_file_text_review(q(""));
+        self.as_mut().set_file_text_result(q(&serde_json::json!({"error":message}).to_string()));
+        self.as_mut().set_status(q(message));
+    }
+    fn file_text_context(&self,id:&QString,expected_catalog:&QString,patch:&QString)->Result<(PathBuf,String,Value),String>{
+        if *self.direct_readonly(){return Err("Balises physiques indisponibles pour les bibliothèques ITL.".into())}
+        let path=self.rust().path.as_ref().filter(|p|p.as_path()==local_path(expected_catalog).as_path()).ok_or("La bibliothèque a changé; recommencez l’aperçu.")?.clone();
+        let id=id.to_string();
+        if !rockdock::artwork_write::text_candidate(&path,&id){return Err("Fichier FLAC ou MP3 local ordinaire requis; bibliothèques ITL et copies organisées exclues.".into())}
+        let patch=patch.to_string();
+        if patch.len()>32*1024{return Err("Sélection de champs trop grande".into())}
+        let patch=serde_json::from_str::<Value>(&patch).map_err(|_|"Sélection de champs invalide")?;
+        Ok((path,id,patch))
+    }
+    pub fn preview_file_text(mut self:Pin<&mut Self>,id:&QString,patch:&QString,expected_catalog:&QString){
+        if *self.busy(){return}
+        self.as_mut().discard_file_text_review();
+        let (path,id,patch)=match self.file_text_context(id,expected_catalog,patch){
+            Ok(v)=>v,Err(e)=>{self.as_mut().file_text_error(&e);return}
+        };
+        self.start(move|cancel,_|{
+            Ok(match rockdock::artwork_write::reviewed_text_preview_cancellable(&path,&id,&patch,None,&cancel){
+                Ok(mut review)=>{review["requested_patch"]=patch;Outcome::FileTextPreview(path,review)},
+                Err(e)=>Outcome::FileTextFailed(path,e)
+            })
+        })
+    }
+    pub fn apply_file_text(mut self:Pin<&mut Self>,id:&QString,patch:&QString,expected_catalog:&QString,token:&QString,confirmed:bool){
+        if *self.busy()||!confirmed{return}
+        let (path,id,patch)=match self.file_text_context(id,expected_catalog,patch){
+            Ok(v)=>v,Err(e)=>{self.as_mut().file_text_error(&e);return}
+        };
+        let review:Value=serde_json::from_str(&self.file_text_review().to_string()).unwrap_or_default();
+        let token=token.to_string();
+        if token.is_empty()||review["token"].as_str()!=Some(token.as_str())||review["track_id"].as_str()!=Some(id.as_str())||
+            review["catalog"].as_str().map(Path::new)!=Some(path.as_path())||review["requested_patch"]!=patch{
+            self.as_mut().file_text_error("Aperçu périmé; aucune modification physique. Recalculez l’aperçu.");return
+        }
+        self.as_mut().discard_file_text_review();
+        self.start(move|cancel,_|{
+            Ok(match rockdock::artwork_write::reviewed_text_apply_cancellable(&path,&id,&patch,None,&token,true,&cancel){
+                Ok(report)=>Outcome::FileTextApplied(path,report),Err(e)=>Outcome::FileTextFailed(path,e)
+            })
+        })
     }
     pub fn discard_file_artwork_review(mut self:Pin<&mut Self>){
         self.as_mut().set_file_artwork_review(q(""));
@@ -3293,7 +3401,14 @@ impl qobject::LibraryController {
                         self.as_mut().set_append_report(q(&report.to_string()));
                         self.as_mut().set_status(q(&format!("{} ajout(s) ITL {} · {} anciennes références à vérifier · {} avertissements · originaux intacts{}",report["added"],if report["mode"]=="native-copy-organized"{"copiés et vérifiés"}else{"par référence"},report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
                     }
-                    Ok(Outcome::FirstImportCommitted(path,mut message,preference))=>{
+                    Ok(Outcome::NativeMediaReview(report))=>{
+                        self.as_mut().set_native_media_review(q(&report.to_string()));
+                        self.as_mut().set_status(q("Examen local terminé · aucune bibliothèque ni copie créée."));
+                    }
+                    Ok(Outcome::FirstImportNoOp(report,message))=>{
+                        self.as_mut().set_append_report(q(&report.to_string()));self.as_mut().set_status(q(&message));
+                    }
+                    Ok(Outcome::FirstImportCommitted(path,mut message,preference,warning_report))=>{
                         match path{
                             Ok(path)=>self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true),
                             Err(e)=>message+=&format!(" · index indisponible, rouvrez la bibliothèque : {e}"),
@@ -3304,6 +3419,7 @@ impl qobject::LibraryController {
                             if !self.as_mut().persist_settings(settings){message+=" · préférences non enregistrées";}
                         }
                         self.as_mut().set_status(q(&message));
+                        if let Some(report)=warning_report{self.as_mut().set_append_report(q(&report.to_string()));}
                     }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
@@ -3408,6 +3524,16 @@ impl qobject::LibraryController {
                             self.as_mut().set_status(q("Inspection locale terminée · aucun média ni ITL modifié"));
                         }
                     }
+                    Ok(Outcome::FileTextPreview(path,report))=>{
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_text_review(q(&report.to_string()));self.as_mut().set_status(q("Aperçu des balises vérifié · aucun fichier modifié."));}
+                    }
+                    Ok(Outcome::FileTextApplied(path,report))=>{
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_text_result(q(&report.to_string()));}
+                        self.as_mut().set_status(q(&if report["changed"]==true{format!("Balises du fichier original modifiées; audio vérifié, catalogue inchangé. Sauvegarde : {}",report["backup"].as_str().unwrap_or(""))}else{"Valeurs identiques; aucun fichier modifié.".into()}));
+                    }
+                    Ok(Outcome::FileTextFailed(path,e))=>{
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().file_text_error(&e);}
+                    }
                     Ok(Outcome::FileArtworkPreview(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_status(q("Aperçu du fichier original prêt; aucun média modifié."));}
                     }
@@ -3423,7 +3549,12 @@ impl qobject::LibraryController {
                             self.as_mut().open_catalog(&q(&path.to_string_lossy()))
                         }
                     }
-                    Err(e) => self.as_mut().set_status(q(&e)),
+                    Err(e) => {
+                        if e.starts_with("Native media selection refused:"){
+                            self.as_mut().set_native_media_review(q(&serde_json::json!({"blocked":true,"error":e}).to_string()));
+                            self.as_mut().set_status(q("Ajout ITL refusé · sélectionnez manuellement des médias compatibles · originaux intacts."));
+                        }else{self.as_mut().set_status(q(&e))}
+                    }
                 }
             }
             None => (),

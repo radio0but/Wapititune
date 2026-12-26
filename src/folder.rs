@@ -29,6 +29,24 @@ pub struct ScanResult {
     pub existing_changed:usize,
     pub existing_unverified:usize,
     pub warnings: Vec<Value>,
+    pub recognized_unsupported:MediaOmissions,
+    pub other_unscanned_files:usize,
+}
+/// Bounded exact URI examples plus complete count; examples are for review,
+/// not an authorized import subset. A suffix is only a recognized media hint.
+#[derive(Clone,Debug,Default,serde::Serialize)]
+pub struct MediaOmissions{
+    pub count:usize,
+    pub examples:Vec<Value>,
+}
+impl MediaOmissions{
+    pub(crate) fn record(&mut self,path:&Path,reason:&str){
+        self.count+=1;
+        if self.examples.len()<100{self.examples.push(json!({"uri":file_uri(path),"path":path.to_string_lossy(),"reason":reason}));}
+    }
+    pub(crate) fn refusal(&self)->String{
+        format!("Native media selection refused: {} recognized potential media file(s) are not supported by native import; no ITL or copies written. Review compatible files separately. Examples (up to 100): {}",self.count,json!(self.examples))
+    }
 }
 /// Local file identity and cheap change detector. This is not a content hash.
 #[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
@@ -114,6 +132,15 @@ fn supported(path: &Path) -> bool {
             | "spx"
     )
 }
+/// Recognized media-like suffixes the existing audio scanner does not
+/// ingest. MP4 alone is ambiguous; do not infer actual video/codec or DRM.
+pub(crate) fn recognized_unscanned_media(path:&Path)->bool{
+    !supported(path)&&matches!(path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+        "mp4"|"m4v"|"mov"|"mkv"|"avi"|"webm"|"ogv"|"mpg"|"mpeg"|"wmv"|"flv"|"3gp"|"mts"|"m2ts"|"vob"|"ts"|
+        "pdf"|"epub"|"ibooks"|"mobi"|"azw"|"azw3"|
+        "m4p"|"m4r"|"aa"|"aax"|"mp2"|"mpga"|"mka"|"dsf"|"dff"|"ra"|"rm")
+}
+const UNSCANNED_MEDIA_REASON:&str="Recognized media-like suffix is not supported by this native scanner; content not examined";
 fn file_uri(path: &Path) -> String {
     let mut result = String::from("file://localhost");
     use std::fmt::Write;
@@ -566,17 +593,22 @@ pub fn scan(
 pub fn scan_with_known(
     root:&Path,cancel:&AtomicBool,known:&HashMap<PathBuf,KnownMedia>,
     progress:impl FnMut(usize,usize),
-)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,known,progress,|_|Ok(()),false)}
+)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,known,progress,|_|Ok(()),false,None)}
 /// Observe accepted rows only after metadata, fingerprint and stable IDs have
 /// passed validation. Errors abort the scan; None is a successful terminal
 /// barrier before any caller may publish an authoritative library.
 pub fn scan_observed(
     root:&Path,cancel:&AtomicBool,progress:impl FnMut(usize,usize),
     observe:impl FnMut(Option<&Value>)->Result<(),String>,
-)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,&HashMap::new(),progress,observe,true)}
+)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,&HashMap::new(),progress,observe,true,None)}
+/// Bounded explicit review uses the parallel metadata scanner without
+/// imposing a second full scan on normal native imports.
+pub(crate) fn scan_native_review(root:&Path,cancel:&AtomicBool,progress:impl FnMut(usize,usize))->Result<ScanResult,String>{
+    scan_with_known_observed(root,cancel,&HashMap::new(),progress,|_|Ok(()),false,Some(1_000_000))
+}
 fn scan_with_known_observed(
     root:&Path,cancel:&AtomicBool,known:&HashMap<PathBuf,KnownMedia>,
-    mut progress:impl FnMut(usize,usize),mut observe:impl FnMut(Option<&Value>)->Result<(),String>,eager_first:bool,
+    mut progress:impl FnMut(usize,usize),mut observe:impl FnMut(Option<&Value>)->Result<(),String>,eager_first:bool,traversal_limit:Option<usize>,
 )->Result<ScanResult,String>{
     if fs::symlink_metadata(root)
         .map_err(|e| e.to_string())?
@@ -597,8 +629,10 @@ fn scan_with_known_observed(
     let mut stable_ids = HashSet::new();
     let mut tracks = Map::new();
     let mut warnings = Vec::new();
+    let mut recognized_unsupported=MediaOmissions::default();
+    let mut other_unscanned_files=0usize;
     let mut ignored = 0usize;
-    let mut inspected = 0usize;
+    let mut inspected = 0usize;let mut traversed=0usize;
     let mut existing=ExistingCounts::default();
     let workers=scan_workers();
     let mut batch=Vec::with_capacity(METADATA_BATCH);
@@ -620,7 +654,7 @@ fn scan_with_known_observed(
                     m.insert("Persistent ID".into(), json!(pid));
                     let row=Value::Object(m);observe(Some(&row))?;tracks.insert(id.to_string(),row);
                 }
-                Err(e) => warnings.push(json!({"path":item.path.to_string_lossy(),"reason":e})),
+                Err(e) => warnings.push(json!({"path":item.path.to_string_lossy(),"uri":file_uri(&item.path),"reason":e})),
             }
             progress(item.inspected, tracks.len());
             }
@@ -655,6 +689,8 @@ fn scan_with_known_observed(
         };
         let mut paths = Vec::new();
         for entry in entries {
+            if cancel.load(Ordering::Relaxed){return Err("Import annulé; aucun catalogue créé".into())}
+            if let Some(limit)=traversal_limit{traversed+=1;if traversed>limit{return Err("Compatibility review exceeded one million entries; choose a smaller folder".into())}}
             match entry {
                 Ok(e) => paths.push(e.path()),
                 Err(e) => {
@@ -687,10 +723,15 @@ fn scan_with_known_observed(
                 continue;
             }
             if !meta.is_file() || !supported(&path) {
+                if meta.is_file(){
+                    if recognized_unscanned_media(&path){recognized_unsupported.record(&path,UNSCANNED_MEDIA_REASON)}
+                    else{other_unscanned_files+=1}
+                }
                 ignored += 1;
                 continue;
             }
             inspected += 1;
+            if traversal_limit.is_some()&&inspected>100_000{return Err("Compatibility review exceeded 100000 audio candidates; choose a smaller folder".into())}
             let canonical=match path.canonicalize(){
                 Ok(p) if p.starts_with(&root)=>p,
                 _=>{flush!();warnings.push(json!({"path":path.to_string_lossy(),"reason":"File outside source root; skipped"}));continue}
@@ -730,7 +771,7 @@ fn scan_with_known_observed(
         imported,
         ignored,
         existing_unchanged:existing.unchanged,existing_changed:existing.changed,existing_unverified:existing.unverified,
-        warnings,
+        warnings,recognized_unsupported,other_unscanned_files,
     })
 }
 
@@ -1074,6 +1115,8 @@ pub fn scan_files_with_known(
     }
     let mut tracks = Map::new();
     let mut warnings = Vec::new();
+    let mut recognized_unsupported=MediaOmissions::default();
+    let mut other_unscanned_files=0usize;
     let mut ignored = 0usize;
     let mut seen = HashSet::new();
     let mut existing=ExistingCounts::default();
@@ -1085,6 +1128,10 @@ pub fn scan_files_with_known(
         let item: Result<Option<Map<String, Value>>, String> = (|| {
             let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
             if !meta.is_file() || meta.file_type().is_symlink() || !supported(path) {
+                if meta.is_file()&&!meta.file_type().is_symlink(){
+                    if recognized_unscanned_media(path){recognized_unsupported.record(path,UNSCANNED_MEDIA_REASON)}
+                    else{other_unscanned_files+=1}
+                }
                 return Err("Not a supported regular audio file".into());
             }
             let canonical = path.canonicalize().map_err(|e| e.to_string())?;
@@ -1112,7 +1159,7 @@ pub fn scan_files_with_known(
                 tracks.insert((tracks.len() + 1).to_string(), Value::Object(raw));
             }
             Ok(None) => ignored += 1,
-            Err(reason) => warnings.push(json!({"path":path.to_string_lossy(),"reason":reason})),
+            Err(reason) => warnings.push(json!({"path":path.to_string_lossy(),"uri":file_uri(path),"reason":reason})),
         }
         progress(i + 1, tracks.len());
     }
@@ -1127,7 +1174,7 @@ pub fn scan_files_with_known(
         imported,
         ignored,
         existing_unchanged:existing.unchanged,existing_changed:existing.changed,existing_unverified:existing.unverified,
-        warnings,
+        warnings,recognized_unsupported,other_unscanned_files,
     })
 }
 
@@ -1428,16 +1475,31 @@ mod managed_append_transaction_tests {
 /// leave the canonical root of a dropped directory. The actual metadata scan
 /// and atomic append/copy happen only after the explicit drop.
 pub fn expand_dropped_paths(paths:&[PathBuf],cancel:&AtomicBool)->Result<Vec<PathBuf>,String>{
+    Ok(expand_paths(paths,cancel,false)?.files)
+}
+pub(crate) struct ExpandedNativeSelection{pub files:Vec<PathBuf>,pub recognized_unsupported:MediaOmissions,pub other_unscanned_files:usize}
+/// Same bounded selection traversal, but refuse even one recognized media
+/// suffix that would otherwise be filtered before the native validator.
+pub(crate) fn expand_native_paths(paths:&[PathBuf],cancel:&AtomicBool)->Result<ExpandedNativeSelection,String>{
+    let expanded=expand_paths(paths,cancel,true)?;
+    if expanded.recognized_unsupported.count>0{return Err(expanded.recognized_unsupported.refusal())}
+    if expanded.files.is_empty(){return Err("No supported audio in selected folders".into())}
+    Ok(expanded)
+}
+pub(crate) fn expand_native_preview(paths:&[PathBuf],cancel:&AtomicBool)->Result<ExpandedNativeSelection,String>{expand_paths(paths,cancel,true)}
+fn expand_paths(paths:&[PathBuf],cancel:&AtomicBool,native:bool)->Result<ExpandedNativeSelection,String>{
     if paths.is_empty()||paths.len()>1000{return Err("Drop 1–1000 local audio files or folders".into())}
     let mut todo=Vec::new();let mut files=Vec::new();let mut dirs=HashSet::new();
-    let mut count=0usize;
+    let mut count=0usize;let mut recognized_unsupported=MediaOmissions::default();let mut other_unscanned_files=0usize;
     for path in paths{
+        if cancel.load(Ordering::Relaxed){return Err("Import annulé".into())}
         if !path.is_absolute(){return Err("Only absolute local paths can be dropped".into())}
         let meta=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
         if meta.file_type().is_symlink(){return Err("Choose the actual file or folder, not a symbolic link".into())}
         let canonical=path.canonicalize().map_err(|e|e.to_string())?;
         if meta.is_dir(){todo.push((canonical.clone(),canonical))}
         else if meta.is_file()&&supported(path){files.push(canonical)}
+        else if native&&meta.is_file()&&recognized_unscanned_media(path){recognized_unsupported.record(&canonical,UNSCANNED_MEDIA_REASON)}
         else{return Err("A dropped item is not an audio file or folder".into())}
     }
     while let Some((dir,root))=todo.pop(){
@@ -1460,12 +1522,16 @@ pub fn expand_dropped_paths(paths:&[PathBuf],cancel:&AtomicBool)->Result<Vec<Pat
             if !canonical.starts_with(&root){continue}
             if meta.is_dir(){todo.push((canonical,root.clone()))}
             else if meta.is_file()&&supported(&path){files.push(canonical);}
+            else if meta.is_file()&&native{
+                if recognized_unscanned_media(&path){recognized_unsupported.record(&canonical,UNSCANNED_MEDIA_REASON)}
+                else{other_unscanned_files+=1}
+            }
             if files.len()>100_000{return Err("Dropped selection exceeds 100000 audio files".into())}
         }
     }
     files.sort();files.dedup();
-    if files.is_empty(){return Err("No supported audio in dropped folders".into())}
-    Ok(files)
+    if files.is_empty()&&!native{return Err("No supported audio in dropped folders".into())}
+    Ok(ExpandedNativeSelection{files,recognized_unsupported,other_unscanned_files})
 }
 
 #[cfg(test)]

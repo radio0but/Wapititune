@@ -181,7 +181,7 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
     if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
     let maps=crate::media_map::parse_rules(rules)?;
     let source_hash=format!("{:x}",Sha256::digest(&raw));
-    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v4\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
+    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v5\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
     let key=format!("{:x}",hash.finalize());
     match std::fs::DirBuilder::new().mode(0o700).create(cache){
         Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string())

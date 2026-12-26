@@ -93,7 +93,7 @@ fn matching(entries:&[Vec<u8>],field:&str)->Result<Vec<usize>,String>{
         Ok(_)=>None,Err(e)=>Some(Err(e))
     }).collect()
 }
-fn validate_patch(patch:&Value)->Result<BTreeMap<String,String>,String>{
+pub(super) fn validate_patch(patch:&Value)->Result<BTreeMap<String,String>,String>{
     let object=patch.as_object().filter(|m|!m.is_empty()&&m.len()<=FIELDS.len()).ok_or("Choose one or more supported text fields")?;
     let mut result=BTreeMap::new();
     for(k,v)in object{

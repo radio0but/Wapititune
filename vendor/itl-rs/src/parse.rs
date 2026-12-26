@@ -357,6 +357,22 @@ fn parse_msdh(cursor: &mut Cursor, msdh_start: usize, library: &mut ParsedLibrar
     Ok(())
 }
 
+/// A smaller declared count must not silently discard a remaining known
+/// sibling record. Only a correctly framed record of the expected kind at
+/// the next byte proves an undercount; retain prior handling of zero padding
+/// and unknown optional tails.
+fn reject_known_undercount(cursor:&Cursor,end:usize,signature:&[u8;4],min_header:usize,what:&str)->Result<()> {
+    let end=end.min(cursor.data.len());
+    let pos=cursor.pos();
+    if end.saturating_sub(pos)<min_header||cursor.data.get(pos..pos+4)!=Some(signature){return Ok(())}
+    let header=u32::from_le_bytes(cursor.data[pos+4..pos+8].try_into().unwrap()) as usize;
+    let total=u32::from_le_bytes(cursor.data[pos+8..pos+12].try_into().unwrap()) as usize;
+    if header>=min_header&&total>=header&&total<=end-pos{
+        return Err(ItlError::Parse{offset:pos,message:format!("declared {what} count too small; additional known record remains")});
+    }
+    Ok(())
+}
+
 fn parse_msdh_content(
     cursor: &mut Cursor,
     msdh_header_bytes: Vec<u8>,
@@ -403,6 +419,7 @@ fn parse_msdh_content(
                 let album = parse_album_item(cursor)?;
                 library.albums.push(album);
             }
+            reject_known_undercount(cursor,content_end,b"miah",16,"album")?;
             let end_idx = library.albums.len();
             library.section_order.push(SectionRef::Msdh {
                 raw_header: msdh_header_bytes,
@@ -431,6 +448,7 @@ fn parse_msdh_content(
                 let artist = parse_artist_item(cursor)?;
                 library.artists.push(artist);
             }
+            reject_known_undercount(cursor,content_end,b"miih",16,"artist")?;
             let end_idx = library.artists.len();
             library.section_order.push(SectionRef::Msdh {
                 raw_header: msdh_header_bytes,
@@ -459,6 +477,7 @@ fn parse_msdh_content(
                 let track = parse_track_item(cursor)?;
                 library.tracks.push(track);
             }
+            reject_known_undercount(cursor,content_end,b"mith",16,"track")?;
             let end_idx = library.tracks.len();
             library.section_order.push(SectionRef::Msdh {
                 raw_header: msdh_header_bytes,
@@ -612,6 +631,7 @@ pub(crate) fn parse_track_item(cursor: &mut Cursor) -> Result<Track> {
         }
     }
 
+    reject_known_undercount(cursor,item_end,b"mhoh",24,"metadata field")?;
     if cursor.pos() < item_end && item_end <= cursor.data.len() {
         cursor.set_pos(item_end);
     }
@@ -681,6 +701,7 @@ pub(crate) fn parse_album_item(cursor: &mut Cursor) -> Result<Album> {
         }
     }
 
+    reject_known_undercount(cursor,item_end,b"mhoh",24,"metadata field")?;
     if cursor.pos() < item_end && item_end <= cursor.data.len() {
         cursor.set_pos(item_end);
     }
@@ -717,6 +738,7 @@ pub(crate) fn parse_artist_item(cursor: &mut Cursor) -> Result<Artist> {
         }
     }
 
+    reject_known_undercount(cursor,item_end,b"mhoh",24,"metadata field")?;
     if cursor.pos() < item_end && item_end <= cursor.data.len() {
         cursor.set_pos(item_end);
     }

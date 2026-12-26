@@ -15,7 +15,7 @@ Supply one JSON file describing only fields to set (not clear):
 {"Name":"New fictional title","Artist":"Fictional artist","Album":"Fictional album","Album Artist":"Fictional ensemble","Genre":"Rock","Track Number":3,"Year":2020}
 ```
 
-From an independent local catalogue with an ordinary canonical FLAC source:
+From an independent local catalogue with an ordinary canonical FLAC source, use the separate explicit Get Info file-tag review (fields unchecked initially), or:
 
 ```sh
 rockdock flac-file-tags-preview /absolute/library.sqlite 1 /absolute/fields.json -
@@ -58,7 +58,7 @@ move, library metadata update, delete, synchronization or write to a device.
 - Exactly one existing valid VorbisComment block is required; malformed block
   structure, leading ID3, unsupported file formats, unsafe metadata, protected
   media or unsafe source/backup identities are refused.
-- MP3 physical text metadata is **not implemented** by this operation.
+- MP3 physical text metadata requires the separate strict ID3v2.3/v2.4 profile (see MP3_FILE_TEXT_TAGS.md); the GUI dispatches the same review by authoritative local path, not a guessed format.
   Existing MP3/FLAC artwork operation and export-to-new-copy tagging remain
   distinct. Do not claim broad ID3 editing or device compatibility.
 - Verification is on fabricated silent FLAC samples and adversarial synthetic

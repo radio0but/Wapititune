@@ -492,3 +492,55 @@ fn historical_migration_review_mixed_paths_source_preserved(){
     assert!(itl::historical_mapping_open(index,&cache,chosen,valid["token"].as_str().unwrap(),&cancel,|_,_|{}).is_err());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn supported_itl_rejects_partial_structure_without_publishing_index(){
+    use std::{io::Read,path::Path,sync::atomic::AtomicBool};
+    let d=std::env::temp_dir().join(format!("wapititune-itl-structural-review-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let source=fixture_1210();
+    let mut inner=vec![];
+    flate2::read::ZlibDecoder::new(&source[144..]).read_to_end(&mut inner).unwrap();
+    let cut=u32::from_le_bytes(inner[8..12].try_into().unwrap()) as usize;
+    let envelope=|raw:&[u8],declared:u32|{
+        let mut z=ZlibEncoder::new(Vec::new(),Compression::default());z.write_all(raw).unwrap();let payload=z.finish().unwrap();
+        let mut out=source[..144].to_vec();out[8..12].copy_from_slice(&((144+payload.len())as u32).to_be_bytes());out[48..52].copy_from_slice(&declared.to_be_bytes());out.extend(payload);out
+    };
+    let change=|pos:usize,n:u32|{let mut raw=inner.clone();raw[pos..pos+4].copy_from_slice(&n.to_le_bytes());envelope(&raw,2)};
+    let cases=[
+        ("empty_zlib",envelope(&[],2)),
+        ("empty_zlib_zero_declared",envelope(&[],0)),
+        ("section_cut",envelope(&inner[..cut],2)),
+        ("section_cut_adjusted_count",envelope(&inner[..cut],1)),
+        ("outer_count_low",envelope(&inner,1)),
+        ("outer_count_high",envelope(&inner,3)),
+        ("track_master_count_low",change(96+8,1)),
+        ("track_master_count_zero",change(96+8,0)),
+        ("track_metadata_count_low",change(96+92+12,1)),
+        ("track_metadata_count_zero",change(96+92+12,0)),
+    ];
+    let cancel=AtomicBool::new(false);
+    for (name,raw) in cases{
+        let p=d.join(format!("{name}.itl"));let cache=d.join(format!("{name}-cache"));let dest=d.join(format!("{name}.sqlite"));
+        fs::write(&p,&raw).unwrap();
+        assert!(rockdock::itl::probe(&p).is_err(),"{name} accepted by probe");
+        assert!(rockdock::itl::direct_index(&p,&cache,&[],&cancel).is_err(),"{name} accepted by direct");
+        assert!(rockdock::itl::import_experimental(&p).is_err(),"{name} accepted by import");
+        // Actual CLI import must not publish a partial index.
+        let out=std::process::Command::new(env!("CARGO_BIN_EXE_rockdock")).arg("import-itl-experimental").arg(&p).arg(&dest).output().unwrap();
+        assert!(!out.status.success()&&!dest.exists(),"{name} unexpected CLI index");
+        assert!(!cache.exists()||fs::read_dir(&cache).unwrap().count()==0,"{name} unexpected derived index");
+        assert_eq!(fs::read(&p).unwrap(),raw);
+    }
+    // Structurally complete empty library remains browsable. A version
+    // header is not authority by itself, and zero counts are not corruption.
+    let blank=envelope(&[msdh(1,master(b"mlth",0)),msdh(2,master(b"mlph",0))].concat(),2);
+    let p=d.join("valid-empty.itl");fs::write(&p,&blank).unwrap();
+    let info=rockdock::itl::probe(&p).unwrap();assert_eq!(info["tracks"],0);assert_eq!(info["playlists"],0);
+    let index=rockdock::itl::direct_index(&p,&d.join("valid-empty-cache"),&[],&cancel).unwrap();
+    assert!(Path::new(index["catalog"].as_str().unwrap()).is_file());assert_eq!(fs::read(&p).unwrap(),blank);
+    // Existing permitted padding and valid source metadata remain readable.
+    let original=d.join("valid.itl");fs::write(&original,&source).unwrap();assert_eq!(rockdock::itl::probe(&original).unwrap()["tracks"],3);
+    let mut padded=inner.clone();padded.extend([0;3]);let pad=envelope(&padded,2);let p=d.join("valid-padding.itl");fs::write(&p,&pad).unwrap();assert_eq!(rockdock::itl::probe(&p).unwrap()["tracks"],3);
+    fs::remove_dir_all(d).unwrap();
+}

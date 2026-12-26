@@ -92,3 +92,55 @@ File tab click observed PCM 22.05kHz, two channels, 16 bits and duration without
 changing the absent stored native channel field, ITL or media bytes. Protected
 and remote references refused. The separate native AAC append test preserved
 combined and dedicated views and independent native Music/Audiobooks lists.
+
+### Mixed native-source compatibility review
+
+The previously verified sixth checkpoint could write a new ITL from a
+folder containing generated WAV + M4V + PDF + a text sidecar, reporting one
+imported, three ignored and no warnings. That was a real synthetic CLI
+reproduction, not a partial codec claim: the ordinary recursive audio scanner
+filtered video/document suffixes before the strict native profile validator.
+A managed/drop-folder expansion could similarly omit them.
+
+The native paths now distinguish recognized **potential media** suffixes
+that the audio scanner does not examine from ordinary other unscanned
+files. Every such regular local media-like file blocks native initial
+reference/managed import and reference/managed append before publishing an
+ITL or copy; explicit dropped files and nested dropped folders share that
+guard. The error lists the total and up to 100 exact URI/path examples.
+An ordinary sidecar remains ignored, and an unreadable/invalid audio file
+retains the established scanner warning behavior instead of newly blocking
+all healthy audio. Warning and ignored counts, bounded warning examples
+and omitted metadata fields are surfaced rather than claiming full import.
+The original strict native M4B/MP4 profile guard remains in place.
+
+The new explicit `preview-native-media SOURCE [SOURCE…]` command and
+“Vérifier la compatibilité des sources…” action in the initial/native
+append confirmation run the existing metadata scanner and native profile
+classifier without an ITL destination, copy staging, selection rewrite or
+automatic import. Reports show separately:
+
+- regular files whose scanned properties fit the implemented native
+  reference profile (not a guarantee of compatibility with a specific
+  existing native graph, future source state, or physical device);
+- recognized potential media not examined by the audio scanner (e.g.
+  video/document/MP4 suffix; suffix is not proof of actual content/codec);
+- examined media rejected by the strict native profile/field rules;
+- scanner warnings including malformed audio, and other unscanned files.
+
+Review examples are limited to 100 exact URIs and display paths per group;
+counts reflect entries actually examined. Folder preview is bounded to one
+million traversed entries and 100,000 audio candidates; smaller selections
+are required if a limit is exceeded. No automatic extra full metadata scan
+is added to ordinary import; explicit preview can itself take time. A
+normal import revalidates the chosen files as before. Users may instead
+manually choose the compatible files or a different folder. No subset is
+automatically applied, and generalized native video/PDF writing remains
+disabled. Ordinary local/legacy nonnative scanning retains its prior
+behavior.
+
+Synthetic regression includes initial reference/managed fill, native
+reference/managed append, explicit mixed drop and recursive folders,
+legacy scan, bounded path reports, a suffix-only M4B negative, cancellation,
+and source/ITL/ownership byte preservation. The actual Qt smoke uses only
+generated silence/color frames and a synthetic PDF signature.

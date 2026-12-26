@@ -91,6 +91,25 @@ impl ItlFile {
         let payload = &raw[ENVELOPE_LENGTH..];
         let decompressed = crypto::decrypt_payload(payload, header.max_crypt_size())?;
         let library = parse::parse_inner(&decompressed)?;
+        // RockDock's verified 12.10.11.2 envelope identifies the number
+        // of msdh sections. A valid zlib checksum alone cannot establish
+        // that a partial logical library has all of its primary datasets.
+        // Other header versions remain diagnostic-only at the application.
+        if header.version() == "12.10.11.2" {
+            let mut count=0usize;
+            let mut tracks=false;
+            let mut playlists=false;
+            for section in &library.section_order {
+                if let parse::SectionRef::Msdh{subtype,content,..}=section {
+                    count+=1;
+                    tracks|=*subtype==1&&matches!(content,parse::MsdhContent::TrackList{..});
+                    playlists|=*subtype==2&&matches!(content,parse::MsdhContent::PlaylistList{..});
+                }
+            }
+            if count!=header.msdh_count() as usize||!tracks||!playlists {
+                return Err(ItlError::Parse{offset:0,message:"Incomplete ITL structure: declared section count or mandatory track/playlist dataset missing; use an intact copied library".into()});
+            }
+        }
         Ok(Self {
             header,
             library,
