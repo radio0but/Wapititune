@@ -1725,19 +1725,25 @@ ApplicationWindow {
     Timer { id: debounce; interval: 120; repeat: false; onTriggered: backend.search(searchBox.text) }
     Timer{
         id:itlCreateSmoke;interval:200;repeat:true
-        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="itl-create"
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="itl-create"||backend.smokeCaptureMode==="itl-oobe-default")
         property int phase:0
         property int attempts:0
         property var scenario:({})
         onTriggered:{
             if(++attempts>150){stop();Qt.exit(246);return}
             if(phase===0){
-                if(!libraryChooser.opened)return
-                if(backend.catalog.length||root.recentLibraryRows.length){Qt.exit(247);return}
+                if(backend.smokeCaptureMode==="itl-oobe-default"){
+                    if(backend.busy||!root.initialOwnedEmpty)return
+                }else{
+                    if(!libraryChooser.opened)return
+                    if(backend.catalog.length||root.recentLibraryRows.length){Qt.exit(247);return}
+                    libraryChooser.close()
+                }
                 scenario=JSON.parse(backend.smokeFolderChoice())
-                libraryChooser.close();root.chosenSource=scenario.source;experimentalItlWarning.open();phase=1
+                root.chosenSource=scenario.source;experimentalItlWarning.open();phase=1
             }else if(phase===1&&experimentalItlWarning.opened){
-                experimentalItlWarning.close();phase=2;backend.createItlFromFolder(scenario.source,scenario.dest)
+                if(scenario.useDefault===true&&experimentalItlWarning.defaultLocation.path!==scenario.dest){Qt.exit(249);return}
+                experimentalItlWarning.close();phase=2;backend.createItlFromFolder(scenario.source,scenario.useDefault===true?"":scenario.dest)
             }else if(phase===2&&!backend.busy){
                 if(!backend.directReadonly||root.trackRows.length!==scenario.expected){backend.smokeLog("ITL create status: "+backend.status);Qt.exit(248);return}
                 stop();root.endSmoke()
@@ -1904,7 +1910,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode.indexOf("direct-itl")===0){
@@ -2949,11 +2955,23 @@ ApplicationWindow {
     }
     Dialog{
         id:experimentalItlWarning;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-32)
-        title:"Créer une bibliothèque ITL expérimentale"
-        standardButtons:Dialog.Ok|Dialog.Cancel
-        Label{width:experimentalItlWarning.availableWidth;wrapMode:Text.WordWrap
-            text:"Le dossier sera analysé en entier, en lecture seule. Choisissez un nouveau fichier .itl dans un dossier séparé. Aucun média ne sera copié ou modifié. Ce constructeur 12.10.11.2 est encore expérimental : lecture directe et métadonnées principales, pas de modification ou synchronisation; les formats non vérifiés peuvent bloquer la création."}
-        onAccepted:experimentalItlDest.open()
+        title:"Créer une bibliothèque Wapititune"
+        property var defaultLocation:({})
+        onOpened:defaultLocation=JSON.parse(backend.defaultItlLocation())
+        ColumnLayout{
+            width:experimentalItlWarning.availableWidth
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Votre musique reste à son emplacement actuel. Wapititune crée automatiquement sa bibliothèque ITL dans votre dossier Musique."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;font.bold:true;text:experimentalItlWarning.defaultLocation.path||experimentalItlWarning.defaultLocation.error||""}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.defaultLocation.exists&&!experimentalItlWarning.defaultLocation.fillable?"Cette bibliothèque existe déjà. Ouvrez-la ou choisissez un autre emplacement.":"Le scan est en lecture seule. Les formats non vérifiés sont signalés ; édition ITL et synchronisation restent expérimentales et désactivées."}
+            RowLayout{
+                Layout.fillWidth:true
+                Button{text:"Annuler";onClicked:experimentalItlWarning.close()}
+                Button{text:"Autre emplacement…";onClicked:{experimentalItlWarning.close();experimentalItlDest.open()}}
+                Item{Layout.fillWidth:true}
+                Button{text:"Ouvrir";visible:experimentalItlWarning.defaultLocation.exists===true&&!experimentalItlWarning.defaultLocation.fillable;onClicked:{experimentalItlWarning.close();backend.openCatalog(experimentalItlWarning.defaultLocation.path)}}
+                Button{text:"Importer";highlighted:true;visible:experimentalItlWarning.defaultLocation.exists!==true||experimentalItlWarning.defaultLocation.fillable===true;enabled:!!experimentalItlWarning.defaultLocation.path;onClicked:{experimentalItlWarning.close();backend.createItlFromFolder(root.chosenSource,"");root.deviceView=false}}
+            }
+        }
     }
     FileDialog{
         id:experimentalItlDest
@@ -3139,6 +3157,11 @@ ApplicationWindow {
         title: "Ouvrir une bibliothèque Wapititune"
         nameFilters: ["Bibliothèques iTunes / Wapititune (*.itl *.ITL *.sqlite *.db)", "Tous les fichiers (*)"]
         onAccepted: { backend.openCatalog(selectedFile.toString()); root.deviceView = false }
+    }
+    readonly property bool initialOwnedEmpty: {
+        if(!backend.directReadonly||!backend.catalog.length||root.trackRows.length!==0)return false
+        const v=JSON.parse(backend.defaultItlLocation())
+        return v.fillable===true&&v.active===true
     }
     property string directItlSource:""
     Connections{
@@ -3524,7 +3547,7 @@ ApplicationWindow {
             }
             MenuSeparator {}
             Action {text:"Ajouter des fichiers à la bibliothèque…";shortcut:"Ctrl+O";enabled:!backend.busy&&backend.catalog.length>0;onTriggered:appendFilePicker.open()}
-            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!backend.busy;onTriggered:if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
+            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!backend.busy&&(!backend.directReadonly||root.initialOwnedEmpty);onTriggered:if(root.initialOwnedEmpty)experimentalItlSource.open();else if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
             Menu {
                 title:"Bibliothèque";width:380
                 Action {text:"Changer de bibliothèque…";enabled:!backend.busy;onTriggered:libraryChooser.open()}
@@ -3764,6 +3787,7 @@ ApplicationWindow {
                     Button{text:"Actualiser";visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
                     Button{text:"Lire";visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
                     ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?"Afficher comme morceaux":"Afficher comme liste avec pochettes";onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
+                    Button{visible:root.initialOwnedEmpty;text:"Ajouter votre musique…";highlighted:true;enabled:!backend.busy;onClicked:experimentalItlSource.open()}
                     Label { visible:backend.experimentalItl;text:backend.directReadonly?"ITL DIRECT · LECTURE SEULE":"ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE";font.bold:true;color:root.palette.mid }
                 }
                 RowLayout {

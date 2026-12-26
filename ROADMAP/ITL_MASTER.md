@@ -244,3 +244,28 @@ semantics, independent native edit/save/reopen on the new graph across
 formats, large actual iTunes and historic ITL, crash recovery and backups,
 no-copy migration and full bidirectional device acceptance. The current
 explicit experimental file cannot replace the user's old master automatically.
+
+
+## Default first-run library
+
+Normal fresh startup resolves XDG Music (including localized names), creates
+the Wapititune management directory and new empty independent ITL, and opens
+it directly. An existing default is opened, not overwritten. The first import
+is limited to the identified empty Wapititune candidate; a marker binds the
+empty file hash and persistent ID. A generated populated candidate gets the
+same library ID. The Linux atomic exchange retains the displaced empty ITL
+as a separate hidden backup. Cancellation before exchange preserves the empty
+library, and a changed/non-owned file is refused. An unknown or ambiguous
+failure preserves files rather than silently deleting a potential original.
+The ordinary populated ITL remains read-only; this is not general in-place
+binary writing.
+
+Verified using actual Qt entry point with a completely isolated HOME,
+localized XDG Musique and eight fabricated silent media files inside that
+directory: first startup created the empty ITL; the initial import left
+all eight media SHA-256 hashes unchanged; 0-track original and 8-track
+result have exactly the same library PID and are both independently readable.
+No physical desktop or real media collection was used. The genuine isolated
+iTunes Shift-launch attempt displayed its normal library (the modifier did
+not take effect under Wine); alternate chooser visual equivalence is not
+claimed.

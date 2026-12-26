@@ -19,7 +19,7 @@ pub struct TrackSpec{
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct PlaylistSpec{pub name:String,pub persistent_id:Option<String>,pub members:Vec<u32>}
 #[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct LibrarySpec{pub name:String,pub management_uri:String,pub tracks:Vec<TrackSpec>,#[serde(default)]pub playlists:Vec<PlaylistSpec>}
+pub struct LibrarySpec{pub name:String,#[serde(default)]pub library_persistent_id:Option<String>,pub management_uri:String,pub tracks:Vec<TrackSpec>,#[serde(default)]pub playlists:Vec<PlaylistSpec>}
 #[derive(Clone,Copy)]
 struct Format{kind:&'static str,code:[u8;4],tag:u32,flags:u32,aac:bool}
 fn format(s:&str)->Option<Format>{
@@ -112,7 +112,7 @@ pub fn build_candidate(spec:&LibrarySpec)->Result<(Vec<u8>,Value),String>{
         if [&t.name,&t.artist,&t.album,&t.album_artist,&t.genre,&t.composer,&t.comments,&t.location,&t.native_path].iter().any(|v|v.len()>16_384){return Err("Metadata field exceeds limit".into())}
         assigned.push(pids.reserve(t.persistent_id.as_deref())?);
     }
-    let library_pid=pids.create()?;
+    let library_pid=pids.reserve(spec.library_persistent_id.as_deref())?;
     let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
     let mut numeric=150u32;let mut next=||{numeric+=1;numeric};
     let mut track_ids=HashMap::new();for t in &spec.tracks{track_ids.insert(t.source_id,next());}
@@ -196,12 +196,18 @@ pub fn write_new_candidate_cancellable(spec:&LibrarySpec,dest:&Path,cancel:&std:
 // Verify independently parsed identities, source references, names and every
 // occurrence before publishing. Unknown metadata is never silently treated as
 // verified. No filesystem access to media is necessary.
+fn same_reference(parsed:&Value,expected:&str)->bool{
+    let Some(actual)=parsed.as_str()else{return false};
+    actual==expected||match (crate::catalog::decode_local_file_uri(actual),crate::catalog::decode_local_file_uri(expected)){
+        (Ok(a),Ok(b))=>a==b,_=>false
+    }
+}
 fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<(),String>{
     if parsed["Library Persistent ID"]!=report["library_persistent_id"] || parsed["Tracks"].as_object().map(|t|t.len())!=Some(spec.tracks.len()){return Err("Candidate library identity/count differs".into())}
     for (t,r) in spec.tracks.iter().zip(report["tracks"].as_array().ok_or("Missing track report")?){
         let id=r["track_id"].as_u64().ok_or("Missing generated track ID")?.to_string();
         let row=&parsed["Tracks"][&id];
-        if row["Persistent ID"]!=r["persistent_id"]||row["Location"]!=t.location||row["Name"]!=t.name||row["Size"]!=t.size||row["Total Time"]!=t.duration {
+        if row["Persistent ID"]!=r["persistent_id"]||!same_reference(&row["Location"],&t.location)||row["Name"]!=t.name||row["Size"]!=t.size||row["Total Time"]!=t.duration {
             return Err(format!("Read-back track identity/location/name/size/duration differs (source ID {})",t.source_id))
         }
     }
@@ -214,13 +220,19 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
 }
 
 /// Folder scan to a new, experimental ITL, preserving external references.
-pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
+pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    scan_to_new_itl_inner(source,dest,None,false,cancel,progress)
+}
+fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owned_empty:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
     use std::sync::atomic::Ordering;
     if dest.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("Choose a new .itl file".into())}
     if fs::symlink_metadata(dest).is_ok(){return Err("Choose a new file; existing library will not be overwritten".into())}
     let parent=dest.parent().ok_or("Missing ITL destination folder")?.canonicalize().map_err(|e|e.to_string())?;
     let source=source.canonicalize().map_err(|e|e.to_string())?;
-    if source.starts_with(&parent)||parent.starts_with(&source){return Err("Choose a separate management folder outside the music folder".into())}
+    if source.starts_with(&parent){return Err("Choose music outside the management directory".into())}
+    if !owned_empty && parent.starts_with(&source) && fs::read_dir(&parent).map_err(|e|e.to_string())?.next().is_some(){
+        return Err("When scanning the parent music directory, the new management directory must be empty".into())
+    }
     let scan=crate::folder::scan(&source,cancel,|a,b|progress(a,b))?;
     if cancel.load(Ordering::Relaxed){return Err("Scan cancelled; no ITL created".into())}
     let rows=scan.library["Tracks"].as_object().ok_or("Missing scanned tracks")?;
@@ -262,8 +274,125 @@ pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::Atomic
     if !counts.is_empty(){return Err(format!("{} tracks scanned; no ITL written because these formats/fields are unverified: {}",scan.imported,json!(counts)))}
     if tracks.is_empty(){return Err("No recognized media; no ITL created".into())}
     let management_uri=format!("{}/",crate::media_map::uri(&parent).replacen("file:///","file://localhost/",1).trim_end_matches('/'));
-    let spec=LibrarySpec{name:dest.file_stem().and_then(|v|v.to_str()).unwrap_or("Wapititune Preview").into(),management_uri,tracks,playlists:vec![]};
+    let spec=LibrarySpec{name:if owned_empty{"Wapititune Library".into()}else{dest.file_stem().and_then(|v|v.to_str()).unwrap_or("Wapititune Preview").into()},library_persistent_id:library_pid,management_uri,tracks,playlists:vec![]};
     let mut report=write_new_candidate_cancellable(&spec,dest,cancel)?;
     report["scan"]=json!({"imported":scan.imported,"ignored":scan.ignored,"warning_count":scan.warnings.len(),"omitted_metadata_fields":omitted_fields,"complete_metadata_fidelity":false});
     Ok(report)
+}
+
+
+/// Default OOBE path. Create the directory only after confirmation; if the
+/// operation fails remove only empty directories that this operation created.
+pub fn scan_to_default_itl(source:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<(std::path::PathBuf,Value),String>{
+    let dest=crate::itunes_folder::default_itl_path()?;
+    if is_owned_empty(&dest){fill_owned_default(source,&dest,cancel,progress).map(|v|(dest,v))}
+    else{scan_to_default_path(source,&dest,cancel,progress).map(|v|(dest,v))}
+}
+pub fn scan_to_default_path(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    if cancel.load(Ordering::Relaxed){return Err("Scan cancelled; no folder created".into())}
+    let folder=dest.parent().ok_or("Missing default folder")?;
+    if fs::symlink_metadata(dest).is_ok(){return Err("Existing default library; open it or choose another location".into())}
+    let mut created=Vec::new();
+    let result=(||{
+        prepare_default_folder(folder,&mut created)?;
+        scan_to_new_itl(source,dest,cancel,progress)
+    })();
+    if result.is_err()&&!dest.exists(){for p in created.iter().rev(){let _=fs::remove_dir(p);}}
+    result
+}
+
+
+fn prepare_default_folder(folder:&Path,created:&mut Vec<std::path::PathBuf>)->Result<(),String>{
+    let mut missing=Vec::new();let mut current=folder;
+    loop{
+        match fs::symlink_metadata(current){
+            Ok(m) if m.is_dir()&&!m.file_type().is_symlink()=>break,
+            Ok(_)=>return Err("Default management path is not a real directory".into()),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{missing.push(current.to_owned());current=current.parent().ok_or("Invalid default directory")?;},
+            Err(e)=>return Err(e.to_string())
+        }
+    }
+    for p in missing.into_iter().rev(){
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&p).map_err(|e|e.to_string())?;
+        created.push(p);
+    }
+    Ok(())
+}
+fn marker(dest:&Path)->std::path::PathBuf{dest.with_file_name(".wapititune-empty-owner.json")}
+fn file_hash(path:&Path)->Result<String,String>{
+    use sha2::{Sha256,Digest};
+    let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(|e|e.to_string())?;
+    let md=f.metadata().map_err(|e|e.to_string())?;
+    if !md.is_file()||md.len()>2*1024*1024{return Err("Not an owned empty library".into())}
+    let mut data=Vec::new();f.take(2*1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
+    if data.len() as u64!=md.len(){return Err("Empty library changed".into())}
+    Ok(format!("{:x}",Sha256::digest(&data)))
+}
+fn owned_empty_pid(dest:&Path)->Result<String,String>{
+    let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(marker(dest)).map_err(|_|"No owned empty library marker")?;
+    if !f.metadata().map_err(|e|e.to_string())?.is_file(){return Err("Invalid marker".into())}
+    let mut text=String::new();f.take(4096).read_to_string(&mut text).map_err(|e|e.to_string())?;
+    let v:Value=serde_json::from_str(&text).map_err(|e|e.to_string())?;
+    if v["sha256"].as_str()!=Some(&file_hash(dest)?){return Err("Empty library changed; no replacement permitted".into())}
+    let parsed=crate::itl::import_experimental(dest)?;
+    if parsed["Tracks"].as_object().map(|x|x.len())!=Some(0)||parsed["Library Persistent ID"]!=v["library_persistent_id"]{return Err("Not an owned empty library".into())}
+    Ok(v["library_persistent_id"].as_str().ok_or("Missing library ID")?.to_owned())
+}
+pub fn is_owned_empty(dest:&Path)->bool{owned_empty_pid(dest).is_ok()}
+pub fn open_or_create_default_empty()->Result<std::path::PathBuf,String>{
+    let dest=crate::itunes_folder::default_itl_path()?;
+    if fs::symlink_metadata(&dest).is_ok(){return Ok(dest)}
+    let parent=dest.parent().ok_or("Missing library folder")?;
+    let mut created=Vec::new();
+    let result=(||{
+        prepare_default_folder(parent,&mut created)?;
+        if fs::symlink_metadata(marker(&dest)).is_ok(){return Err("An earlier empty-library marker exists; choose an alternate library".into())}
+        let management_uri=format!("{}/",crate::media_map::uri(parent).replacen("file:///","file://localhost/",1).trim_end_matches('/'));
+        let spec=LibrarySpec{name:"Wapititune Library".into(),library_persistent_id:None,management_uri,tracks:vec![],playlists:vec![]};
+        let report=write_new_candidate(&spec,&dest)?;
+        let v=json!({"sha256":file_hash(&dest)?,"library_persistent_id":report["library_persistent_id"]});
+        let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(marker(&dest)).map_err(|e|e.to_string())?;
+        f.write_all(v.to_string().as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;
+        Ok(dest.clone())
+    })();
+    if result.is_err()&&!dest.exists(){for p in created.iter().rev(){let _=fs::remove_dir(p);}}
+    result
+}
+/// Only an exact Wapititune-owned empty candidate may be filled. Keep the
+/// displaced original as a separately named backup. Linux atomic exchange
+/// means even a concurrent external replacement is never silently destroyed.
+pub fn fill_owned_default(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt,sync::atomic::Ordering};
+    let pid=owned_empty_pid(dest)?;let old_hash=file_hash(dest)?;
+    let mut ids=Pids::new()?;
+    let token=ids.create()?;
+    let candidate=dest.with_file_name(format!(".wapititune-initial-fill-{token:016x}.itl"));
+    let lock=dest.with_file_name(".wapititune-initial-fill.lock");
+    let _guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Another initial import is in progress")?;
+    let result=(||{
+        let report=scan_to_new_itl_inner(source,&candidate,Some(pid.clone()),true,cancel,progress)?;
+        if cancel.load(Ordering::Relaxed){return Err("Import cancelled; initial library intact".into())}
+        if owned_empty_pid(dest)?!=pid||file_hash(dest)?!=old_hash{return Err("Initial library changed; candidate not installed".into())}
+        let a=CString::new(candidate.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
+        let b=CString::new(dest.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
+        let exchange=||if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())};
+        exchange()?;
+        if file_hash(&candidate).ok().as_deref()!=Some(old_hash.as_str()){
+            exchange().map_err(|e|format!("Unexpected concurrent change; recover both files: {e}"))?;
+            return Err("Initial library changed concurrently; original restored".into())
+        }
+        // The original survives at the unique hidden candidate path. No
+        // deletion is attempted after a successful exchange.
+        let _=fs::remove_file(marker(dest));
+        fs::File::open(dest.parent().ok_or("Missing parent")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        Ok(report)
+    })();
+    let _=fs::remove_file(&lock);
+    if result.is_err(){
+        // Avoid deleting the displaced original on an ambiguous exchange.
+        if file_hash(dest).ok().as_deref()==Some(old_hash.as_str()){let _=fs::remove_file(&candidate);}
+    }
+    result
 }

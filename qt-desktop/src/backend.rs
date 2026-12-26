@@ -224,6 +224,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "createItlFromFolder"]
         fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString);
+        #[qinvokable]
+        #[cxx_name = "defaultItlLocation"]
+        fn default_itl_location(&self)->QString;
+        #[qinvokable]
         #[cxx_name = "importFolder"]
         fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString);
         #[qinvokable]
@@ -796,7 +800,18 @@ impl qobject::LibraryController {
             self.as_mut().open_catalog(&q(&path.to_string_lossy()));
         } else if let Some(path) = last.filter(|p| p.is_file()) {
             self.as_mut().open_catalog(&q(&path.to_string_lossy()));
-        } else{self.as_mut().set_library_chooser_requested(true);}
+        } else if self.smoke_capture_mode().to_string()=="itl-create" {
+            self.as_mut().set_library_chooser_requested(true);
+        } else {
+            self.as_mut().start(|cancel,_|{
+                if cancel.load(Ordering::Relaxed){return Err("Ouverture annulée".into())}
+                let dest=rockdock::itl_constructor::open_or_create_default_empty()?;
+                let cache=rockdock::itl::direct_cache_home()?;
+                let result=rockdock::itl::direct_index(&dest,&cache,&[],&cancel)?;
+                let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
+                Ok(Outcome::OpenDirect(path,"Bibliothèque Wapititune · référence locale · ITL expérimental".into()))
+            });
+        }
 
     }
     fn update_playlist_presentation(mut self:Pin<&mut Self>){
@@ -1408,10 +1423,19 @@ impl qobject::LibraryController {
             Ok(Outcome::Appended(dest,report))
         })
     }
+    pub fn default_itl_location(&self)->QString{
+        let report=match rockdock::itunes_folder::default_itl_path(){
+            Ok(p)=>serde_json::json!({"path":p.to_string_lossy(),"exists":std::fs::symlink_metadata(&p).is_ok(),"fillable":rockdock::itl_constructor::is_owned_empty(&p),"active":self.rust().settings.last_catalog.as_ref()==Some(&p)}),
+            Err(e)=>serde_json::json!({"error":e})
+        };q(&report.to_string())
+    }
     pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
-        let (source,dest)=(local_path(source),local_path(dest));
+        let source=local_path(source);let default=dest.to_string().is_empty();let dest=local_path(dest);
         self.start(move|cancel,tx|{
-            let report=rockdock::itl_constructor::scan_to_new_itl(&source,&dest,&cancel,|a,b|{if a%16==0{let _=tx.send(Event::Progress(a,b));}})?;
+            let progress=|a,b|{if a%16==0{let _=tx.send(Event::Progress(a,b));}};
+            let (dest,report)=if default{
+                rockdock::itl_constructor::scan_to_default_itl(&source,&cancel,progress)?
+            }else{let report=rockdock::itl_constructor::scan_to_new_itl(&source,&dest,&cancel,progress)?;(dest,report)};
             let cache=rockdock::itl::direct_cache_home()?;
             let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false))?;
             let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);

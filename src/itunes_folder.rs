@@ -113,6 +113,13 @@ pub fn proposed_default(home:&Path,xdg:Option<&str>)->Result<PathBuf,String>{
     if !home.is_absolute(){return Err("Absolute home path required".into())}
     Ok(xdg.and_then(|s|parse_xdg_music(s,home)).unwrap_or_else(||home.join("Music")).join("Wapititune"))
 }
+/// Resolve the user-localized default path without creating it.
+pub fn default_itl_path()->Result<PathBuf,String>{
+    let home=PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    let config=std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".config"));
+    let settings=fs::read_to_string(config.join("user-dirs.dirs")).ok();
+    Ok(proposed_default(&home,settings.as_deref())?.join("Wapititune Library.itl"))
+}
 #[cfg(test)]
 mod tests{
     use super::*;

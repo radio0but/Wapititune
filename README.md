@@ -79,10 +79,18 @@ not enabled in this reader.
 
 ## Create a new experimental ITL from a music folder
 
-At first launch or **File > Library**, choose the explicit experimental ITL
-creation option. Select the source folder, confirm the read-only scan, then
-select a *new* .itl filename in a separate existing management directory.
-No copying, moving, playing or altering media; the old library is untouched.
+On normal first launch Wapititune creates an empty
+`Wapititune/Wapititune Library.itl` in the localized XDG Music directory,
+or opens the existing library without overwriting it. Choose **Ajouter votre
+musique…**, select the source, confirm, and scan. The default location is
+automatic; **Autre emplacement…** is optional. Ctrl/Shift or
+`rockdock gui --choose-library` opens the alternate library chooser (which
+also supports earlier SQLite previews). The only existing ITL eligible for
+the first fill is an exact Wapititune-generated empty candidate with matching
+identity and hash. The first fill is staged and atomically exchanged, retaining
+the identical original empty ITL as a separate hidden backup and the same
+library persistent ID. No other ITL is overwritten. No copying, moving,
+playing or altering media.
 The scan reports progress and cancellation before publication; an existing ITL
 is never overwritten. Recognized but unvalidated formats block creation with
 counts. Scanner failures and omitted metadata fields are reported separately,
