@@ -1,4 +1,4 @@
-# Metadata Qt smoke (source-only, pending integrated run)
+# Metadata Qt smoke (integrated synthetic verification)
 
 - `python qt-desktop/tests/device_folder_cd.py cd`: existing guarded silent
   optical fixture now verifies computed 28-character Disc ID, cancel before
@@ -23,6 +23,6 @@
   newly started native playlist save when it closed after the positive action.
   A commit flag prevents that close from cancelling the approved operation;
   ordinary dismissal still cancels pending preview work.
-- Source syntax check only at this stage: Python AST and QML lint (no syntax
-  errors) completed. Native Rust/Qt bridge compilation and runtime smoke are
-  pending the consolidated build; no claimed executed GUI success.
+- Native Rust/Qt bridge compiled and both actual isolated Qt smokes passed.
+  This verifies synthetic mock providers and local transactions only; live
+  provider availability and physical discs remain untested.

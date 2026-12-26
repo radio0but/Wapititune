@@ -37,3 +37,5 @@ only used for interoperability of the public identifier, not for security.
   The Qt bridge/QML were changed in this isolated source patch; they need the
   integrated native Qt build/smoke. No actual live MusicBrainz response or
   drive compatibility claim.
+
+The integrated Qt mock edition/cancellation/confirmation and synthetic FLAC extraction smoke passed. This is not physical CD testing or live MusicBrainz validation.
