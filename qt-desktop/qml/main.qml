@@ -3598,7 +3598,16 @@ ApplicationWindow {
             }else if(phase===4&&nativeMediaReviewDialog.opened&&nativeMediaReviewDialog.report.blocked){
                 const e=nativeMediaReviewDialog.report.error||""
                 if(!e.includes("2 recognized potential media")||!e.includes("fixture.m4v")||!e.includes("fixture.pdf")||root.trackRows.length!==1||!backend.nativeEditable){backend.smokeLog(e);Qt.exit(121);return}
-                stop();backend.smokeLog("Native mixed selection preview and full append refusal; no subset published");root.endSmoke()
+                const text=nativeMediaReviewText.text
+                if(!nativeRefusalSummary.visible||!nativeRefusalSummary.text.includes("2 fichiers incompatibles")||!text.includes("/work/mixed/fixture.m4v")||!text.includes("/work/mixed/fixture.pdf")||!text.includes("Extension média non prise en charge")||text.includes("Native media selection refused:")||text.includes('"uri"')||nativeMediaReviewText.textFormat!==TextEdit.PlainText||nativeMediaReviewDialog.refusalDetails("unexpected <b>text</b>")!==null){backend.smokeLog(text);Qt.exit(122);return}
+                const specialPath="/work/<b>plain</b>.m4b"
+                const invalidProfile="Native media selection refused: 3 tracks scanned; no ITL written because these formats/fields are unverified: "+JSON.stringify({"metadata exceeds native field capacity":1})+". Rejected paths (up to 100): "+JSON.stringify([{path:specialPath,uri:"file:///work/%3Cb%3Eplain%3C/b%3E.m4b",reason:"metadata exceeds native field capacity"}])
+                const profile=nativeMediaReviewDialog.refusalDetails(invalidProfile)
+                if(!profile||profile.count!==1||profile.kind!=="profile"||!nativeMediaReviewDialog.examples("Échantillon",profile.examples,false).includes(specialPath)||nativeMediaReviewDialog.refusalDetails(invalidProfile.replace('3 tracks scanned','0 tracks scanned'))!==null){Qt.exit(123);return}
+                showNativeTechnical.checked=true
+                if(JSON.parse(nativeMediaReviewText.text).error!==e){Qt.exit(123);return}
+                showNativeTechnical.checked=false
+                stop();backend.smokeLog("Native mixed selection preview and full append refusal; no subset published");backend.smokeLog("French refusal summary, exact two paths, selectable raw details, plain text verified");root.endSmoke()
             }
         }
     }
@@ -4814,14 +4823,50 @@ ApplicationWindow {
         id:nativeMediaReviewDialog;anchors.centerIn:parent;modal:true;width:Math.min(760,root.width-30);height:Math.min(600,root.height-35);popupType:Popup.Item;closePolicy:Popup.NoAutoClose
         title:"Compatibilité des sources · lecture seule"
         readonly property var report:backend.nativeMediaReview.length?JSON.parse(backend.nativeMediaReview):({})
-        function examples(title,items){
-            return title+"\n"+items.map(e=>(e.path||e.uri||"")+(e.reason?"\n  "+e.reason:"")+(e.uri?"\n  URI : "+e.uri:"")).join("\n")
+        // Pure presentation adapter for the two bounded, stable native refusal
+        // messages. Preserve the original report; unexpected strings fall back
+        // to selectable plain text rather than inventing counts or explanations.
+        function refusalDetails(error){
+            if(typeof error!=="string")return null
+            const recognized=/^Native media selection refused: ([0-9]+) recognized potential media file\(s\) are not supported by native import; no ITL or copies written\. Review compatible files separately\. Examples \(up to 100\): ([\s\S]*)$/.exec(error)
+            const profile=/^Native media selection refused: ([0-9]+) tracks scanned; no ITL written because these formats\/fields are unverified: ([\s\S]*?)\. Rejected paths \(up to 100\): ([\s\S]*)$/.exec(error)
+            try{
+                if(!recognized&&!profile)return null
+                const rows=JSON.parse((recognized||profile)[recognized?2:3])
+                let count=Number((recognized||profile)[1])
+                if(!Number.isSafeInteger(count)||count<1)return null
+                if(profile){
+                    const reasons=JSON.parse(profile[2]);let total=0
+                    if(!reasons||typeof reasons!=="object"||Array.isArray(reasons))return null
+                    for(const key of Object.keys(reasons)){
+                        const n=reasons[key];if(!Number.isSafeInteger(n)||n<1)return null;total+=n
+                    }
+                    if(!Number.isSafeInteger(total)||total<1||total>count)return null
+                    count=total
+                }
+                if(!Array.isArray(rows)||rows.length!==Math.min(count,100)||!rows.every(r=>r&&typeof r.path==="string"&&typeof r.uri==="string"&&typeof r.reason==="string"))return null
+                return {count:count,examples:rows,kind:recognized?"recognized":"profile"}
+            }catch(e){return null}
         }
+        readonly property var refusal:report.blocked?refusalDetails(report.error):null
+        function reasonText(reason){
+            if(reason==="Recognized media-like suffix is not supported by this native scanner; content not examined")return "Extension média non prise en charge pour l’importation ITL (contenu non examiné)."
+            if(reason==="metadata exceeds native field capacity")return "Métadonnées hors des limites du format ITL."
+            if(reason==="Non-UTF8 media path is not yet supported by this ITL writer")return "Chemin non UTF-8 non pris en charge pour l’écriture ITL."
+            if(/^[^/]+\/[^/]+\/[^/]+$/.test(reason))return "Format ou codec non validé pour l’écriture ITL : "+reason
+            return reason
+        }
+        function examples(title,items,details){
+            return title+(items.length?"\n"+items.map(e=>(e.path||e.uri||"")+(e.reason?"\n  "+reasonText(e.reason):"")+(details&&e.uri?"\n  URI : "+e.uri:"")).join("\n\n"):"\n  Aucun exemple.")
+        }
+        readonly property string refusalSummary:refusal?(refusal.count+" fichier"+(refusal.count===1?" incompatible":"s incompatibles")+" avec l’importation ITL intégrale"+(refusal.kind==="recognized"?" (extensions détectées, contenu non examiné).":" (profils natifs non validés).")):""
+        onOpened:showNativeTechnical.checked=false
         ColumnLayout{
             anchors.fill:parent
             Label{text:"Cet examen lit uniquement les métadonnées locales nécessaires. Aucun ITL ni fichier média n’est créé, copié, réécrit ou sélectionné automatiquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true}
-            Label{visible:backend.busy;text:backend.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:!!nativeMediaReviewDialog.report.blocked;text:"L’importation intégrale est refusée. Aucun ITL ni copie média n'a été publié. Choisissez manuellement des fichiers ou un autre dossier.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{visible:backend.busy;text:backend.status;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText}
+            Label{visible:!!nativeMediaReviewDialog.report.blocked;text:"L’importation intégrale est refusée. Aucun ITL ni copie média n'a été publié. Choisissez manuellement les fichiers compatibles ou un autre dossier ; aucun sous-ensemble n’est importé automatiquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{id:nativeRefusalSummary;visible:!!nativeMediaReviewDialog.refusal;text:nativeMediaReviewDialog.refusalSummary;wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText}
             Label{visible:!!nativeMediaReviewDialog.report.read_only;text:{
                     const r=nativeMediaReviewDialog.report
                     if(!r.read_only)return ""
@@ -4829,24 +4874,28 @@ ApplicationWindow {
                 }
                 wrapMode:Text.WordWrap;Layout.fillWidth:true}
             Label{visible:!!nativeMediaReviewDialog.report.native_format_blocked;text:"L’ajout intégral sera refusé. Sélectionnez manuellement les seuls fichiers/dossiers compatibles. L'aperçu ne modifie jamais la sélection.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
-            Label{visible:!!nativeMediaReviewDialog.report.read_only;text:"Jusqu’à 100 chemins exacts par groupe. Les comptes couvrent les entrées examinées; la compatibilité d’une bibliothèque existante ou d’un appareil n’est pas garantie.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.refusal;text:"Jusqu’à 100 chemins exacts par groupe. Les comptes couvrent les entrées examinées; la compatibilité d’une bibliothèque existante ou d’un appareil n’est pas garantie.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
             ScrollView{
                 Layout.fillWidth:true;Layout.fillHeight:true;visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.report.error
                 TextArea{
-                    readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere
+                    id:nativeMediaReviewText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;textFormat:TextEdit.PlainText
                     text:{
                         const r=nativeMediaReviewDialog.report
+                        if(showNativeTechnical.checked)return JSON.stringify(r,null,2)
+                        if(nativeMediaReviewDialog.refusal)return nativeMediaReviewDialog.examples("Fichiers à examiner",nativeMediaReviewDialog.refusal.examples,false)
                         if(r.error)return r.error
                         if(!r.read_only)return ""
-                        return [nativeMediaReviewDialog.examples("Médias potentiels non pris en charge ("+r.recognized_unscanned_media.count+")",r.recognized_unscanned_media.examples),
-                                nativeMediaReviewDialog.examples("Profils natifs non validés ("+r.native_profile_rejected.count+")",r.native_profile_rejected.examples),
-                                nativeMediaReviewDialog.examples("Avertissements / fichiers non vérifiés ("+r.metadata_warning_count+")",r.metadata_warning_examples),
-                                nativeMediaReviewDialog.examples("Profils reconnus ("+r.eligible_profile_count+")",r.eligible_profile_examples)].join("\n\n")
+                        return [nativeMediaReviewDialog.examples("Médias potentiels non pris en charge ("+r.recognized_unscanned_media.count+")",r.recognized_unscanned_media.examples,false),
+                                nativeMediaReviewDialog.examples("Profils natifs non validés ("+r.native_profile_rejected.count+")",r.native_profile_rejected.examples,false),
+                                nativeMediaReviewDialog.examples("Avertissements / fichiers non vérifiés ("+r.metadata_warning_count+")",r.metadata_warning_examples,false),
+                                nativeMediaReviewDialog.examples("Profils reconnus ("+r.eligible_profile_count+")",r.eligible_profile_examples,false)].join("\n\n")
                     }
                 }
             }
             RowLayout{
-                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Layout.fillWidth:true
+                CheckBox{id:showNativeTechnical;visible:!!nativeMediaReviewDialog.refusal||!!nativeMediaReviewDialog.report.read_only;text:"Détails techniques (sélectionnables)"}
+                Item{Layout.fillWidth:true}
                 Button{text:backend.busy?"Annuler l’examen":"Fermer";onClicked:if(backend.busy)backend.cancel();else nativeMediaReviewDialog.close()}
             }
         }

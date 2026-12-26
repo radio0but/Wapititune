@@ -361,3 +361,38 @@ direct/import projections. Actual native Qt direct file/folder and explicit
 mapping A–B–A preserve the original and readonly derived cache; the five
 historical migration cases (missing, collision, ambiguity, stale and valid
 explicit mapping) all pass. No proprietary family library was opened.
+
+## Release metadata-index comparison and separate provider evidence
+
+Isolated generated 40,000-record input, exact optimized sixth versus
+seventh builds: median first derived metadata index 0.6601 s versus
+0.6543 s, warm 4.730 ms versus 4.714 ms; compared projection data equal.
+Small variation is within measurement noise (a Qt compilation also ran
+during the measurement). This establishes no visible regression in this
+specific sample, not a speed improvement or cold HDD, tag scan, audio
+playback or full UI-startup benchmark.
+
+The separately authorized live metadata-only ListenBrainz public-seed
+CLI acceptance, with generated silent local fixtures and no personal
+library, is recorded in [LISTENBRAINZ_PUBLIC_ACCEPTANCE_FR.md](LISTENBRAINZ_PUBLIC_ACCEPTANCE_FR.md).
+Live ranking with a known public recording ID succeeded; identity
+discovery was temporarily unavailable/rate limited, not certified.
+The complete native Qt recommendation workflow remains independently
+tested with a mocked provider, not live identity discovery.
+
+## Readable refusal presentation (presentation-only refinement)
+
+Native Qt relink and actual isolated mixed-source review/whole refusal pass:
+French count, the two exact synthetic paths, reason, plain-text rendering
+(including HTML-like path text), no technical JSON by default, literal
+fallback for unexpected error strings, and optional selectable original
+technical report. The same guard rejects the entire selection without
+publishing an ITL, copies or a chosen subset; original media and marker
+remain byte-identical. Actual AAC native append, category/system membership
+and backup checks remain green. Actual 12 first-fill reference/copy sessions,
+reference and managed append/no-op, direct historical file/folder and mapped
+readonly cache, and all five historical migration cases pass. The Rust
+application/core source, dependencies and test files are byte-identical to
+the previous 203-pass structural checkpoint; this refinement changes only
+QML presentation, its synthetic UI test and documentation. No physical
+hardware, personal media or library was used.

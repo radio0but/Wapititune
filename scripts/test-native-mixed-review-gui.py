@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory(prefix='wapititune-native-mixed-review-gui-') a
     result=subprocess.run(box+['--setenv','ROCKDOCK_QT_CAPTURE','/work/capture.png','--setenv','ROCKDOCK_QT_CAPTURE_MODE','native-mixed-review','--setenv','ROCKDOCK_QT_TEST_APPEND','/work/mixed','/rockdock-qt','/work/'+dest],capture_output=True,text=True,timeout=50)
     print(result.stdout,result.stderr)
     assert result.returncode==0 and 'Native mixed selection preview and full append refusal; no subset published' in result.stdout+result.stderr,result.returncode
+    assert 'French refusal summary, exact two paths, selectable raw details, plain text verified' in result.stdout+result.stderr
     assert (w/'capture.png').stat().st_size>5000
     assert all(digest(n)==h for n,h in originals.items())
     assert {n:digest(n) for n in (w/'library').iterdir() if n.is_file()}==initial
