@@ -486,3 +486,83 @@ fn first_native_managed_cancel_scan_and_copy_preserve_exact_empty_artifacts(){
         assert_eq!(std::fs::read(&dest).unwrap(),empty);assert_eq!(std::fs::read(lib.join(".wapititune-empty-owner.json")).unwrap(),mark);assert_eq!(names(),before);assert!(!media.exists());
     }
 }
+
+#[test]
+fn native_nonmusic_mp4_guard_preserves_source_and_owned_library(){
+    use lofty::{config::WriteOptions,mp4::{Atom,AtomData,AtomIdent,Ilst},tag::TagExt};
+    use rockdock::itl_constructor::{append_native_references,append_native_managed,create_empty_at,fill_owned_default,fill_owned_managed_default_observed,scan_to_new_itl};
+    use std::fs;
+    let d=TestDir::new();let good=d.path().join("music");let bad=d.path().join("nonmusic");fs::create_dir(&good).unwrap();fs::create_dir(&bad).unwrap();
+    let fixture=include_bytes!("fixtures/synthetic-silence.m4a");
+    let plain=good.join("ordinary.m4a");fs::write(&plain,fixture).unwrap();
+    fn write_kind(path:&std::path::Path,data:Vec<AtomData>){
+        fs::write(path,include_bytes!("fixtures/synthetic-silence.m4a")).unwrap();
+        let mut ilst=Ilst::new();ilst.replace_atom(Atom::from_collection(AtomIdent::Fourcc(*b"stik"),data).unwrap());
+        ilst.save_to_path(path,WriteOptions::default()).unwrap();
+    }
+    let explicit_music=good.join("music-kind.m4a");write_kind(&explicit_music,vec![AtomData::SignedInteger(1)]);
+    let suffix=bad.join("suffix-only.m4b");fs::write(&suffix,fixture).unwrap();
+    let book=bad.join("explicit-book.m4a");write_kind(&book,vec![AtomData::SignedInteger(2)]);
+    let video=bad.join("explicit-video.m4a");write_kind(&video,vec![AtomData::SignedInteger(9)]);
+    let unknown=bad.join("unknown-kind.m4a");write_kind(&unknown,vec![AtomData::SignedInteger(127)]);
+    let ambiguous=bad.join("ambiguous-kind.m4a");write_kind(&ambiguous,vec![AtomData::SignedInteger(1),AtomData::SignedInteger(2)]);
+    let cancel=AtomicBool::new(false);
+    let scan=rockdock::folder::scan_files(&[plain.clone(),explicit_music.clone(),suffix.clone(),book.clone(),video.clone(),unknown.clone(),ambiguous.clone()],&cancel,|_,_|{}).unwrap();
+    assert_eq!(scan.imported,7);
+    let row=|file:&str|scan.library["Tracks"].as_object().unwrap().values().find(|v|v["Location"].as_str().is_some_and(|s|s.ends_with(file))).unwrap();
+    assert_eq!(row("ordinary.m4a")["RockDock MP4 Media Kind"],"absent");
+    assert_eq!(row("music-kind.m4a")["RockDock MP4 Media Kind"],1);
+    assert_eq!(row("suffix-only.m4b")["RockDock MP4 Media Kind"],"absent");
+    assert_eq!(row("explicit-book.m4a")["RockDock MP4 Media Kind"],2);
+    assert_eq!(row("explicit-video.m4a")["RockDock MP4 Media Kind"],9);
+    assert_eq!(row("unknown-kind.m4a")["RockDock MP4 Media Kind"],127);
+    assert_eq!(row("ambiguous-kind.m4a")["RockDock MP4 Media Kind"],"invalid");
+    // Read-only scanner continues to recognize every fixture. Native writer
+    // refuses the whole unsupported batch; no partial wrong category.
+    let management=d.path().join("management");fs::create_dir(&management).unwrap();
+    let bad_out=management.join("never-created.itl");
+    let err=scan_to_new_itl(&bad,&bad_out,&cancel,|_,_|{}).unwrap_err();
+    assert!(err.contains("catégorie MP4 non musicale"),"{err}");assert!(!bad_out.exists());
+    let lib=management.join("Native.itl");create_empty_at(&lib).unwrap();
+    fill_owned_default(&good,&lib,&cancel,|_,_|{}).unwrap();
+    let before=fs::read(&lib).unwrap();let parsed=rockdock::itl::import_experimental(&lib).unwrap();
+    assert_eq!(parsed["Tracks"].as_object().unwrap().len(),2);
+    let snapshot=||fs::read_dir(&management).unwrap().map(|entry|entry.unwrap().path()).filter(|p|p.is_file()).map(|p|(p.clone(),fs::read(p).unwrap())).collect::<std::collections::BTreeMap<_,_>>();
+    let saved=snapshot();let media_root=d.path().join("Wapititune Media");
+    for p in [&suffix,&book,&video,&unknown,&ambiguous]{
+        let sha={use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(&before))};
+        let source=fs::read(p).unwrap();
+        let err=append_native_references(&lib,&sha,&[p.clone()],false,&cancel,|_,_|{}).unwrap_err();
+        assert!(err.contains("catégorie MP4 non musicale"),"{err}");
+        assert_eq!(fs::read(&lib).unwrap(),before);assert_eq!(fs::read(p).unwrap(),source);
+        let err=append_native_managed(&lib,&sha,&[p.clone()],false,&media_root,&cancel,|_,_,_|{}).unwrap_err();
+        assert!(err.contains("catégorie MP4 non musicale"),"{err}");assert!(!media_root.exists());
+        assert_eq!(snapshot(),saved);assert_eq!(fs::read(p).unwrap(),source);
+    }
+    let first=d.path().join("initial-management");fs::create_dir(&first).unwrap();
+    let empty=first.join("Native.itl");create_empty_at(&empty).unwrap();
+    let raw=fs::read(&empty).unwrap();let sha={use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(&raw))};
+    assert!(fill_owned_default(&bad,&empty,&cancel,|_,_|{}).unwrap_err().contains("catégorie MP4 non musicale"));
+    let err=fill_owned_managed_default_observed(&bad,&empty,&sha,&media_root,&cancel,|_,_,_|{},|_|Ok(())).unwrap_err();
+    assert!(err.contains("catégorie MP4 non musicale"),"{err}");assert!(!media_root.exists());
+    assert_eq!(fs::read(&empty).unwrap(),raw);assert!(rockdock::itl_constructor::is_owned_empty(&empty));
+}
+
+#[test]
+fn ordinary_alac_m4a_remains_native_when_ffmpeg_available(){
+    let d=TestDir::new();let src=d.path().join("music");let dest=d.path().join("management");std::fs::create_dir(&src).unwrap();std::fs::create_dir(&dest).unwrap();
+    let file=src.join("ordinary-alac.m4a");
+    let child=match std::process::Command::new("ffmpeg").args(["-nostdin","-v","error","-threads","1","-f","lavfi","-i","anullsrc=r=44100:cl=stereo","-t","0.1","-c:a","alac"]).arg(&file).status(){
+        Err(e)if e.kind()==std::io::ErrorKind::NotFound=>return,
+        other=>other.unwrap(),
+    };
+    assert!(child.success());
+    let cancel=AtomicBool::new(false);let scan=rockdock::folder::scan(&src,&cancel,|_,_|{}).unwrap();
+    let row=scan.library["Tracks"].as_object().unwrap().values().next().unwrap();
+    assert_eq!(row["RockDock MP4 Codec"],"ALAC");assert_eq!(row["RockDock MP4 Media Kind"],"absent");
+    let original=std::fs::read(&file).unwrap();let output=dest.join("Native.itl");
+    rockdock::itl_constructor::scan_to_new_itl(&src,&output,&cancel,|_,_|{}).unwrap();
+    let lib=rockdock::itl::import_experimental(&output).unwrap();
+    let row=lib["Tracks"].as_object().unwrap().values().next().unwrap();
+    assert_eq!(row["Kind"],"Apple Lossless audio file");assert_eq!(std::fs::read(&file).unwrap(),original);
+}

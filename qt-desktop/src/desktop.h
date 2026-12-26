@@ -22,6 +22,7 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include "mpris.h"
 
 // Explicit user action only. Rust verifies exactly one existing local file
 // and provides its encoded URI and containing directory. No shell command,
@@ -143,7 +144,9 @@ inline bool refresh_native_shadow(){
 
 inline bool load_qml_checked(QQmlApplicationEngine& engine, const QUrl& url) {
     engine.load(url);
-    return !engine.rootObjects().isEmpty();
+    if(engine.rootObjects().isEmpty())return false;
+    install_wapititune_mpris(engine.rootObjects().first());
+    return true;
 }
 
 // Detect a live KDE menu consumer and a menu object actually exported by Qt.

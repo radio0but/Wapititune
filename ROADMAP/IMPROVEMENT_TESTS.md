@@ -127,3 +127,53 @@ records the pre-existing flate2 version as a normal engine dependency.
   Physical Apple/Android/CD hardware, family historical ITL and live native
   online provider acceptance still required. No actual user media/device
   touched or public binary release.
+
+## Compact player, local MPRIS, explicit nullable batches and native format guard
+
+The combined native Qt/CLI build and entire Rust suite pass (176 passed,
+zero failures, six explicit benchmarks ignored). The three earlier private
+optimized candidates remain unchanged.
+
+- Native Get Info mixed Artist field: actual Qt clear button stages an explicit
+  null only on permitted nullable fields (not Name, unsupported fields or
+  historical libraries). Cancel restores the mixed draft; explicit OK commits
+  only the two unique selected tracks from A–B–A and the separately edited
+  Genre/Comments fields. Entire unrelated raw track projection, IDs and
+  playlist order exact; old ITL and marker backups, schema2 ledger and media
+  hashes intact. Historical unmarked copy unchanged.
+- Native import fails closed before commit or managed copy for .m4b and
+  explicit nonmusic or ambiguous MP4 media kind; regular AAC/ALAC supported.
+  Nineteen constructor tests pass, including initial reference/managed
+  and incremental reference/managed refusal. No generalized nonmusic writer.
+- Actual isolated Qt MiniPlayer (760×264 synthetic screenshot) preserves
+  loaded track, transport position, queue, volume and selected library view,
+  including playing/paused toggles, modal protection, queue expansion,
+  hidden-menu shortcut, chrome return and normal/maximized dimensions.
+- Actual combined Qt MPRIS app in isolated private D-Bus session passes:
+  startup remote Play does not select or play, existing loaded track controls,
+  paused/stopped next/previous, stale seek ignored, valid seek signals,
+  volume/shuffle/repeat, remote URI refusal, unchanged source/catalogue hashes
+  and service name released. No real desktop audio, bus, hardware or network;
+  actual Plasma widget and media-key acceptance remains for family testing.
+- Reran isolated Qt native folders, twelve first-fill copy/reference sessions,
+  frozen smart preview, native reference/managed append, missing path/queue
+  recovery, opt-in resume/no autoplay, progressive muted preview/cancel,
+  copied Music A–B–A review and native mock Genius: all pass.
+
+## Historical multi-prefix read-only migration checkpoint
+
+Combined native application linked and complete Rust suite: 177 passed,
+zero failed, six explicit benchmark tests ignored. Actual Qt five-case
+synthetic migration completed exit 0 in isolated namespace: C/D/UNC groups,
+missing/collision/ambiguity blocks, stale target deleted after preview
+refused, valid C/D rules explicitly confirmed by actual Qt clicks, unresolved
+UNC preserved, A–B–A and track/library IDs/PIDs unaffected, source SHA
+unchanged and new derived cache mode 0400. No source or media writes, no
+audio opened to perform path review. A matched group is conservatively
+all-present/type/size/safe, not an identity certificate; unassociated groups
+remain browseable. Reopen the original without rules for a new review.
+
+Actual direct file/folder/advanced single-rule open, legacy location review
+with preview/copy/keyboard/block/apply/undo, MiniPlayer, nullable native
+Get Info and local private D-Bus MPRIS regressions pass on this same app.
+Physical family library/device and Plasma widget acceptance remain untested.

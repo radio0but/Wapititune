@@ -112,6 +112,9 @@ pub mod qobject {
         #[cxx_name="smokeRecommendationSeed"]
         fn smoke_recommendation_seed(&self)->QString;
         #[qinvokable]
+        #[cxx_name="smokeMprisLoadRequested"]
+        fn smoke_mpris_load_requested(&self)->bool;
+        #[qinvokable]
         #[cxx_name="smokeNativeMetadataFixture"]
         fn smoke_native_metadata_fixture(&self)->bool;
         #[qinvokable]
@@ -1937,19 +1940,30 @@ impl qobject::LibraryController {
         let Some(path)=self.rust().path.clone()else{return};
         self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
         let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
+        let direct=*self.direct_readonly();
+        let historical=direct&&!*self.native_editable();
         self.start(move|cancel,tx|{
-            let report=rockdock::catalog::preview_location_mapping(&path,&rules,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
+            let progress=|a,b|{let _=tx.send(Event::LocationProgress(a,b));};
+            let mut report=if historical{rockdock::itl::historical_mapping_preview(&path,&rules,&cancel,progress)?}
+                else{rockdock::catalog::preview_location_mapping(&path,&rules,&cancel,progress)?};
+            if direct&&!historical{report["can_apply"]=serde_json::json!(false);}
             Ok(Outcome::LocationsPreview(path,report))
         })
     }
     pub fn apply_locations(mut self:Pin<&mut Self>,rules:&QString,token:&QString,replace_existing:bool){
-        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
         let token=token.to_string();
+        let direct=*self.direct_readonly();
+        if direct&&*self.native_editable(){return}
         self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
         self.start(move|cancel,tx|{
+            if direct{
+                let cache=rockdock::itl::direct_cache_home()?;
+                let r=rockdock::itl::historical_mapping_open(&path,&cache,&rules,&token,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
+                return Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),format!("ITL historique lecture seule · {} chemins associés · original intact, aucun média lu",r["mapped"])))
+            }
             let report=rockdock::catalog::apply_location_mapping(&path,&rules,&token,replace_existing,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
             Ok(Outcome::LocationsMapped(path,report))
         })
@@ -2742,6 +2756,17 @@ impl qobject::LibraryController {
     }
     pub fn smoke_native_metadata_fixture(&self)->bool{
         self.rust().path.as_ref().is_some_and(|p|valid_native_metadata_smoke(p))
+    }
+    // Test-only explicit request to load a synthetic fixture, never a
+    // production startup action. Same marker/temp/catalog guard as CD tests.
+    pub fn smoke_mpris_load_requested(&self)->bool{
+        let Some(target)=crate::smoke_device_fixture::target("mpris-smoke","mpris-target")else{return false};
+        let Some(catalog)=self.rust().path.as_ref()else{return false};
+        if !crate::smoke_device_fixture::catalog_matches(&target,catalog){return false}
+        let request=target.join("load-request");
+        let Ok(meta)=std::fs::symlink_metadata(&request)else{return false};
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>64{return false}
+        std::fs::read_to_string(request).ok().as_deref()==Some("Load synthetic track\n")
     }
     pub fn smoke_recommendation_seed(&self)->QString{
         if self.smoke_capture().to_string().is_empty(){q("")}else{q(&std::env::var("ROCKDOCK_QT_RECOMMEND_SEED").unwrap_or_default())}

@@ -214,6 +214,56 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
     let native_editable=crate::itl_constructor::is_native_editable_revision(&source,&source_hash,&library_pid);
     Ok(json!({"catalog":dest,"source":source,"sha256":source_hash,"cache_hit":cache_hit,"mapped":mapped,"read_only":true,"native_editable":native_editable,"version":header.version}))
 }
+/// Historical direct ITL, unmapped base only: use the existing stat-only location
+/// analyzer. An original-source hash, eligible count and fresh preview token
+/// must agree before any new disposable index is offered to the UI.
+fn historical_mapping_context(index:&Path)->Result<(std::path::PathBuf,String),String>{
+    use std::os::unix::fs::MetadataExt;
+    let m=std::fs::symlink_metadata(index).map_err(|e|e.to_string())?;
+    if !m.is_file()||m.file_type().is_symlink()||m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o222!=0{return Err("Historical mapping requires a private read-only derived ITL index".into())}
+    let meta=crate::catalog::library_metadata(index)?;
+    let source=std::path::PathBuf::from(meta["Wapititune Direct ITL Source"].as_str().ok_or("Not a direct ITL index")?);
+    let sha=meta["Wapititune Direct Source SHA256"].as_str().ok_or("Missing source revision")?.to_owned();
+    let pid=meta["Library Persistent ID"].as_str().ok_or("Missing library identity")?;
+    if meta["Wapititune Direct Rules"].as_array().is_none_or(|a|!a.is_empty()){
+        return Err("Reopen the historical ITL without any mapping before reviewing new rules".into())
+    }
+    if crate::itl_constructor::is_native_editable_revision(&source,&sha,pid){
+        return Err("Historical migration review excludes editable native ITL copies".into())
+    }
+    use sha2::{Sha256,Digest};
+    if format!("{:x}",Sha256::digest(bytes(&source)?))!=sha{return Err("ITL source changed; reopen before reviewing".into())}
+    Ok((source,sha))
+}
+pub fn historical_mapping_preview(index:&Path,rules:&[crate::media_map::Rule],cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    let (_,sha)=historical_mapping_context(index)?;
+    let mut report=crate::catalog::preview_location_mapping(index,rules,cancel,progress)?;
+    let counts=report["counts"].as_object().ok_or("Missing review counts")?;
+    // The ordinary direct index rule API maps *all* matching paths. Never
+    // apply it when any matched entry could be absent/unsafe/wrong-size.
+    // Unmatched legacy entries remain as their original URI.
+    let incomplete=counts.iter().filter(|(k,_)|k.starts_with("mapped_")&&k.as_str()!="mapped_exists"||matches!(k.as_str(),"already_associated_size_mismatch"|"ambiguous_rule"|"target_collision")).map(|(_,v)|v.as_u64().unwrap_or(0)).sum::<u64>();
+    let ready=report["eligible"].as_u64().unwrap_or(0)>0&&incomplete==0&&report["replacing_existing"].as_u64().unwrap_or(0)==0;
+    report["can_apply"]=json!(ready);
+    report["historical_review"]=json!(true);
+    report["historical_blocked"]=json!(incomplete);
+    report["historical_source_sha256"]=json!(sha);
+    Ok(report)
+}
+pub fn historical_mapping_open(index:&Path,cache:&Path,rules:&[crate::media_map::Rule],token:&str,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
+    let (source,sha)=historical_mapping_context(index)?;
+    let checked=historical_mapping_preview(index,rules,cancel,&mut progress)?;
+    if checked["token"]!=token||checked["can_apply"]!=true||checked["historical_source_sha256"]!=sha{
+        return Err("Historical association changed or includes unsafe/missing matches; review again or browse without mapping".into())
+    }
+    let result=direct_index(&source,cache,rules,cancel)?;
+    let after=historical_mapping_preview(index,rules,cancel,progress)?;
+    let associated=checked["eligible"].as_u64().unwrap_or(0)+checked["counts"]["already_associated"].as_u64().unwrap_or(0);
+    if result["sha256"]!=sha||result["native_editable"]!=false||result["mapped"].as_u64()!=Some(associated)||after["token"]!=token||after["can_apply"]!=true{
+        return Err("Source or target changed during review; unopened derived index, review again".into())
+    }
+    Ok(result)
+}
 pub fn direct_cache_home()->Result<std::path::PathBuf,String>{
     let home=std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("HOME not set")?;
     let base=std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".cache"));

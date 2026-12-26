@@ -6,6 +6,7 @@ fn main() {
     // Explicit WAPITITUNE_KDE_SHADOW=0 disables this on any distro.
     println!("cargo:rerun-if-env-changed=WAPITITUNE_KDE_SHADOW");
     println!("cargo:rerun-if-changed=assets/wapititune.svg");
+    println!("cargo:rerun-if-changed=src/mpris.h");
     let kde_include=std::path::Path::new("/usr/include/KF6/KWindowSystem");
     let kde_lib= ["/usr/lib/libKF6WindowSystem.so","/usr/lib64/libKF6WindowSystem.so","/usr/lib/x86_64-linux-gnu/libKF6WindowSystem.so"]
         .iter().any(|p|std::path::Path::new(p).is_file());

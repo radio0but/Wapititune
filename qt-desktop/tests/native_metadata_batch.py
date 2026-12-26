@@ -29,7 +29,9 @@ with tempfile.TemporaryDirectory(prefix="wapititune-native-batch-") as t:
     assert set(after)==set(expected["Tracks"])
     for i,raw in after.items():
         row=expected["Tracks"][i].copy()
-        if i in ids:row.update(Genre="batchgenre",Comments="verified batch")
+        if i in ids:
+            row.pop("Artist",None)
+            row.update(Genre="batchgenre",Comments="verified batch")
         assert raw==row
     xml=d/"after.xml";subprocess.run([str(cli),"export-xml",str(db),str(xml)],check=True,capture_output=True)
     actual=next(p for p in plistlib.loads(xml.read_bytes())["Playlists"] if p["Name"]==repeated["Name"])
@@ -40,4 +42,4 @@ with tempfile.TemporaryDirectory(prefix="wapititune-native-batch-") as t:
     assert all(sha(p)==h for p,h in (before|ledger).items())
     historical=d/"external.itl";shutil.copyfile(itl,historical);old=sha(historical)
     run("native-batch-metadata-readonly",historical);assert sha(historical)==old and not (d/".external.itl.wapititune-edit-owner.json").exists()
-    print("Native batch Get Info: unique selection, cancel, exact fields, preserved playlist, original bytes, schema2 ledger and historical gate PASS")
+    print("Native batch Get Info: unique selection, mixed-field clear, cancel, exact fields, preserved playlist, original bytes, schema2 ledger and historical gate PASS")

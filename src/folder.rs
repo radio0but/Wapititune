@@ -168,6 +168,22 @@ enum MetadataRead {
     Ready(Map<String,Value>),
     Recovery { file: fs::File, actual: Metadata, reason: String },
 }
+/// Preserve the explicit MP4 media-kind atom before Lofty converts the
+/// container-specific tag to generic metadata. Absence, one typed integer,
+/// and an unverified/ambiguous value are distinct. No additional disk read.
+fn mp4_media_kind(mp4:&lofty::mp4::Mp4File)->Value{
+    use lofty::mp4::{AtomData,AtomIdent};
+    let Some(ilst)=mp4.ilst()else{return json!("absent")};
+    let mut matches=ilst.into_iter().filter(|a|a.ident()==&AtomIdent::Fourcc(*b"stik"));
+    let Some(atom)=matches.next()else{return json!("absent")};
+    if matches.next().is_some(){return json!("invalid")}
+    let mut values=atom.data();
+    match (values.next(),values.next()){
+        (Some(AtomData::SignedInteger(v)),None) if *v>=0=>json!(*v),
+        (Some(AtomData::UnsignedInteger(v)),None)=>json!(*v),
+        _=>json!("invalid"),
+    }
+}
 fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead, String> {
     // O_NOFOLLOW refuses a replaced final symlink; O_NONBLOCK avoids a
     // surprise blocking FIFO race. The opened file must still be the same
@@ -182,7 +198,7 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
         return Err("File changed while opening; skipped".into());
     }
     let options = ParseOptions::new().read_cover_art(false);
-    let mut mp4_codec=None;
+    let mut mp4_codec=None;let mut mp4_kind=None;
     let tagged = match Probe::new(MetadataReader::new(&f,actual.len()))
         .guess_file_type()
         .map_err(|e| e.to_string())
@@ -192,6 +208,7 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
                 reader.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
                 let mp4=lofty::mp4::Mp4File::read_from(&mut reader,options).map_err(|e|e.to_string())?;
                 mp4_codec=mp4.properties().codec().map(|c|format!("{c:?}"));
+                mp4_kind=Some(mp4_media_kind(&mp4));
                 Ok(mp4.into())
             }else{p.options(options).read().map_err(|e| e.to_string())}
         })
@@ -304,6 +321,7 @@ fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead
     m.insert("Location".into(), json!(file_uri(path)));
     m.insert("Kind".into(), json!(format!("{:?}", tagged.file_type())));
     if let Some(codec)=mp4_codec{m.insert("RockDock MP4 Codec".into(),json!(codec));}
+    if let Some(kind)=mp4_kind{m.insert("RockDock MP4 Media Kind".into(),kind);}
     if SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=SourceFingerprint::from_metadata(&actual){
         return Err("File changed while parsing; skipped".into());
     }

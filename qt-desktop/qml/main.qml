@@ -32,7 +32,71 @@ ApplicationWindow {
         radius:root.windowCornerRadius;color:"transparent";border.width:1;border.color:root.palette.mid
         antialiasing:radius>0
     }
-    function toggleMaximized(){if(windowMaximized)showNormal();else showMaximized()}
+    // Compact transport is a view of the same window/player, not another
+    // playback session. The compositor retains responsibility for position.
+    property bool miniPlayer:false
+    property bool miniTransition:false
+    property bool miniWasMaximized:false
+    property bool miniWasFullScreen:false
+    property int miniSavedWidth:0
+    property int miniSavedHeight:0
+    property int miniQueueHeight:0
+    function miniBlocked(){
+        // The full device panel may own its own hardware/import transaction.
+        if(backend.busy||root.deviceView||player.hasVideo||videoWindow.visible)return true
+        return [
+            refreshRecommendationConfirm,recommendationDialog,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
+            iosWalPicker,iosTargetDbPicker,iosTargetWalPicker,locationDestinationPicker,locationReportPicker,undoLocationDialog,locationDialog,
+            appendReportDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,removeMembersDialog,
+            tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,
+            playlistNameDialog,addTrackDialog,deletePlaylistDialog,triageSave,triageDialog,trackRemovalDialog,trackRemovalUndoDialog,
+            infoDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
+            experimentalItlSource,experimentalItlWarning,firstImportConfirm,experimentalItlDest,folderPicker,mediaParentPicker,folderImportOptions,
+            itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
+            catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,saveCatalog,optimizeSearchDialog,
+            importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
+            about
+        ].some(p=>p&&p.visible)
+    }
+    function finishMiniEntry(){
+        if(root.windowMaximized)return
+        if(root.miniBlocked()){root.miniTransition=false;if(root.miniWasFullScreen)root.showFullScreen();else if(root.miniWasMaximized)root.showMaximized();root.miniWasMaximized=false;root.miniWasFullScreen=false;return}
+        root.miniSavedWidth=root.width;root.miniSavedHeight=root.height
+        root.miniPlayer=true
+        root.width=Math.min(760,Math.max(root.minimumWidth,(Screen.desktopAvailableWidth||780)-24))
+        root.height=Math.max(root.minimumHeight,264)
+        root.miniTransition=false
+        if(transportPlay.enabled)transportPlay.forceActiveFocus();else miniReturn.forceActiveFocus()
+    }
+    function enterMini(){
+        if(root.miniPlayer||root.miniTransition||root.miniBlocked())return
+        queuePopup.close()
+        root.miniWasMaximized=root.windowMaximized;root.miniWasFullScreen=root.visibility===Window.FullScreen
+        if(root.miniWasMaximized){root.miniTransition=true;root.showNormal();miniGeometry.start()}
+        else root.finishMiniEntry()
+    }
+    function restoreMini(){
+        if(!root.miniPlayer)return
+        queuePopup.close();root.miniQueueHeight=0
+        root.miniPlayer=false
+        root.width=Math.max(root.minimumWidth,root.miniSavedWidth)
+        root.height=Math.max(root.minimumHeight,root.miniSavedHeight)
+        if(root.miniWasFullScreen)root.showFullScreen()
+        else if(root.miniWasMaximized)root.showMaximized()
+        root.miniWasMaximized=false;root.miniWasFullScreen=false
+        transportPlay.forceActiveFocus()
+    }
+    function toggleMini(){if(root.miniPlayer)root.restoreMini();else root.enterMini()}
+    Timer{
+        id:miniGeometry;interval:100;repeat:true
+        property int tries:0
+        onTriggered:{
+            if(!root.windowMaximized){stop();tries=0;root.finishMiniEntry()}
+            else if(++tries>20){stop();tries=0;root.miniTransition=false;root.miniWasMaximized=false;root.miniWasFullScreen=false}
+        }
+    }
+    function toggleMaximized(){if(root.miniPlayer){root.restoreMini();return}if(windowMaximized)showNormal();else showMaximized()}
+
     // The compositor performs movement/resizing (especially Wayland); no
     // manual global coordinates or X11-only window positioning.
     component ResizeGrip:MouseArea{
@@ -98,8 +162,8 @@ ApplicationWindow {
         }else if(++startupModifierTicks>=12)startupModifierProbe=false
     }
     Timer{interval:80;repeat:true;running:root.startupModifierProbe&&backend.smokeCapture.length===0;onTriggered:root.probeStartupLibraryModifier()}
-    minimumWidth: Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
-    minimumHeight: Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
+    minimumWidth: root.miniPlayer?Math.min(640,Math.max(560,(Screen.desktopAvailableWidth||640)-24)):Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
+    minimumHeight: root.miniPlayer?250:Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
     title: "Wapititune · "+(backend.libraryName||"Bibliothèque musicale")
     color: "transparent"
     background:Rectangle{
@@ -126,6 +190,7 @@ ApplicationWindow {
         onLoaded:{item.localBar=mainMenus;item.hostWindow=root;Qt.callLater(root.updateGlobalMenu)}
     }
     Shortcut{sequence:"Ctrl+M";context:Qt.ApplicationShortcut;onActivated:root.toggleLocalMenu()}
+    Shortcut{sequence:"Ctrl+Shift+M";context:Qt.ApplicationShortcut;enabled:!root.miniTransition;onActivated:root.toggleMini()}
     property var recommendations:backend.recommendationReport.length?JSON.parse(backend.recommendationReport):({})
     property string recommendationSeed:""
     property bool recommendationSmokeStarted:false
@@ -446,10 +511,12 @@ ApplicationWindow {
     Dialog{
         id:locationDialog;anchors.centerIn:parent;popupType:Popup.Item
         modal:true;closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape;width:Math.min(root.width-30,900);height:Math.min(root.height-85,650)
-        title:"Associer les emplacements des morceaux"
+        title:backend.directReadonly&&!backend.nativeEditable?"Migration ITL historique — lecture seule":"Associer les emplacements des morceaux"
         ColumnLayout{
             anchors.fill:parent;spacing:6
             Label{text:"Indiquez les anciens préfixes (C:/…, D:/…, //serveur/partage) et les dossiers Linux correspondants. Aucune recherche récursive ni lecture audio.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:backend.directReadonly;text:"La source reste intacte. Seul un nouvel index de consultation peut être ouvert. Si une règle contient un fichier manquant ou dangereux, précisez un préfixe plus étroit ou fermez pour continuer sans association.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:backend.directReadonly&&(root.locationPreview.historical_blocked||0)>0;text:(root.locationPreview.historical_blocked||0)+" correspondance(s) bloquent ces règles. Les chemins non associés restent inchangés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:"#b24040"}
             Label{text:"Origines détectées : "+Object.keys(root.locationPreview.groups||{}).map(k=>k+" ("+root.locationPreview.groups[k]+")").join(" · ")+((root.locationPreview.group_count||0)>64?" · autres dans le rapport":"");visible:Object.keys(root.locationPreview.groups||{}).length>0;Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true}
             RowLayout{Layout.fillWidth:true
                 Label{text:"Ancien préfixe";font.bold:true;Layout.preferredWidth:235}
@@ -514,13 +581,13 @@ ApplicationWindow {
             RowLayout{
                 Layout.fillWidth:true
                 Button{id:exportLocationsButton;text:"Exporter le rapport…";enabled:!backend.busy&&!root.locationDirty&&!!root.locationPreview.token;onClicked:locationReportPicker.open()}
-                Button{id:undoLocationsButton;text:"Annuler dernière association…";enabled:!backend.busy&&!!root.locationUndo.batch;onClicked:{root.locationUndoBatch=root.locationUndo.batch;undoLocationDialog.open()}}
+                Button{id:undoLocationsButton;text:"Annuler dernière association…";visible:!backend.directReadonly;enabled:!backend.busy&&!!root.locationUndo.batch;onClicked:{root.locationUndoBatch=root.locationUndo.batch;undoLocationDialog.open()}}
                 Item{Layout.fillWidth:true}
-                Button{text:"Fermer";enabled:!backend.busy;onClicked:locationDialog.close()}
-                Button{id:applyLocationsButton;text:"Associer les fichiers présents";enabled:locationConfirmed.enabled&&locationConfirmed.checked&&(!replaceLocationConfirmed.visible||replaceLocationConfirmed.checked);onClicked:{
+                Button{text:backend.directReadonly?"Continuer sans association":"Fermer";enabled:!backend.busy;onClicked:locationDialog.close()}
+                Button{id:applyLocationsButton;text:backend.directReadonly?"Ouvrir l’index associé":"Associer les fichiers présents";enabled:locationConfirmed.enabled&&locationConfirmed.checked&&(!replaceLocationConfirmed.visible||replaceLocationConfirmed.checked);onClicked:{
                     root.rememberCurrentPosition();root.resetPlayback()
                     const rules=root.locationRulesJson(),token=root.locationPreview.token,replace=replaceLocationConfirmed.checked
-                    root.locationDirty=true;backend.applyLocations(rules,token,replace)
+                    root.locationDirty=true;if(backend.directReadonly)locationDialog.close();backend.applyLocations(rules,token,replace)
                 }}
             }
         }
@@ -1096,7 +1163,7 @@ ApplicationWindow {
         if(root.activeTracks.length){root.applySelection(root.activeTracks.map(r=>root.rowKey(r)));root.selectionAnchor=0}
     }
     Shortcut{sequence:"Ctrl+A";enabled:songTable.activeFocus&&!root.deviceView&&!root.facetView;onActivated:root.selectDisplayed()}
-    Shortcut{sequence:"Ctrl+F";enabled:backend.catalog.length>0&&!root.deviceView;onActivated:{searchBox.forceActiveFocus();searchBox.selectAll()}}
+    Shortcut{sequence:"Ctrl+F";enabled:!root.miniPlayer&&backend.catalog.length>0&&!root.deviceView;onActivated:{searchBox.forceActiveFocus();searchBox.selectAll()}}
     function handleSongKey(event){
         const n=root.trackRows.length
         const ctrl=(event.modifiers&Qt.ControlModifier)!==0,shift=(event.modifiers&Qt.ShiftModifier)!==0
@@ -1187,10 +1254,12 @@ ApplicationWindow {
     function infoValue(key){return root.infoPatch.hasOwnProperty(key)?root.infoPatch[key]:root.infoData[key]}
     function timeText(ms){if(ms===null||ms===undefined)return "";let sec=Math.round(ms/1000);return Math.floor(sec/60)+":"+("0"+sec%60).slice(-2)}
     function parseTime(text){if(text==="")return null;const parts=text.split(":");let sec=parts.length===2?Number(parts[0])*60+Number(parts[1]):Number(text);return Number.isFinite(sec)&&sec>=0?Math.round(sec*1000):text}
+    function nativeMetadataFieldEditable(key){return ["Name","Artist","Album","Album Artist","Composer","Genre","Comments","Rating","Play Count","Year","Track Number","Track Count","Disc Number","Disc Count"].includes(key)}
+    function canClearBatchField(key){return root.infoIds.length>1&&key!=="Name"&&(!backend.directReadonly||(backend.nativeEditable&&root.nativeMetadataFieldEditable(key)))}
     component InfoInput:TextField {
         required property string fieldKey
         property bool numeric:false
-        readOnly:backend.directReadonly&&(!backend.nativeEditable||!["Name","Artist","Album","Album Artist","Composer","Genre","Comments","Rating","Play Count","Year","Track Number","Track Count","Disc Number","Disc Count"].includes(fieldKey))
+        readOnly:backend.directReadonly&&(!backend.nativeEditable||!root.nativeMetadataFieldEditable(fieldKey))
         selectByMouse:true
         text:String(root.infoValue(fieldKey)??"")
         placeholderText:root.isMixed(fieldKey)?"Valeurs différentes":(root.infoIds.length>1?"Non défini":"")
@@ -1203,7 +1272,9 @@ ApplicationWindow {
         Layout.fillWidth:true
         Label{text:parent.label+(root.infoPatch.hasOwnProperty(parent.fieldKey)?" *":"");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight;font.bold:root.infoPatch.hasOwnProperty(parent.fieldKey)}
         InfoInput{fieldKey:parent.fieldKey;numeric:parent.numeric;Layout.fillWidth:true}
-        ToolButton{visible:root.infoIds.length>1&&!backend.directReadonly;text:"×";ToolTip.text:"Effacer ce champ pour les morceaux sélectionnés";ToolTip.visible:hovered;onClicked:root.setInfoValue(parent.fieldKey,null)}
+        property alias clearButton:clearFieldButton
+        ToolButton{id:clearFieldButton;visible:root.canClearBatchField(parent.fieldKey);enabled:visible;text:"×";Accessible.name:"Effacer "+parent.label;ToolTip.text:"Effacer ce champ pour les morceaux sélectionnés";ToolTip.visible:hovered
+            onClicked:if(root.canClearBatchField(parent.fieldKey))root.setInfoValue(parent.fieldKey,null)}
 
     }
 
@@ -1517,12 +1588,12 @@ ApplicationWindow {
                     ColumnLayout{
                         width:infoDialog.availableWidth-18;spacing:3
                         Label{visible:root.infoIds.length>1;text:"Valeurs communes affichées. Les champs différents restent inchangés sauf modification explicite (*). × efface un champ pour tous.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.78}
-                        InfoLine{fieldKey:"Name";label:"Titre"}
-                        InfoLine{fieldKey:"Artist";label:"Artiste"}
+                        InfoLine{id:infoNameLine;fieldKey:"Name";label:"Titre"}
+                        InfoLine{id:infoArtistLine;fieldKey:"Artist";label:"Artiste"}
                         InfoLine{fieldKey:"Album";label:"Album"}
                         InfoLine{fieldKey:"Album Artist";label:"Artiste de l’album"}
                         InfoLine{fieldKey:"Composer";label:"Compositeur"}
-                        InfoLine{fieldKey:"Grouping";label:"Groupement"}
+                        InfoLine{id:infoGroupingLine;fieldKey:"Grouping";label:"Groupement"}
                         InfoLine{fieldKey:"Genre";label:"Genre"}
                         InfoLine{fieldKey:"Year";label:"Année";numeric:true}
                         RowLayout{
@@ -1734,6 +1805,91 @@ ApplicationWindow {
         if(!r.row)return
         if(playRow(r.row,true))root.lastShuffleRow=r.row
     }
+    // A read-only snapshot for the local MPRIS session-bus facade. The
+    // catalogue, selection, history and media URI are deliberately absent.
+    // MPRIS can only control a track the user has already explicitly loaded.
+    property int mprisTrackEpoch:0
+    property int mprisSeekSerial:0
+    property string mprisNavigationState:""
+    readonly property bool mprisLoaded:!!root.nowPlayingRow&&player.source.toString().length>0
+    readonly property bool mprisReady:mprisLoaded&&!backend.busy&&!root.playbackTransition
+    readonly property bool mprisNext:mprisReady&&(root.pendingQueue.length>0||
+        (root.contextIndex>=0&&(root.shuffleMode&&root.shuffleActive?
+          root.shuffleRemaining>0||root.repeatMode==="all":
+          root.contextIndex+1<root.playbackContext.length||root.playbackContext.length>=root.contextLimit||root.repeatMode==="all")))
+    readonly property bool mprisPrevious:mprisReady&&root.playedHistory.length>0
+    readonly property bool mprisCanSeek:mprisReady&&player.seekable&&player.duration>0&&!root.rangeEnded
+    readonly property string mprisStateJson:JSON.stringify({
+        loaded:root.mprisLoaded,epoch:root.mprisTrackEpoch,seekSerial:root.mprisSeekSerial,
+        status:player.playbackState===MediaPlayer.PlayingState?"Playing":player.playbackState===MediaPlayer.PausedState?"Paused":"Stopped",
+        title:root.mprisLoaded?root.playingTitle:"",artist:root.mprisLoaded?root.playingArtist:"",
+        album:root.mprisLoaded?(root.nowPlayingRow.album||""):"",
+        durationMs:root.mprisLoaded?Math.max(0,player.duration||Number(root.nowPlayingRow.duration_ms||0)):0,
+        positionMs:root.mprisLoaded?Math.max(0,player.position):0,
+        canPlay:root.mprisReady,canPause:root.mprisLoaded&&!root.playbackTransition,
+        canNext:root.mprisNext,canPrevious:root.mprisPrevious,canSeek:root.mprisCanSeek,
+        loop:root.repeatMode==="one"?"Track":root.repeatMode==="all"?"Playlist":"None",
+        shuffle:root.shuffleMode,volume:root.masterVolume
+    })
+    function mprisSeekPosition(value){
+        if(!root.mprisCanSeek||!Number.isFinite(Number(value)))return false
+        const end=root.rangeStop>0?Math.min(root.rangeStop,player.duration):player.duration
+        player.position=Math.max(root.rangeStart,Math.min(Number(value),Math.max(root.rangeStart,end-1)))
+        root.mprisSeekSerial++
+        return true
+    }
+    function mprisAction(action,value){
+        switch(action){
+        case "play":
+            if(!root.mprisReady)return false
+            if(player.playbackState!==MediaPlayer.PlayingState){
+                if(root.rangeEnded)root.playRow(root.nowPlayingRow,false)
+                else player.play()
+            }
+            return true
+        case "pause":
+            if(!root.mprisLoaded||root.playbackTransition)return false
+            if(player.playbackState===MediaPlayer.PlayingState)player.pause()
+            return true
+        case "stop":
+            if(!root.mprisLoaded||root.playbackTransition)return false
+            root.rememberCurrentPosition();root.rangeEnded=true;player.stop()
+            return true
+        case "next":
+        case "previous":
+            if(action==="next"?!root.mprisNext:!root.mprisPrevious)return false
+            // Preserve the transport state even when navigation loads another
+            // source. Never play a paused/stopped track just to change it.
+            root.mprisNavigationState=player.playbackState===MediaPlayer.PausedState?"Paused":
+                player.playbackState===MediaPlayer.StoppedState?"Stopped":"Playing"
+            try{root.stepTrack(action==="next"?1:-1)}
+            finally{root.mprisNavigationState=""}
+            return true
+        case "seek":return root.mprisSeekPosition(value)
+        case "volume":
+            if(!Number.isFinite(Number(value)))return false
+            root.masterVolume=Math.max(0,Math.min(1,Number(value)));volumeSave.restart();return true
+        case "shuffle":
+            if(backend.busy)return false
+            root.setShuffle(!!value);return true
+        case "loop":
+            if(backend.busy)return false
+            root.repeatMode=value==="Track"?"one":value==="Playlist"?"all":"off";return true
+        }
+        return false
+    }
+    // Only the dedicated private-bus smoke can request a synthetic
+    // selection. No automatic playback exists on ordinary startup.
+    property bool mprisSmokeLoaded:false
+    Timer{
+        interval:100;repeat:true
+        running:backend.smokeCaptureMode==="mpris-smoke"&&!root.mprisSmokeLoaded
+        onTriggered:{
+            if(!backend.busy&&root.activeTracks.length>0&&backend.smokeMprisLoadRequested()){
+                root.mprisSmokeLoaded=true;root.chooseAndPlay(0)
+            }
+        }
+    }
     property bool playbackTransition:false
     property int pendingResumePosition:-1
     function rememberCurrentPosition(){
@@ -1760,7 +1916,7 @@ ApplicationWindow {
         root.playbackTransition=true;root.pendingResumePosition=-1;player.stop();player.source="";root.pendingQueue=[];root.playedHistory=[];root.playbackContext=[]
         root.rangePending=false;root.rangeEnded=false
         backend.clearShuffle();root.shuffleActive=false;root.shufflePreview=[];root.shuffleRemaining=0;root.lastShuffleRow=null
-        root.contextIndex=-1;root.nowPlayingRow=null;root.playingTrackId="";root.playingTitle="";root.playingArtist="";root.playbackTransition=false
+        root.contextIndex=-1;root.nowPlayingRow=null;root.playingTrackId="";root.playingTitle="";root.playingArtist="";root.mprisTrackEpoch++;root.playbackTransition=false
     }
     function enqueueSelected(next){
         const rows=root.selectedRows()
@@ -1812,6 +1968,7 @@ ApplicationWindow {
         root.nowPlayingRow=row
         if(!root.isVideoRow(row)&&videoWindow.opened)videoWindow.close()
         root.playingTrackId=row.track_id
+        root.mprisTrackEpoch++
         backend.requestThumbnail(row.track_id)
         root.playingTitle=row.title;root.playingArtist=row.artist
         const opts=JSON.parse(backend.trackInfo(row.track_id))
@@ -1821,7 +1978,8 @@ ApplicationWindow {
         player.source=uri
         if(sameSource&&player.seekable&&player.duration>0){player.position=Math.min(root.rangeStart,Math.max(0,player.duration-1));root.rangePending=false}
         root.playbackTransition=false
-        player.play()
+        if(root.mprisNavigationState==="Paused")player.pause()
+        else if(root.mprisNavigationState!=="Stopped")player.play()
         if(root.isVideoRow(row)&&player.hasVideo&&!root.playbackTest)videoWindow.open()
         return true
     }
@@ -1891,6 +2049,11 @@ ApplicationWindow {
     Popup{
         id:queuePopup;parent:Overlay.overlay;popupType:Popup.Item;x:Math.max(0,root.width-width-220);y:55;width:Math.min(425,root.width-20);height:Math.min(420,root.height-65)
         modal:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:if(root.miniPlayer){
+            root.miniQueueHeight=root.height
+            root.height=Math.max(root.height,Math.min(480,(Screen.desktopAvailableHeight||480)-32))
+        }
+        onClosed:if(root.miniPlayer&&root.miniQueueHeight>0){root.height=root.miniQueueHeight;root.miniQueueHeight=0}
         ColumnLayout{
             anchors.fill:parent
             RowLayout{Layout.fillWidth:true;Label{text:"À suivre";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
@@ -1927,7 +2090,7 @@ ApplicationWindow {
             Label{text:root.shuffleActive?"Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires.":root.contextIndex<0?"Aucune sélection en cours.":"La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
         }
     }
-    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&backend.smokeCaptureMode==="media-categories") }
+    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke"].includes(backend.smokeCaptureMode)) }
     Timer {id:volumeSave;interval:500;onTriggered:backend.saveVolume(root.masterVolume)}
     Timer{interval:20000;repeat:true;running:backend.rememberPlayback&&player.playbackState===MediaPlayer.PlayingState;onTriggered:root.rememberCurrentPosition()}
     MediaPlayer {
@@ -1951,6 +2114,7 @@ ApplicationWindow {
         anchors.centerIn:parent
         width:Math.min(root.width-40,850);height:Math.min(root.height-40,620)
         title:root.playingTitle;modal:false;standardButtons:Dialog.Close
+        onAboutToShow:root.restoreMini()
         onClosed:if(player.hasVideo)player.pause()
         ColumnLayout {
             anchors.fill:parent
@@ -1958,7 +2122,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth:true
                 Button{text:player.playbackState===MediaPlayer.PlayingState?"Pause":"Lire";onClicked:root.togglePlay()}
-                Slider{Layout.fillWidth:true;from:0;to:Math.max(1,player.duration);value:player.position;enabled:player.seekable;onMoved:player.position=value}
+                Slider{Layout.fillWidth:true;from:0;to:Math.max(1,player.duration);value:player.position;enabled:player.seekable;onMoved:{player.position=value;root.mprisSeekSerial++}}
                 Label{text:root.timeText(player.duration)}
             }
         }
@@ -1968,6 +2132,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         modal: true
         title: "Lecture indisponible"
+        onAboutToShow:root.restoreMini()
         standardButtons: Dialog.Ok
         property alias text: errorMessage.text
         property var failedTrack:null
@@ -2397,6 +2562,68 @@ ApplicationWindow {
         }
     }
     Timer{
+        id:miniPlayerSmoke;interval:120;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="mini-player"
+        property int phase:0
+        property int tries:0
+        property int originalWidth:0
+        property int originalHeight:0
+        property string source:""
+        property string queue:""
+        property real volume:0
+        property real positionBefore:0
+        function fail(message){backend.smokeLog("Mini-player smoke: "+message);stop();Qt.exit(236)}
+        function sameTransport(){return player.source.toString()===source&&JSON.stringify(root.pendingQueue)===queue&&root.masterVolume===volume&&root.nowPlayingRow!==null}
+        onTriggered:{
+            if(++tries>120){fail("timeout "+phase+" "+backend.status);return}
+            if(phase===0){
+                if(backend.busy||root.activeTracks.length<2)return
+                originalWidth=root.width;originalHeight=root.height
+                preferences.open();phase=1
+            }else if(phase===1&&preferences.visible){
+                root.enterMini()
+                if(root.miniPlayer||root.miniTransition){fail("modal was concealed");return}
+                preferences.close()
+                root.playbackTest=true;root.chooseAndPlay(0)
+                root.pendingQueue=[root.activeTracks[1],root.activeTracks[0]]
+                source=player.source.toString();queue=JSON.stringify(root.pendingQueue);volume=root.masterVolume;phase=2
+            }else if(phase===2&&player.playbackState===MediaPlayer.PlayingState&&player.position>100){
+                positionBefore=player.position
+                miniToggleAction.trigger();phase=3
+            }else if(phase===3){
+                if(!root.miniPlayer||!compactBody.visible||libraryBody.visible||searchBox.visible||root.height>=originalHeight||root.width>originalWidth||!sameTransport()||player.playbackState!==MediaPlayer.PlayingState||player.position<positionBefore){fail("playing transition");return}
+                transportQueue.clicked();phase=4
+            }else if(phase===4&&queuePopup.opened){
+                if(!sameTransport()||root.height<400){fail("queue display");return}
+                queuePopup.close();transportPlay.clicked();phase=5
+            }else if(phase===5&&player.playbackState===MediaPlayer.PausedState){
+                positionBefore=player.position
+                if(!backend.captureSmoke()){fail("compact capture");return}
+                root.menuPreference="hidden"
+                if(!backend.smokeKey(Qt.Key_M,3,"M")){fail("restore shortcut delivery");return}
+                phase=6
+            }else if(phase===6){
+                if(root.miniPlayer||!libraryBody.visible||!searchBox.visible||root.width!==originalWidth||root.height!==originalHeight||!sameTransport()||player.playbackState!==MediaPlayer.PausedState||Math.abs(player.position-positionBefore)>60){fail("paused restore");return}
+                root.enterMini();phase=7
+            }else if(phase===7){
+                if(!root.miniPlayer||!sameTransport()||player.playbackState!==MediaPlayer.PausedState){fail("paused compact");return}
+                windowMaximize.clicked();phase=8
+            }else if(phase===8){
+                if(root.miniPlayer||root.width!==originalWidth||root.height!==originalHeight||!sameTransport()){fail("restore chrome");return}
+                root.showMaximized();phase=9
+            }else if(phase===9&&root.windowMaximized){
+                root.enterMini();phase=10
+            }else if(phase===10&&!root.miniTransition&&root.miniPlayer){
+                if(!sameTransport()){fail("maximized compact");return}
+                miniReturn.clicked();phase=11
+            }else if(phase===11&&root.windowMaximized&&!root.miniPlayer){
+                if(!sameTransport()||player.playbackState!==MediaPlayer.PausedState){fail("maximized restore");return}
+                backend.smokeLog("Mini-player playing/paused, queue, modal block, hidden menu shortcut, chrome and maximized restore verified")
+                stop();Qt.quit()
+            }
+        }
+    }
+    Timer{
         id:windowChromeSmoke;interval:350;repeat:true
         property int phase:0
         property int retries:0
@@ -2475,24 +2702,28 @@ ApplicationWindow {
                 if(root.trackRows[0].track_id!==root.trackRows[2].track_id||root.trackRows[0].track_id===root.trackRows[1].track_id){fail("occurrence order");return}
                 root.selectDisplayed();root.openTrackInfo();phase=2
             }else if(phase===2&&infoDialog.opened){
-                if(root.infoIds.length!==2||!root.isMixed("Name")||!root.isMixed("Artist")||!root.isMixed("Album")||!root.isMixed("Rating")||Object.keys(root.infoPatch).length){fail("mixed unique selection");return}
+                if(root.infoIds.length!==2||!root.isMixed("Name")||root.isMixed("Artist")===readonlyMode||!root.isMixed("Album")||!root.isMixed("Rating")||Object.keys(root.infoPatch).length){fail("mixed unique selection");return}
+                if(infoNameLine.clearButton.visible||infoGroupingLine.clearButton.visible||infoArtistLine.clearButton.visible===readonlyMode){fail("nullable field clear gate");return}
                 if(readonlyMode){
                     if(backend.editTrackInfo(JSON.stringify(root.infoIds),'{"Genre":"forbidden"}')||backend.busy){fail("historical edit admitted");return}
                     stop();root.endSmoke();return
                 }
-                root.setInfoValue("Genre","cancelled");if(Object.keys(root.infoPatch).length!==1){fail("cancel patch");return}
+                infoArtistLine.clearButton.clicked()
+                if(Object.keys(root.infoPatch).length!==1||!root.infoPatch.hasOwnProperty("Artist")||root.infoPatch.Artist!==null||root.isMixed("Artist")){fail("explicit mixed clear draft");return}
                 infoCancelButton.clicked();phase=3
             }else if(phase===3&&!infoDialog.opened){
                 root.selectDisplayed();root.openTrackInfo();phase=4
             }else if(phase===4&&infoDialog.opened){
                 if(Object.keys(root.infoPatch).length!==0||!root.isMixed("Name")){fail("cancelled draft retained");return}
+                infoArtistLine.clearButton.clicked()
+                if(!root.infoPatch.hasOwnProperty("Artist")||root.infoPatch.Artist!==null||root.isMixed("Artist")){fail("explicit mixed clear");return}
                 root.setInfoValue("Genre","batchgenre");root.setInfoValue("Comments","verified batch")
                 if(!backend.captureSmoke()){fail("capture");return}
                 infoApplyButton.clicked();phase=5
             }else if(phase===5&&!infoDialog.opened){
                 const p=root.playlistRows.find(v=>v.persistent_id===pid)
                 if(!p||!backend.selectedPlaylist||Number(p.ordinal)!==backend.selectedOrdinal||root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id){fail("playlist view not restored");return}
-                for(const id of root.infoIds){const raw=JSON.parse(backend.trackInfo(id));if(raw.Genre!=="batchgenre"||raw.Comments!=="verified batch"){fail("field commit");return}}
+                for(const id of root.infoIds){const raw=JSON.parse(backend.trackInfo(id));if(raw.Genre!=="batchgenre"||raw.Comments!=="verified batch"||raw.Artist!==undefined){fail("field commit");return}}
                 backend.smokeLog("WAPITITUNE_NATIVE_BATCH_CONTEXT_OK");stop();Qt.quit()
             }
         }
@@ -2820,7 +3051,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="media-categories"){
@@ -3111,6 +3342,12 @@ ApplicationWindow {
                 root.openSelectedMediaDirectory()
                 if(!backend.status.includes("Demande d’affichage")){Qt.exit(217);return}
                 capturePopup.start()
+            } else if(backend.smokeCaptureMode.startsWith("historical-migration-")){
+                if(historicalMigrationSmoke.started)return
+                historicalMigrationSmoke.started=true
+                if(!backend.directReadonly||backend.nativeEditable){Qt.exit(247);return}
+                historicalMigrationSmoke.initialIndex=backend.catalog
+                root.openLocationReview(JSON.parse(backend.smokeLocationRules()||"[]"));historicalMigrationSmoke.start()
             } else if(["location-preview","location-apply","location-blocked","location-edit","location-small","location-undo","location-clipboard","location-keyboard","location-error"].includes(backend.smokeCaptureMode)){
                 if(backend.smokeCaptureMode==="location-small"){root.width=900;root.height=600}
                 const rules=JSON.parse(backend.smokeLocationRules()||"[]");root.openLocationReview(rules);locationSmoke.start()
@@ -3684,6 +3921,52 @@ ApplicationWindow {
             }else if(phase===4&&!backend.busy&&!trackRemovalUndoDialog.opened&&backend.removalResult.length){
                 if(root.trackRows.length!==3||!root.trackRows.some(r=>r.track_id===removedId)||root.removalUndo.batch||root.pendingQueue.length||player.source.toString().length){Qt.exit(234);return}
                 stop();root.endSmoke()
+            }
+        }
+    }
+    // Opt-in synthetic tests only; no player, device or media-file operations.
+    Timer{
+        id:historicalMigrationSmoke;interval:150;repeat:true
+        property bool started:false;property int phase:0;property int ticks:0
+        property string initialIndex:"";property int waitUntil:0
+        function click(item){const p=item.mapToItem(null,item.width/2,item.height/2);return backend.smokeClick(p.x,p.y,0)}
+        function fail(msg){backend.smokeLog("Historical migration failed: "+msg+" "+backend.status);Qt.exit(247)}
+        onTriggered:{
+            ticks++;if(ticks>150){fail("timeout phase "+phase);return}
+            const mode=backend.smokeCaptureMode
+            if(phase===0&&!backend.busy&&!root.locationDirty&&locationDialog.opened){
+                const r=root.locationPreview
+                if(r.historical_review!==true||r.track_count!==3||r.groups["C:/"]!==1||r.groups["D:/"]!==1||r.groups["//server/share"]!==1||!backend.directReadonly||backend.catalog!==initialIndex||player.source.toString().length){fail("source groups");return}
+                if(mode==="historical-migration-missing"||mode==="historical-migration-collision"||mode==="historical-migration-ambiguous"){
+                    if(r.can_apply||r.historical_blocked<1||locationConfirmed.enabled||applyLocationsButton.enabled){fail("blocked rules enabled");return}
+                    if(mode==="historical-migration-missing"&&r.counts.mapped_missing!==1){fail("missing count");return}
+                    if(mode==="historical-migration-collision"&&r.counts.target_collision!==2){fail("collision count");return}
+                    if(mode==="historical-migration-ambiguous"&&r.counts.ambiguous_rule!==1){fail("ambiguity count");return}
+                    stop();backend.smokeLog("Historical migration blocked PASS "+mode);root.endSmoke();return
+                }
+                if(r.eligible!==2||r.counts.unmapped_legacy!==1||!r.can_apply||applyLocationsButton.enabled){fail("valid preview");return}
+                if(mode==="historical-migration-stale"){
+                    // Test driver removes its own synthetic sentinel after
+                    // this marker. Production UI contains no write hook.
+                    backend.smokeLog("HISTORICAL-MIGRATION-STALE-READY");waitUntil=ticks+12;phase=1;return
+                }
+                if(!click(locationConfirmed)||!applyLocationsButton.enabled||!click(applyLocationsButton)){fail("explicit click");return}
+                phase=2
+            }else if(phase===1&&ticks>=waitUntil){
+                if(!click(locationConfirmed)||!applyLocationsButton.enabled||!click(applyLocationsButton)){fail("stale explicit click");return}
+                phase=3
+            }else if(phase===2&&!backend.busy&&!locationDialog.opened&&backend.catalog!==initialIndex){
+                if(!backend.directReadonly||backend.nativeEditable||root.trackRows.length!==3||player.source.toString().length){fail("mapped index guards");return}
+                const a=JSON.parse(backend.trackInfo("1")), b=JSON.parse(backend.trackInfo("2")), c=JSON.parse(backend.trackInfo("3"))
+                if(!String(a.Location).includes("/Linux%20C/song.wav")||!String(b.Location).includes("/Linux%20D/song.wav")||!String(c.Location).includes("//server/share/other.wav")){fail("mapped locations");return}
+                const ordinary=root.playlistRows.find(p=>!p.system&&!p.folder&&!p.smart)
+                if(!ordinary){fail("playlist missing");return}
+                root.openPlaylist(Number(ordinary.ordinal),ordinary.name)
+                if(backend.localEditable||root.trackRows.map(x=>String(x.track_id)).join(",")!=="1,2,1"){fail("playlist order");return}
+                stop();backend.smokeLog("Historical migration verified mapped index PASS");root.endSmoke()
+            }else if(phase===3&&!backend.busy&&!locationDialog.opened){
+                if(backend.catalog!==initialIndex||!backend.directReadonly||!backend.status.includes("changed")||player.source.toString().length){fail("stale did not refuse");return}
+                stop();backend.smokeLog("Historical migration stale target refused PASS");root.endSmoke()
             }
         }
     }
@@ -4323,7 +4606,7 @@ ApplicationWindow {
         ColumnLayout{
             width:parent.width
             Label{text:"Le fichier ITL reste intact. Un index local temporaire et réutilisable accélère les recherches. Aucune musique n’est copiée ni analysée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Association facultative de chemins Windows vers le disque Linux monté. Laissez les deux champs vides pour consulter seulement les métadonnées.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Laissez les champs vides pour consulter directement. Puis Fichier → Bibliothèque → Migration ITL historique (lecture seule) pour vérifier et associer plusieurs anciens préfixes sans modifier l’original. Les deux champs ci-dessous restent une association directe avancée sans aperçu.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
             TextField{id:directOld;placeholderText:"Ex. C:/Music";Layout.fillWidth:true}
             TextField{id:directNew;placeholderText:"Ex. /mnt/music";Layout.fillWidth:true}
         }
@@ -4641,7 +4924,7 @@ ApplicationWindow {
                             Layout.fillWidth:true;Layout.preferredHeight:12;spacing:3
                             visible:!backend.busy&&player.source.toString().length>0
                             Label{text:root.timeText(player.position);font.pixelSize:10;opacity:0.8}
-                            Slider {Layout.fillWidth:true;Layout.preferredHeight:12;enabled:player.seekable;from:0;to:Math.max(1,player.duration);value:player.position;onMoved:player.position=value}
+                            Slider {Layout.fillWidth:true;Layout.preferredHeight:12;enabled:player.seekable;from:0;to:Math.max(1,player.duration);value:player.position;onMoved:{player.position=value;root.mprisSeekSerial++}}
                             Label{text:"−"+root.timeText(Math.max(0,player.duration-player.position));font.pixelSize:10;opacity:0.8}
                         }
                     }
@@ -4650,16 +4933,16 @@ ApplicationWindow {
             Item { id:transportSpacerRight;Layout.fillWidth: true }
             ToolButton{text:"⤨";checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:"Lecture aléatoire par morceaux"}
             ToolButton{text:root.repeatMode==="one"?"↻¹":"↻";checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?"Répéter un morceau":root.repeatMode==="all"?"Répéter tous les morceaux":"Répétition désactivée"}
-            ToolButton{text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");ToolTip.text:"File d’attente";onClicked:queuePopup.open()}
+            ToolButton{id:transportQueue;text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");Accessible.name:"File d’attente";ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
             TextField {
-                id: searchBox; Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
+                id: searchBox; visible:!root.miniPlayer;Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
                 placeholderText: "Rechercher…"; selectByMouse: true;maximumLength:512
                 ToolTip.visible:searchBox.hovered&&searchBox.text.length===0;ToolTip.text:"Titre, artiste, album, compositeur, genre… Utilisez des guillemets pour une phrase exacte.";
                 Keys.onEscapePressed:{text="";debounce.stop();backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
                 onTextChanged: debounce.restart()
             }
             ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:"Réduire";Accessible.name:"Réduire la fenêtre";ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
-            ChromeButton{id:windowMaximize;glyph:root.windowMaximized?"restore":"maximize";targetSize:32;text:root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
+            ChromeButton{id:windowMaximize;glyph:root.miniPlayer||root.windowMaximized?"restore":"maximize";targetSize:32;text:root.miniPlayer?"Afficher la bibliothèque":root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:root.miniPlayer?"Afficher la bibliothèque complète":text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
             ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:"Fermer";Accessible.name:"Fermer la fenêtre";ToolTip.text:Accessible.name;onClicked:{if(backend.smokeCapture.length&&backend.smokeCaptureMode==="window-chrome")root.smokeCloseClicks++;else root.close()}}
         }
     }
@@ -4673,41 +4956,42 @@ ApplicationWindow {
             title: "Fichier"; width:410
             Menu {
                 title:"Nouveau"; width:275
-                Action {text:"Bibliothèque vide…";enabled:!backend.busy;onTriggered:newLibraryDialog.open()}
-                Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy;onTriggered:root.playlistName("new")}
-                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
-                Action{text:"Liste intelligente figée (ITL)…";enabled:root.canOrganizePlaylists&&backend.nativeEditable;onTriggered:root.openNativeStaticDialog()}
-                Action {text:"Dossier de listes de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
-                Action{text:"Liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onTriggered:root.directRecommendations()}
+                Action {text:"Bibliothèque vide…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:newLibraryDialog.open()}
+                Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:!root.miniPlayer&&(backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy);onTriggered:root.playlistName("new")}
+                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&!backend.directReadonly);onTriggered:root.openSmartDialog(null,"")}
+                Action{text:"Liste intelligente figée (ITL)…";enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&backend.nativeEditable);onTriggered:root.openNativeStaticDialog()}
+                Action {text:"Dossier de listes de lecture…";enabled:!root.miniPlayer&&(root.canOrganizePlaylists);onTriggered:root.openFolderDialog("createFolder",null,"")}
+                Action{text:"Liste de morceaux similaires";enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable));onTriggered:root.directRecommendations()}
             }
             MenuSeparator {}
-            Action {text:"Importer un CD audio…";onTriggered:{root.openDevice();root.deviceSection="cdimport"}}
-            Action {text:"Ajouter des fichiers à la bibliothèque…";shortcut:"Ctrl+O";enabled:!backend.busy&&backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable);onTriggered:appendFilePicker.open()}
-            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!backend.busy&&(!backend.directReadonly||backend.nativeEditable||root.initialOwnedEmpty);onTriggered:if(root.initialOwnedEmpty)experimentalItlSource.open();else if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
+            Action {text:"Importer un CD audio…";enabled:!root.miniPlayer;onTriggered:{root.openDevice();root.deviceSection="cdimport"}}
+            Action {text:"Ajouter des fichiers à la bibliothèque…";shortcut:"Ctrl+O";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable));onTriggered:appendFilePicker.open()}
+            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy&&(!backend.directReadonly||backend.nativeEditable||root.initialOwnedEmpty));onTriggered:if(root.initialOwnedEmpty)experimentalItlSource.open();else if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
             Menu {
                 title:"Bibliothèque";width:380
-                Action {text:"Changer de bibliothèque…";enabled:!backend.busy;onTriggered:libraryChooser.open()}
-                Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!backend.busy;onTriggered:folderPicker.open()}
-                Action {text:"Créer un ITL expérimental d’un dossier…";enabled:!backend.busy;onTriggered:experimentalItlSource.open()}
-                Action {text:"Ouvrir une bibliothèque…";enabled:!backend.busy;onTriggered:catalogPicker.open()}
-                Action {text:"Importer une liste / bibliothèque XML…";enabled:!backend.busy;onTriggered:xmlPicker.open()}
-                Action {text:"Ouvrir ITL directement (lecture seule)…";enabled:!backend.busy;onTriggered:directItlPicker.open()}
-                Action {text:"Créer une copie ITL modifiable (expérimental)…";enabled:backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:nativeItlCopyPicker.open()}
-                Action {text:"Ouvrir un dossier iTunes existant…";enabled:!backend.busy;onTriggered:directItlFolderPicker.open()}
-                Action {text:"Importer une copie ITL (expérimental)…";enabled:!backend.busy;onTriggered:itlPicker.open()}
-                Action{text:"Afficher les doublons…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("duplicates")}
-                Action{text:"Repérer les références introuvables…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("locations")}
-                Action{text:"Associer les emplacements des morceaux…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
-                Action {text:"Optimiser la recherche…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:optimizeSearchDialog.open()}
-                Action {text:"Importer une liste de lecture XML…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:importPlaylistPicker.open()}
-                Action {text:"Exporter la liste de lecture XML…";enabled:backend.selectedOrdinal>=0&&!backend.busy;onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
-                Action {text:"Exporter la bibliothèque XML…";enabled:!backend.busy&&backend.catalog.length>0;onTriggered:saveXml.open()}
+                Action {text:"Changer de bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:libraryChooser.open()}
+                Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:folderPicker.open()}
+                Action {text:"Créer un ITL expérimental d’un dossier…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:experimentalItlSource.open()}
+                Action {text:"Ouvrir une bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:catalogPicker.open()}
+                Action {text:"Importer une liste / bibliothèque XML…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:xmlPicker.open()}
+                Action {text:"Ouvrir ITL directement (lecture seule)…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlPicker.open()}
+                Action {text:"Créer une copie ITL modifiable (expérimental)…";enabled:!root.miniPlayer&&(backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:nativeItlCopyPicker.open()}
+                Action {text:"Ouvrir un dossier iTunes existant…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlFolderPicker.open()}
+                Action {text:"Importer une copie ITL (expérimental)…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:itlPicker.open()}
+                Action{text:"Afficher les doublons…";enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("duplicates")}
+                Action{text:"Repérer les références introuvables…";enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("locations")}
+                Action{text:"Associer les emplacements des morceaux…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:root.openLocationReview([])}
+                Action{text:"Migration ITL historique (lecture seule)…";enabled:!root.miniPlayer&&backend.directReadonly&&!backend.nativeEditable&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
+                Action {text:"Optimiser la recherche…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:optimizeSearchDialog.open()}
+                Action {text:"Importer une liste de lecture XML…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:importPlaylistPicker.open()}
+                Action {text:"Exporter la liste de lecture XML…";enabled:!root.miniPlayer&&(backend.selectedOrdinal>=0&&!backend.busy);onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
+                Action {text:"Exporter la bibliothèque XML…";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0);onTriggered:saveXml.open()}
                 MenuSeparator {}
                 Action {text:"Organiser la bibliothèque…";enabled:false}
             }
             Menu {
                 title:"Appareils";width:295
-                Action {text:"Gestion des appareils";onTriggered:root.openDevice()}
+                Action {text:"Gestion des appareils";enabled:!root.miniPlayer;onTriggered:root.openDevice()}
                 Action {text:"Synchroniser";enabled:false}
                 Action {text:"Sauvegarder";enabled:false}
                 Action {text:"Restaurer à partir d’une sauvegarde";enabled:false}
@@ -4717,61 +5001,62 @@ ApplicationWindow {
         }
         Menu {
             title:"Édition";width:310
-            Action{text:"Sélectionner les morceaux affichés";enabled:root.activeTracks.length>0&&!root.deviceView;onTriggered:root.selectDisplayed()}
+            Action{text:"Sélectionner les morceaux affichés";enabled:!root.miniPlayer&&(root.activeTracks.length>0&&!root.deviceView);onTriggered:root.selectDisplayed()}
 
-            Action {text:"Annuler la modification de liste";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
-            Action {text:"Annuler le dernier retrait de morceaux…";enabled:!!root.removalUndo.batch&&!backend.busy;onTriggered:root.openTrackRemovalUndo()}
+            Action {text:"Annuler la modification de liste";enabled:!root.miniPlayer&&(backend.canUndoPlaylist);onTriggered:backend.undoPlaylistEdit()}
+            Action {text:"Annuler le dernier retrait de morceaux…";enabled:!root.miniPlayer&&(!!root.removalUndo.batch&&!backend.busy);onTriggered:root.openTrackRemovalUndo()}
             Action {text:"Rétablir";enabled:false}
             MenuSeparator {}
-            Action {text:"Renommer la liste…";enabled:backend.localEditable;onTriggered:root.playlistName("rename")}
-            Action{text:"Déplacer la liste vers un dossier…";enabled:backend.localEditable&&!backend.busy;onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
-            Action {text:"Retirer la liste du catalogue…";enabled:backend.localEditable;onTriggered:deletePlaylistDialog.open()}
+            Action {text:"Renommer la liste…";enabled:!root.miniPlayer&&(backend.localEditable);onTriggered:root.playlistName("rename")}
+            Action{text:"Déplacer la liste vers un dossier…";enabled:!root.miniPlayer&&(backend.localEditable&&!backend.busy);onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
+            Action {text:"Retirer la liste du catalogue…";enabled:!root.miniPlayer&&(backend.localEditable);onTriggered:deletePlaylistDialog.open()}
             MenuSeparator {}
-            Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:root.currentRow!==null;onTriggered:root.openTrackInfo()}
+            Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.openTrackInfo()}
             MenuSeparator {}
-            Action {text:"Préférences…";shortcut:"Ctrl+,";onTriggered:preferences.open()}
+            Action {text:"Préférences…";shortcut:"Ctrl+,";enabled:!root.miniPlayer;onTriggered:preferences.open()}
         }
         Menu {
             title:"Morceau";width:350
-            Action{text:"Créer une liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.directRecommendations()}
-            Action{text:"Options des recommandations…";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.openRecommendations()}
+            Action{text:"Créer une liste de morceaux similaires";enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy);onTriggered:root.directRecommendations()}
+            Action{text:"Options des recommandations…";enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy);onTriggered:root.openRecommendations()}
             MenuSeparator {}
-            Action {text:"Lire";enabled:root.currentRow!==null;onTriggered:root.chooseAndPlay(root.activeIndex)}
-            Action {text:"Lire ensuite";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(true)}
-            Action {text:"Ajouter à la file d’attente";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(false)}
-            Action{text:"Afficher dans l’explorateur de fichiers";enabled:root.selectedRows().length===1;onTriggered:root.openSelectedMediaDirectory()}
+            Action {text:"Lire";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.chooseAndPlay(root.activeIndex)}
+            Action {text:"Lire ensuite";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(true)}
+            Action {text:"Ajouter à la file d’attente";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(false)}
+            Action{text:"Afficher dans l’explorateur de fichiers";enabled:!root.miniPlayer&&(root.selectedRows().length===1);onTriggered:root.openSelectedMediaDirectory()}
             MenuSeparator {}
-            Action {text:"Ajouter à une liste de lecture…";enabled:root.currentRow!==null&&root.editablePlaylists.length>0;onTriggered:addTrackDialog.open()}
-            Action {text:"Copier la liste en liste locale…";enabled:backend.selectedPlaylist;onTriggered:root.playlistName("copy")}
-            Action {text:"Retirer de la liste";enabled:backend.localEditable&&root.currentRow!==null;onTriggered:root.removeSelectedMembers()}
-            Action {text:"Supprimer de la bibliothèque…";enabled:root.selectedRows().length>0&&!backend.busy&&!root.deviceView;onTriggered:root.openTrackRemoval()}
+            Action {text:"Ajouter à une liste de lecture…";enabled:!root.miniPlayer&&(root.currentRow!==null&&root.editablePlaylists.length>0);onTriggered:addTrackDialog.open()}
+            Action {text:"Copier la liste en liste locale…";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:root.playlistName("copy")}
+            Action {text:"Retirer de la liste";enabled:!root.miniPlayer&&(backend.localEditable&&root.currentRow!==null);onTriggered:root.removeSelectedMembers()}
+            Action {text:"Supprimer de la bibliothèque…";enabled:!root.miniPlayer&&(root.selectedRows().length>0&&!backend.busy&&!root.deviceView);onTriggered:root.openTrackRemoval()}
         }
         Menu {
             title:"Affichage";width:310
+            Action{id:miniToggleAction;text:root.miniPlayer?"Afficher la bibliothèque (Ctrl+Shift+M)":"Mini-lecteur (Ctrl+Shift+M)";checkable:true;checked:root.miniPlayer;enabled:!root.miniTransition;onTriggered:root.toggleMini()}
             Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
             Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
             MenuSeparator {}
-            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.facetView&&!root.deviceView;onTriggered:{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}
+            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(!root.facetView&&!root.deviceView);onTriggered:{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}
             MenuSeparator {}
             Menu {
                 title:"Afficher comme";width:225
-                Action {text:"Artistes";onTriggered:root.browse("artists","Artistes")}
-                Action {text:"Albums";onTriggered:root.browse("albums","Albums")}
-                Action {text:"Morceaux";onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("tracks","Morceaux")}
-                Action {text:"Liste de lecture";enabled:backend.selectedPlaylist;onTriggered:root.choosePlaylistPresentation("playlist")}
-                Action {text:"Genres";onTriggered:root.browse("genres","Genres")}
-                Action {text:"Compositeurs";onTriggered:root.browse("composers","Compositeurs")}
+                Action {text:"Artistes";enabled:!root.miniPlayer;onTriggered:root.browse("artists","Artistes")}
+                Action {text:"Albums";enabled:!root.miniPlayer;onTriggered:root.browse("albums","Albums")}
+                Action {text:"Morceaux";enabled:!root.miniPlayer;onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("tracks","Morceaux")}
+                Action {text:"Liste de lecture";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:root.choosePlaylistPresentation("playlist")}
+                Action {text:"Genres";enabled:!root.miniPlayer;onTriggered:root.browse("genres","Genres")}
+                Action {text:"Compositeurs";enabled:!root.miniPlayer;onTriggered:root.browse("composers","Compositeurs")}
             }
             Menu {
                 title:"Navigateur par colonnes";width:300
-                Action {text:root.columnBrowser?"Masquer le navigateur par colonnes":"Afficher le navigateur par colonnes";enabled:backend.catalog.length>0;onTriggered:root.toggleColumnBrowser()}
+                Action {text:root.columnBrowser?"Masquer le navigateur par colonnes":"Afficher le navigateur par colonnes";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:root.toggleColumnBrowser()}
             }
-            Action {text:"Ordre de la liste de lecture";enabled:backend.selectedPlaylist;onTriggered:backend.sortTracks("position")}
-            Action{text:"Actualiser les pochettes locales";enabled:backend.catalog.length>0;onTriggered:backend.refreshArtwork()}
-            Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;onTriggered:root.showSystemLists=!root.showSystemLists}
+            Action {text:"Ordre de la liste de lecture";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:backend.sortTracks("position")}
+            Action{text:"Actualiser les pochettes locales";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:backend.refreshArtwork()}
+            Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;enabled:!root.miniPlayer;onTriggered:root.showSystemLists=!root.showSystemLists}
             MenuSeparator {}
-            Action {text:"Bibliothèque";onTriggered:root.browse("tracks","Morceaux")}
-            Action {text:"Gestion des appareils";onTriggered:root.openDevice()}
+            Action {text:"Bibliothèque";enabled:!root.miniPlayer;onTriggered:root.browse("tracks","Morceaux")}
+            Action {text:"Gestion des appareils";enabled:!root.miniPlayer;onTriggered:root.openDevice()}
         }
         Menu {
             title:"Contrôles";width:275
@@ -4794,7 +5079,7 @@ ApplicationWindow {
         }
         Menu {
             title:"Aide";width:250
-            Action {text:"À propos de Wapititune";onTriggered:about.open()}
+            Action {text:"À propos de Wapititune";enabled:!root.miniPlayer;onTriggered:about.open()}
         }
     }
     }
@@ -4810,7 +5095,24 @@ ApplicationWindow {
         }
     }
 
+    RowLayout{
+        id:compactBody;anchors.fill:parent;anchors.margins:14;spacing:14;visible:root.miniPlayer
+        Rectangle{
+            Layout.preferredWidth:80;Layout.preferredHeight:80;Layout.alignment:Qt.AlignVCenter
+            color:root.palette.alternateBase;radius:5;clip:true
+            Image{id:compactCover;anchors.fill:parent;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false}
+            Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:28;color:root.palette.mid;Accessible.name:"Aucune pochette"}
+        }
+        ColumnLayout{
+            Layout.fillWidth:true;Layout.alignment:Qt.AlignVCenter
+            Label{Layout.fillWidth:true;text:root.playingTitle||"Wapititune";font.bold:true;font.pixelSize:17;elide:Text.ElideRight}
+            Label{Layout.fillWidth:true;text:root.playingArtist||"Aucune lecture active";elide:Text.ElideRight;opacity:0.78}
+            Label{Layout.fillWidth:true;text:root.pendingQueue.length+" morceau(x) dans la file d’attente";elide:Text.ElideRight;opacity:0.65}
+        }
+        Button{id:miniReturn;text:"Bibliothèque";Accessible.name:"Afficher la bibliothèque complète";ToolTip.text:"Ctrl+Shift+M";onClicked:root.restoreMini()}
+    }
     ColumnLayout {
+        id:libraryBody;visible:!root.miniPlayer
         anchors.fill:parent; spacing:0
         ToolBar {
             Layout.fillWidth:true; implicitHeight:39

@@ -256,12 +256,21 @@ fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std:
         let loc=field("Location");
         let path=crate::catalog::decode_local_file_uri(&loc)?;
         let ext=path.extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase();
+        // The music-only ITL writer must not turn a suffix-only or
+        // explicit audiobook/video/etc. into a Music playlist occurrence.
+        // Scanner's typed native ilst evidence is available before generic
+        // metadata conversion. A missing/ambiguous field is not proof.
+        let media_kind=&row["RockDock MP4 Media Kind"];
+        if ext=="m4b" || (kind=="Mp4" && *media_kind!=json!("absent") && media_kind.as_u64()!=Some(1)){
+            *counts.entry("M4B / catégorie MP4 non musicale ou indéterminée : création ITL native non validée ; lecture locale conservée".into()).or_default()+=1;
+            continue
+        }
         // Lofty reports container types, not the specific MP4/Ogg codec.
         // The M4A/Ogg labels are intentionally generic reference metadata.
         let fmt=match (kind.as_str(),ext.as_str()){
             ("Mpeg","mp3")=>"mp3",("Flac","flac")=>"flac",
-            ("Mp4","m4a"|"mp4"|"m4b") if row["RockDock MP4 Codec"]=="AAC"=>"aac",
-            ("Mp4","m4a"|"mp4"|"m4b") if row["RockDock MP4 Codec"]=="ALAC"=>"alac",
+            ("Mp4","m4a"|"mp4") if row["RockDock MP4 Codec"]=="AAC"=>"aac",
+            ("Mp4","m4a"|"mp4") if row["RockDock MP4 Codec"]=="ALAC"=>"alac",
             ("Wav","wav")=>"wav",("Vorbis","ogg"|"oga")=>"vorbis",
             ("Opus","opus"|"ogg"|"oga")=>"opus",("Aiff","aiff"|"aif"|"aifc")=>"aiff",
             _=>{*counts.entry(format!("{kind}/{ext}/{}",row["RockDock MP4 Codec"].as_str().unwrap_or("?"))).or_default()+=1;continue}

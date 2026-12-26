@@ -18,12 +18,15 @@ fn mhoh(kind: u32, text: &str) -> Vec<u8> {
     v
 }
 fn track(id: u32, title: &str, pid: u64) -> Vec<u8> {
+    track_at(id,title,pid,&format!("C:\\Music\\test{id}.wav"))
+}
+fn track_at(id: u32, title: &str, pid: u64, location:&str) -> Vec<u8> {
     let fields = [
         mhoh(2, title),
         mhoh(3, "Fictional album"),
         mhoh(4, "Fictional artist"),
         mhoh(8, "Fictional comment"),
-        mhoh(0xB, &format!("C:\\Music\\test{id}.wav")),
+        mhoh(0xB, location),
     ]
     .concat();
     let mut extra = vec![0; 184];
@@ -352,9 +355,10 @@ fn playlist_1210(pid:u64,title:&str,ids:&[u32],first_occurrence:u32)->Vec<u8>{
     }
     out
 }
-fn fixture_1210()->Vec<u8>{
+fn fixture_1210()->Vec<u8>{fixture_1210_paths(&[r"C:\Music\test42.wav",r"C:\Music\test43.wav",r"C:\Music\test44.wav"])}
+fn fixture_1210_paths(paths:&[&str;3])->Vec<u8>{
     let mut tracks=master(b"mlth",3);
-    tracks.extend(track(42,"A",0xABC));tracks.extend(track(43,"B",0xDEF));tracks.extend(track(44,"C",0xFED));
+    tracks.extend(track_at(42,"A",0xABC,paths[0]));tracks.extend(track_at(43,"B",0xDEF,paths[1]));tracks.extend(track_at(44,"C",0xFED,paths[2]));
     let mut lists=master(b"mlph",2);
     lists.extend(playlist_1210(0x222,"Road",&[42,43,42],100));
     lists.extend(playlist_1210(0x333,"Unrelated",&[44],200));
@@ -426,5 +430,65 @@ fn direct_itl_index_reuses_fingerprint_and_never_edits_source(){
     assert!(rockdock::itl::direct_index(&src,&cache,&[original_rule],&cancel).is_err());
     let mut invalid=data.clone();invalid[17]=b'9';fs::write(&src,&invalid).unwrap();
     assert!(rockdock::itl::direct_index(&src,&cache,&[],&cancel).is_err());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn historical_migration_review_mixed_paths_source_preserved(){
+    use std::{sync::atomic::AtomicBool,os::unix::fs::PermissionsExt,path::Path};
+    use rockdock::{itl,media_map::Rule,catalog};
+    let d=std::env::temp_dir().join(format!("wapititune-history-review-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let src=d.join("iTunes Library.itl");let cache=d.join("private-cache");
+    let data=fixture_1210_paths(&["C:/Music/song.wav","D:/Music/song.wav","//server/share/other.wav"]);
+    fs::write(&src,&data).unwrap();
+    let cancel=AtomicBool::new(false);
+    let base=itl::direct_index(&src,&cache,&[],&cancel).unwrap();
+    let index=Path::new(base["catalog"].as_str().unwrap());
+    let c=d.join("c");let e=d.join("d");let u=d.join("unc");
+    for p in [&c,&e,&u]{fs::create_dir(p).unwrap();}
+    // Stat-only presence test, no actual WAV/audio data.
+    fs::write(c.join("song.wav"),[]).unwrap();fs::write(e.join("song.wav"),[]).unwrap();
+    let rules=vec![Rule{source:"C:/Music".into(),destination:c.clone()},Rule{source:"D:/Music".into(),destination:e.clone()},Rule{source:"//server/share".into(),destination:u.clone()}];
+    let review=|r:&[Rule]|itl::historical_mapping_preview(index,r,&cancel,|_,_|{}).unwrap();
+    let groups=review(&[]);
+    assert_eq!(groups["groups"],json!({"C:/":1,"D:/":1,"//server/share":1}));
+    let partial=review(&rules);assert_eq!(partial["counts"]["mapped_missing"],1);assert_eq!(partial["can_apply"],false);
+    assert!(itl::historical_mapping_open(index,&cache,&rules,partial["token"].as_str().unwrap(),&cancel,|_,_|{}).is_err());
+    let chosen=&rules[..2];let valid=review(chosen);assert_eq!(valid["eligible"],2);assert_eq!(valid["counts"]["unmapped_legacy"],1);assert_eq!(valid["can_apply"],true);
+    let mut conflicting=chosen.to_vec();conflicting[1].destination=c.clone();let collision=review(&conflicting);assert_eq!(collision["counts"]["target_collision"],2);assert_eq!(collision["can_apply"],false);
+    conflicting.push(Rule{source:"C:/Music".into(),destination:e.clone()});let ambiguity=review(&conflicting);assert_eq!(ambiguity["counts"]["ambiguous_rule"],1);assert_eq!(ambiguity["can_apply"],false);
+    fs::remove_file(c.join("song.wav")).unwrap();
+    std::os::unix::fs::symlink(e.join("song.wav"),c.join("song.wav")).unwrap();
+    let unsafe_review=review(chosen);assert_eq!(unsafe_review["counts"]["mapped_not_regular"],1);assert_eq!(unsafe_review["can_apply"],false);
+    fs::remove_file(c.join("song.wav")).unwrap();
+    assert!(itl::historical_mapping_open(index,&cache,chosen,valid["token"].as_str().unwrap(),&cancel,|_,_|{}).is_err());
+    fs::write(c.join("song.wav"),[]).unwrap();let valid=review(chosen);
+    let mapped=itl::historical_mapping_open(index,&cache,chosen,valid["token"].as_str().unwrap(),&cancel,|_,_|{}).unwrap();
+    let mapped_index=Path::new(mapped["catalog"].as_str().unwrap());
+    assert_eq!(mapped["mapped"],2);assert_eq!(mapped["sha256"],base["sha256"]);assert_ne!(mapped_index,index);
+    assert_eq!(fs::metadata(mapped_index).unwrap().permissions().mode()&0o777,0o400);
+    let old=catalog::track_metadata(index,"44").unwrap();let new=catalog::track_metadata(mapped_index,"44").unwrap();
+    assert_eq!(old["Location"],new["Location"]);assert_eq!(old["Persistent ID"],new["Persistent ID"]);
+    let old=catalog::track_metadata(index,"42").unwrap();let new=catalog::track_metadata(mapped_index,"42").unwrap();
+    assert_eq!(old["RockDock Original Location"],new["RockDock Original Location"]);assert!(rockdock::media_map::equivalent_source_paths(old["Location"].as_str().unwrap(),new["RockDock Original Location"].as_str().unwrap()));assert_eq!(old["Persistent ID"],new["Persistent ID"]);
+    assert_eq!(catalog::playlists(index).unwrap(),catalog::playlists(mapped_index).unwrap());
+    let before_lists=catalog::export_library(index).unwrap()["Playlists"].clone();
+    assert_eq!(catalog::export_library(mapped_index).unwrap()["Playlists"],before_lists);
+    assert!(before_lists.as_array().unwrap().iter().any(|p|p["Playlist Items"]==json!([{"Track ID":42},{"Track ID":43},{"Track ID":42}])));
+    assert_eq!(fs::read(&src).unwrap(),data);
+    assert!(itl::historical_mapping_preview(mapped_index,&[],&cancel,|_,_|{}).is_err());
+    // Two distinct IDs sharing the exact original reference are intentional
+    // library duplicates, not an accidental drive-collapse collision.
+    let dup=d.join("Duplicate.itl");
+    fs::write(&dup,fixture_1210_paths(&["C:/Music/song.wav","C:/Music/song.wav","D:/Music/song.wav"])).unwrap();
+    let dup_base=itl::direct_index(&dup,&cache,&[],&cancel).unwrap();
+    let dup_index=Path::new(dup_base["catalog"].as_str().unwrap());
+    let dup_review=itl::historical_mapping_preview(dup_index,chosen,&cancel,|_,_|{}).unwrap();
+    assert_eq!(dup_review["eligible"],3);assert_eq!(dup_review["can_apply"],true);
+    // Original ITL source replacement invalidates even an otherwise valid
+    // fresh stat preview token on the old derived index.
+    fs::write(&src,fixture_1210_paths(&["D:/Music/song.wav","C:/Music/song.wav","//server/share/other.wav"])).unwrap();
+    assert!(itl::historical_mapping_open(index,&cache,chosen,valid["token"].as_str().unwrap(),&cancel,|_,_|{}).is_err());
     fs::remove_dir_all(d).unwrap();
 }
