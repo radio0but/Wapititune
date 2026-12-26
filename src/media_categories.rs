@@ -6,6 +6,9 @@ use serde_json::{Value,json};
 use std::collections::{HashMap,HashSet};
 
 pub const CATEGORIES: &[&str] = &["movies","tv","music-videos","videos","audiobooks","books","podcasts"];
+/// Music is a valid explicit browser filter, but not an inferred native
+/// nonmusic system-list marker. Keep the inference whitelist untouched.
+pub fn is_view_category(kind:&str)->bool{kind=="music"||CATEGORIES.contains(&kind)}
 const ITL_CATEGORY_KEY: &str = "RockDock ITL Inferred Category";
 
 /// An exact iTunes system prefix has already been established by the caller.

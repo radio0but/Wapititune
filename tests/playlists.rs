@@ -342,7 +342,11 @@ fn standalone_playlist_export_preserves_identity_order_and_rejects_missing() {
         "3":{"Track ID":3,"Persistent ID":"A003","Name":"Unrelated"}
     },"Playlists":[
         {"Name":"Été","Playlist ID":100,"Playlist Persistent ID":"P001","Playlist Items":[{"Track ID":1},{"Track ID":2},{"Track ID":1}]},
-        {"Name":"Missing","Playlist Persistent ID":"P002","Playlist Items":[{"Track ID":9}]}
+        {"Name":"Missing","Playlist Persistent ID":"P002","Playlist Items":[{"Track ID":9}]},
+        {"Name":"Historical smart","Playlist Persistent ID":"P003","Smart Info":{"$type":"data","base64":"AQID"},
+         "Smart Criteria":{"$type":"data","base64":"AAEC/w=="},"Playlist Items":[{"Track ID":1},{"Track ID":2},{"Track ID":1}]},
+        {"Name":"Historical Genius","Playlist Persistent ID":"P004","Genius Track ID":2,"Playlist Items":[{"Track ID":2},{"Track ID":1},{"Track ID":2}]},
+        {"Name":"Folder metadata","Playlist Persistent ID":"P005","Folder":true,"Smart Info":{"$type":"data","base64":"AA=="}}
     ]});
     catalog::build_catalog(&source,&db).unwrap();
     let dest=d.join("one.xml");
@@ -353,6 +357,19 @@ fn standalone_playlist_export_preserves_identity_order_and_rejects_missing() {
     assert_eq!(reread["Tracks"].as_object().unwrap().len(),2);
     assert_eq!(reread["Tracks"]["1"],source["Tracks"]["1"]);
     assert!(catalog::export_playlist(&db,1).unwrap_err().contains("unresolved"));
+    assert_eq!(catalog::smart_xml_export_count(&exported),0);
+    let rows=catalog::playlists(&db).unwrap();
+    for (ordinal,kind) in [(2,"apple_opaque"),(3,"genius")]{
+        let row=&rows[ordinal];assert_eq!(row["smart_kind"],kind);assert_eq!(row["smart"],true);assert_eq!(row["editable"],false);
+        assert!(!catalog::playlist_editable(&db,ordinal).unwrap());
+        assert!(catalog::edit_playlist(&db,ordinal,PlaylistEdit::Rename("Must remain protected".into())).is_err());
+        let snapshot=catalog::export_playlist(&db,ordinal).unwrap();assert_eq!(catalog::smart_xml_export_count(&snapshot),1);
+        let target=d.join(format!("protected-{ordinal}.xml"));rockdock::export::write_xml_new(&snapshot,&target).unwrap();
+        let roundtrip=rockdock::import_xml(&target).unwrap();
+        assert_eq!(roundtrip["Playlists"],json!([source["Playlists"][ordinal]]));
+        assert_eq!(roundtrip["Tracks"]["1"]["Persistent ID"],"A001");assert_eq!(roundtrip["Tracks"]["2"]["Persistent ID"],"A002");
+    }
+    assert_eq!(catalog::smart_xml_export_count(&catalog::export_library(&db).unwrap()),2);
     assert!(rockdock::export::write_xml_new(&exported,&dest).is_err());
     let local=catalog::copy_playlist(&db,0,"Local été").unwrap();
     let ex=catalog::export_playlist(&db,local).unwrap();

@@ -402,6 +402,21 @@ fn owned_static_smart_rules_are_frozen_version_scoped_and_transactional(){
     let info=target.unwrap();let mut altered=inner.clone();altered[info]=1;
     let live=d.path().join("unsupported-live.itl");std::fs::write(&live,itl_rs::wrap_1210_candidate_experimental(header,&altered).unwrap()).unwrap();let refusal=d.path().join("refused-live-copy.itl");assert!(create_native_editable_copy(&live,&refusal).is_err());assert!(!refusal.exists());
     let mut altered=inner;altered[info+24]=0x7f;let unknown=d.path().join("unsupported-info.itl");std::fs::write(&unknown,itl_rs::wrap_1210_candidate_experimental(header,&altered).unwrap()).unwrap();let refusal=d.path().join("refused-unknown-copy.itl");assert!(create_native_editable_copy(&unknown,&refusal).is_err());assert!(!refusal.exists());
+    // The exact generated live/unknown copies are still browsable and
+    // exportable as opaque snapshots; the editable graph remains refused.
+    let cache=d.path().join("readonly-smart-cache");let cancel=AtomicBool::new(false);
+    for (n,source) in [live,unknown].iter().enumerate(){
+        let original=std::fs::read(source).unwrap();
+        let projection=rockdock::itl::import_experimental(source).unwrap();let expected=find(&projection,&rock);
+        let result=rockdock::itl::direct_index(source,&cache,&[],&cancel).unwrap();assert_eq!(result["native_editable"],false);
+        let index=std::path::Path::new(result["catalog"].as_str().unwrap());
+        let row=rockdock::catalog::playlists(index).unwrap().as_array().unwrap().iter().find(|r|r["persistent_id"]==rock).unwrap().clone();
+        assert_eq!(row["smart_kind"],"apple_opaque");assert_eq!(row["editable"],false);
+        let export=rockdock::catalog::export_playlist(index,row["ordinal"].as_str().unwrap().parse().unwrap()).unwrap();assert_eq!(rockdock::catalog::smart_xml_export_count(&export),1);
+        let xml=d.path().join(format!("opaque-{n}.xml"));rockdock::export::write_xml_new(&export,&xml).unwrap();
+        let decoded=rockdock::import_xml(&xml).unwrap();
+        assert_eq!(decoded["Playlists"][0],expected);assert_eq!(std::fs::read(source).unwrap(),original);
+    }
 }
 
 #[test]

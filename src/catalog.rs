@@ -617,7 +617,7 @@ pub fn playlists(path: &Path) -> Result<Value, String> {
         let system=imported_is_system(&raw);
         all.push(json!({"ordinal":r[0],"persistent_id":r[1],"parent_id":text(&raw,"Parent Persistent ID"),"name":text(&raw,"Name"),"count":count,
             "local":local_xml_imports.contains(&r[0]),"editable":editable,"edited":edited,"visible":raw["Visible"]!=false&&!system,"system":system,
-            "folder":raw["Folder"]==true,"smart":imported_is_smart(&raw)}));
+            "folder":raw["Folder"]==true,"smart":imported_is_smart(&raw),"smart_kind":imported_smart_kind(&raw)}));
     }
     let lib = library_id(&db)?;
     let recommendation_meta=if recommendation_table(&db,"recommendation_playlists")?{
@@ -627,7 +627,7 @@ pub fn playlists(path: &Path) -> Result<Value, String> {
     }else{Default::default()};
     for (id, p) in active_local(&db)? {
         all.push(json!({"ordinal":(LOCAL_PLAYLIST_OFFSET+id).to_string(),"persistent_id":local_pid(&lib,id),"parent_id":p.parent_id,
-            "name":p.name,"count":if p.smart_rules.is_some(){"auto".into()}else{p.items.iter().filter(|id|!removed.contains(*id)).count().to_string()},"local":true,"editable":true,"folder":p.folder,"smart":p.smart_rules.is_some(),"rules":p.smart_rules,"recommendation":recommendation_meta.get(&id.to_string())}));
+            "name":p.name,"count":if p.smart_rules.is_some(){"auto".into()}else{p.items.iter().filter(|id|!removed.contains(*id)).count().to_string()},"local":true,"editable":true,"folder":p.folder,"smart":p.smart_rules.is_some(),"smart_kind":p.smart_rules.as_ref().map(|_|"local_calculated"),"rules":p.smart_rules,"recommendation":recommendation_meta.get(&id.to_string())}));
     }
     db.exec("COMMIT")?;Ok(Value::Array(all))
 }
@@ -1213,8 +1213,19 @@ fn imported_effective(db:&Db,ordinal:usize)->Result<ImportedRevision,String>{
 fn imported_is_system(raw:&Value)->bool{
     raw["Master"]==true||raw["Distinguished Kind"].as_u64().is_some_and(|n|n>0)||raw["RockDock ITL System Candidate"]==true
 }
-fn imported_is_smart(raw:&Value)->bool{
-    raw.get("RockDock Smart Rules").is_some()||raw.get("Smart Info").is_some()||raw.get("Smart Criteria").is_some()||raw.get("Genius Track ID").is_some()||raw["Smart Playlist"]==true
+/// Presentation only: imported native criteria are still opaque data. No
+/// interpretation, rule translation, or membership mutation is attempted.
+fn imported_smart_kind(raw:&Value)->Option<&'static str>{
+    if raw.get("Genius Track ID").is_some(){Some("genius")}
+    else if raw.get("Smart Info").is_some()||raw.get("Smart Criteria").is_some()||raw["Smart Playlist"]==true{Some("apple_opaque")}
+    else if raw.get("RockDock Smart Rules").is_some(){Some("local_snapshot")}
+    else{None}
+}
+fn imported_is_smart(raw:&Value)->bool{imported_smart_kind(raw).is_some()}
+/// Count exported user smart/Genius lists for a presentation warning only.
+pub fn smart_xml_export_count(lib:&Value)->usize{
+    lib["Playlists"].as_array().map(|rows|rows.iter().filter(|p|
+        !imported_is_system(p)&&p["Folder"]!=true&&imported_is_smart(p)).count()).unwrap_or(0)
 }
 fn imported_protected(raw:&Value)->bool{
     imported_is_system(raw)||imported_is_smart(raw)||raw["Folder"]==true||raw["Visible"]==false
@@ -1605,10 +1616,12 @@ pub fn facets(
     if !(1..=1000).contains(&limit) {
         return Err("Invalid page size".into());
     }
+    let (music_only,kind)=kind.strip_prefix("music-").map(|k|(true,k)).unwrap_or((false,kind));
     let (field, secondary) = facet_columns(kind)?;
     let db = Db::open(path, 1)?;
     verify_catalog(&db)?;
-    let mut args=Vec::new();let condition=format!("({}) AND {}",search_where(&db,query,&mut args)?.unwrap_or("1".into()),active_clause(&db,"t.track_id")?);
+    let mut args=Vec::new();let mut condition=format!("({}) AND {}",search_where(&db,query,&mut args)?.unwrap_or("1".into()),active_clause(&db,"t.track_id")?);
+    if music_only{condition.push_str(&format!(" AND ({})='music'",crate::media_categories::sql_expression()));}
     let (ls, off) = (limit.to_string(), offset.to_string());
     let count=db.prepare(&format!("SELECT COUNT(*) FROM (SELECT {field},{secondary} FROM tracks t WHERE {condition} GROUP BY {field},{secondary})"))?.run(&sql_args(&args),1)?
         .first().and_then(|r|r.first()).and_then(|s|s.parse::<usize>().ok()).ok_or("Invalid category count")?;
@@ -2445,12 +2458,14 @@ fn track_selection(
     };
     where_terms.push(active_clause(db,id)?);
     if let Some((kind, key, secondary)) = facet {
+        let (music_only,kind)=kind.strip_prefix("music-").map(|k|(true,k)).filter(|(_,k)|matches!(*k,"artists"|"albums"|"genres"|"composers")).unwrap_or((false,kind));
+        if music_only{where_terms.push(format!("({})='music'",crate::media_categories::sql_expression()));}
         let (f, s) = match kind {
             "artists" => ("t.artist".to_owned(), "''".to_owned()),
             "albums" => ("t.album".into(), ALBUM_ARTIST_SQL.into()),
             "genres" => (raw_col("Genre"), "''".into()),
             "composers" => (raw_col("Composer"), "''".into()),
-            "media" if crate::media_categories::CATEGORIES.contains(&key) => (crate::media_categories::sql_expression(), "''".into()),
+            "media" if crate::media_categories::is_view_category(key) => (crate::media_categories::sql_expression(), "''".into()),
             _ => return Err("Invalid facet".into()),
         };
         where_terms.push(format!("({f})=? AND ({s})=?"));
@@ -2475,7 +2490,7 @@ fn track_selection(
                 p.into()
             } else if recent {
                 format!("{date} DESC")
-            } else if facet.is_some_and(|(kind,_,_)|kind=="albums"){
+            } else if facet.is_some_and(|(kind,_,_)|matches!(kind,"albums"|"music-albums")){
                 format!("CAST({} AS INTEGER),CAST({} AS INTEGER),t.sort_title",raw_col("Disc Number"),raw_col("Track Number"))
             } else {
                 format!(
@@ -2597,6 +2612,13 @@ pub fn column_groups(
     offset: usize,
     query: &str,
 ) -> Result<Value, String> {
+    column_groups_scoped(path,dimension,filters,limit,offset,query,None)
+}
+/// Same existing grouping relation, optionally bounded to an explicit media
+/// category. Legacy callers and mixed playlist/device scopes stay unfiltered.
+pub fn column_groups_scoped(
+    path:&Path,dimension:&str,filters:&ColumnFilters,limit:usize,offset:usize,query:&str,media_category:Option<&str>
+)->Result<Value,String>{
     if !(1..=1000).contains(&limit) {
         return Err("Invalid page size".into());
     }
@@ -2613,6 +2635,10 @@ pub fn column_groups(
     let mut args = Vec::new();
     let mut terms = column_where(filters, &mut args);
     terms.push(active_clause(&db,"t.track_id")?);
+    if let Some(category)=media_category{
+        if !crate::media_categories::is_view_category(category){return Err("Invalid media category scope".into())}
+        terms.push(format!("({})=?",crate::media_categories::sql_expression()));args.push(category.to_owned());
+    }
     if let Some(term)=search_where(&db,query,&mut args)?{terms.push(term)}
     let wh = if terms.is_empty() {
         String::new()
@@ -3096,10 +3122,13 @@ pub fn artist_detail(
     offset: usize,
     limit: usize,
 ) -> Result<Value, String> {
+    artist_detail_scoped(path,artist,offset,limit,false)
+}
+pub fn artist_detail_scoped(path:&Path,artist:&str,offset:usize,limit:usize,music_only:bool)->Result<Value,String>{
     let mut tracks = sorted_tracks(
         path,
         None,
-        Some(("artists", artist, "")),
+        Some((if music_only{"music-artists"}else{"artists"}, artist, "")),
         false,
         &ColumnFilters::default(),
         "default",
@@ -3110,7 +3139,9 @@ pub fn artist_detail(
     )?;
     let db = Db::open(path, 1)?;
     verify_catalog(&db)?;
-    let groups=db.prepare(&format!("SELECT album,count(*),MIN(track_id) FROM tracks t WHERE artist=? AND {} GROUP BY album ORDER BY lower(album)",active_clause(&db,"t.track_id")?))?.run(&[artist],3)?;
+    let mut condition=active_clause(&db,"t.track_id")?;
+    if music_only{condition.push_str(&format!(" AND ({})='music'",crate::media_categories::sql_expression()));}
+    let groups=db.prepare(&format!("SELECT album,count(*),MIN(track_id) FROM tracks t WHERE artist=? AND {condition} GROUP BY album ORDER BY lower(album)"))?.run(&[artist],3)?;
     let album_count = groups.len();
     let albums=groups.into_iter().map(|r|json!({"album":r[0],"count":r[1].parse::<usize>().unwrap_or(0),"representative":r[2]})).collect::<Vec<_>>();
     tracks["artist"] = json!(artist);

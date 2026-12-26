@@ -10,6 +10,7 @@ ColumnLayout {
     required property string catalogPath
     property string loadedPath:""
     property string destination:""
+    property string destinationError:""
     property bool exportOnly:false
     property bool allTracks:false
     property var selectedTracks:({})
@@ -35,7 +36,15 @@ ColumnLayout {
                 if(!target.length||!controller.smokeTargetEmpty()){fail("Unsafe fixture path");return}
                 if(page.smokePortable&&!page.exportOnly)portableChoice.click()
                 if(page.smokePortable!==page.exportOnly){fail("Wrong transfer mode");return}
-                page.destination=target
+                page.selectDestination("mtp:/Synthetic Phone/Music")
+                if(page.destination.length||!page.destinationError.includes("Exporter localement")||previewButton.enabled||controller.busy||!controller.smokeTargetEmpty()){fail("MTP selection not blocked immediately");return}
+                page.selectDestination("file://remote.invalid/music")
+                if(page.destination.length||!page.destinationError.includes("distante")||previewButton.enabled||controller.busy||!controller.smokeTargetEmpty()){fail("Remote file URI not blocked immediately");return}
+                const localUri="file://localhost"+encodeURI(target)
+                page.selectDestination(localUri)
+                if(page.destination!==localUri||page.destinationError.length){fail("Local file URL refused");return}
+                page.selectDestination(target)
+                if(page.destination!==target||page.destinationError.length){fail("Local selection refused");return}
                 if(!playlistSelection.itemAtIndex(0))return
                 playlistSelection.itemAtIndex(0).click();phase=1
             }else if(phase===1){
@@ -44,6 +53,11 @@ ColumnLayout {
                 if(!a.checked||!b.checked||c.checked){fail("Playlist checkboxes not propagated");return}
                 b.click();c.click()
                 if(b.checked||!c.checked||Object.keys(page.excludedTracks).length!==1){fail("Individual exclusion failed");return}
+                const validTarget=page.destination, selectionBefore=JSON.stringify([page.selectedTracks,page.excludedTracks,page.selectedLists])
+                page.selectDestination("MTP:/Synthetic Phone/Music")
+                if(page.destination.length||JSON.stringify([page.selectedTracks,page.excludedTracks,page.selectedLists])!==selectionBefore){fail("Rejected destination changed selection");return}
+                page.selectDestination("file://localhost"+encodeURI(validTarget))
+                if(page.destinationError.length){fail("Local file URL conversion refused");return}
                 previewButton.click()
                 if(!controller.busy){fail("Preview did not start");return}
                 cancelButton.click();phase=2
@@ -82,6 +96,12 @@ ColumnLayout {
     function change(){
         controller.invalidate()
     }
+    function selectDestination(value){
+        // Only lexical URL/path validation: no device, KIO or filesystem I/O.
+        destinationError=controller.destinationHelp(value)
+        destination=destinationError.length?"":value
+        change()
+    }
     onVisibleChanged:refreshCatalog()
     onCatalogPathChanged:refreshCatalog()
     Component.onCompleted:refreshCatalog()
@@ -91,19 +111,20 @@ ColumnLayout {
     }
     Timer{interval:100;running:controller.busy;repeat:true;onTriggered:controller.poll()}
     Timer{id:searchDebounce;interval:160;onTriggered:page.reloadTracks()}
-    FolderDialog{id:folderPicker;title:page.exportOnly?"Choisir un dossier local pour l’export":"Choisir le dossier Musique monté";onAccepted:{page.destination=selectedFolder.toString();page.change()}}
+    FolderDialog{id:folderPicker;title:page.exportOnly?"Choisir un dossier local pour l’export":"Choisir le dossier Musique monté";onAccepted:page.selectDestination(selectedFolder.toString())}
     Label{text:"Android · Musicolet";font.bold:true;font.pixelSize:22}
     Label{text:"Sélectionnez les morceaux et listes, puis choisissez comment les transférer. Le mode synchronisation exige un dossier Linux monté prenant en charge la publication atomique; il ne gère que « Wapititune Sync ».";wrapMode:Text.WordWrap;Layout.fillWidth:true}
     RadioButton{text:"Synchroniser un dossier Linux monté (géré)";checked:!page.exportOnly;enabled:!controller.busy
-        onClicked:{if(page.exportOnly){page.exportOnly=false;page.destination="";page.change()}}}
+        onClicked:{if(page.exportOnly){page.exportOnly=false;page.destination="";page.destinationError="";page.change()}}}
     RadioButton{id:portableChoice;text:"Exporter localement (MTP / FAT / exFAT)";checked:page.exportOnly;enabled:!controller.busy
-        onClicked:{if(!page.exportOnly){page.exportOnly=true;page.destination="";page.change()}}}
+        onClicked:{if(!page.exportOnly){page.exportOnly=true;page.destination="";page.destinationError="";page.change()}}}
     Label{visible:page.exportOnly;text:"Choisissez un dossier de l’ordinateur distinct de la bibliothèque. Un nouveau dossier d’export sera créé, sans lire ni modifier le téléphone ou une ancienne synchronisation.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
     RowLayout{
         Layout.fillWidth:true
         Button{text:page.exportOnly?"Choisir le dossier local…":"Choisir le dossier…";enabled:!controller.busy;onClicked:folderPicker.open()}
         TextField{Layout.fillWidth:true;readOnly:true;text:page.destination;placeholderText:"Dossier cible non sélectionné"}
     }
+    Label{visible:page.destinationError.length>0;text:page.destinationError;wrapMode:Text.WordWrap;Layout.fillWidth:true;color:"#b24040"}
     CheckBox{text:"Toute la bibliothèque musicale";enabled:!controller.busy;checked:page.allTracks;onToggled:{page.allTracks=checked;page.selectedTracks={};page.excludedTracks={};page.change()}}
     RowLayout{
         Layout.fillWidth:true

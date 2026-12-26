@@ -53,6 +53,16 @@ décrit la dépendance aux capacités du système de fichiers. Une URI KDE
 Les garanties atomiques ne peuvent pas être supposées pour MTP, FAT ou
 exFAT. Aucune détection/écriture directe MTP n'a été ajoutée.
 
+Si le sélecteur KDE renvoie une adresse `mtp:/`, elle est immédiatement
+refusée (avant toute vérification du dossier, ouverture, montage ou tâche
+de transfert). La sélection des morceaux et listes reste intacte ; le
+dossier refusé est effacé et le mode d’export local/Dolphin est proposé.
+Les URI `file://` avec une autorité distante ou ambiguë et autres
+protocoles KIO sont aussi refusés. Seules les URI locales (autorité vide
+ou localhost) et chemins POSIX absolus non ambigus deviennent des
+candidats ; ils sont ensuite soumis aux contrôles de stockage habituels.
+Ce filtre est purement lexical et n’est pas une détection matérielle.
+
 **Alternative manuelle, sans risque pour les fichiers existants :**
 dans la page Android/Musicolet, choisir « Exporter localement
 (MTP / FAT / exFAT) », conserver la sélection des morceaux et listes,

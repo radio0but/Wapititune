@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Explicit local front-cover replacement only. The normal library/tag edits
-//! remain catalogue/ITL operations. No external media retrieval or device I/O.
-//! Keep all unmodified tag frames/blocks and the complete media tail verbatim.
+//! Explicit local media-file replacement transactions. Ordinary library/tag
+//! edits remain catalogue/ITL operations. No external media/device access.
+//! Keep unrelated tag frames/blocks and the complete media tail verbatim.
+mod flac_text;
 use lofty::{
     config::ParseOptions, file::{AudioFile,FileType,TaggedFileExt},
-    picture::{Picture,PictureInformation,PictureType}, probe::Probe, tag::Accessor,
+    picture::{Picture,PictureInformation,PictureType}, probe::Probe, tag::{Accessor,ItemKey},
 };
 use serde::Serialize;
 use serde_json::{Value,json};
@@ -65,6 +66,12 @@ fn sha_at(f:&mut File,at:u64)->Result<String,String>{
     f.seek(SeekFrom::Start(at)).map_err(err)?;
     let mut h=Sha256::new();let mut buf=[0;65536];
     loop {let n=f.read(&mut buf).map_err(err)?;if n==0{break}h.update(&buf[..n])}
+    Ok(format!("{:x}",h.finalize()))
+}
+fn sha_at_checked(f:&mut File,at:u64,cancel:&AtomicBool)->Result<String,String>{
+    f.seek(SeekFrom::Start(at)).map_err(err)?;
+    let mut h=Sha256::new();let mut buf=[0;65536];
+    loop{cancelled(cancel)?;let n=f.read(&mut buf).map_err(err)?;if n==0{break}h.update(&buf[..n])}
     Ok(format!("{:x}",h.finalize()))
 }
 fn sha(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
@@ -253,9 +260,12 @@ fn old_cover_report(tagged:&lofty::file::TaggedFile)->Result<Vec<Value>,String>{
         json!({"mime":p.mime_type().map(|m|m.as_str()),"size":p.data().len(),"sha256":sha(p.data()),"width":i.map(|v|v.width),"height":i.map(|v|v.height),"fully_decoded":decoded})
     }).collect())
 }
+#[derive(Clone,Serialize,PartialEq,Eq)]
+struct TextBinding{catalog_stamp:Stamp,row_sha256:String,library_sha256:String}
+enum Change{Cover(Cover),FlacText(flac_text::TextPlan,TextBinding)}
 struct Prepared{
     file:File,dir:File,source:PathBuf,backup:PathBuf,source_stamp:Stamp,catalog:PathBuf,id:String,native:Option<NativeBinding>,
-    source_sha:String,tail_sha:String,tag_layout:TagLayout,cover:Cover,fmt:Format,report:Value,
+    source_sha:String,tail_sha:String,tag_layout:TagLayout,change:Change,fmt:Format,report:Value,
 }
 fn prepare(catalog:&Path,id:&str,cover_path:&Path,backup_path:Option<&Path>)->Result<Prepared,String>{
     let (source,meta,native)=source_from_catalog(catalog,id)?;
@@ -292,9 +302,76 @@ fn prepare(catalog:&Path,id:&str,cover_path:&Path,backup_path:Option<&Path>)->Re
       "media_tail_sha256":tail_sha,"changes_required":!no_change,"source_untouched":true,"catalog_untouched":true,
       "native_owned_revision":native,"operation":"Replace embedded front-cover art only; exact backup retained on success"});
     let token=sha(&serde_json::to_vec(&report).map_err(err)?);report["token"]=json!(token);
-    Ok(Prepared{file,dir,source,backup,source_stamp,catalog:catalog.to_owned(),id:id.to_owned(),native,source_sha,tail_sha,tag_layout,cover,fmt,report})
+    Ok(Prepared{file,dir,source,backup,source_stamp,catalog:catalog.to_owned(),id:id.to_owned(),native,source_sha,tail_sha,tag_layout,change:Change::Cover(cover),fmt,report})
 }
 pub fn preview(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>)->Result<Value,String>{Ok(prepare(catalog,id,cover,backup)?.report)}
+// Physical text editing is deliberately narrower than artwork: only
+// independent local catalogues, never direct/historical ITL or managed copies.
+fn text_catalog_binding(catalog:&Path,id:&str)->Result<(PathBuf,Value,TextBinding),String>{
+    let cat=regular_read(catalog)?;let catalog_stamp=stamp(&cat)?;
+    let meta=crate::catalog::library_metadata(catalog)?;
+    let direct=meta.as_object().is_some_and(|m|m.keys().any(|key|key.starts_with("Wapititune Direct ")))
+        ||meta["RockDock Import Format"].as_str().is_some_and(|v|v.to_ascii_lowercase().contains("itl"));
+    if direct{return Err("Physical text tags are unavailable for all direct or imported historical ITL libraries".into())}
+    let row=crate::catalog::track_metadata(catalog,id)?;
+    if crate::media_categories::protected(&row){return Err("Protected media is not supported".into())}
+    if row["Track ID"].as_u64().map(|v|v.to_string()).as_deref()!=Some(id){return Err("Selected catalogue identity changed".into())}
+    let source=crate::catalog::decode_local_file_uri(row["Location"].as_str().ok_or("No selected local media location")?)?;
+    // No aliases, managed native SHA proof paths or ordinary organized batch
+    // paths, even if referenced through another local catalogue.
+    if source.components().any(|part|{let p=part.as_os_str().to_string_lossy();p.eq_ignore_ascii_case("Ajouts-ITL")||p.eq_ignore_ascii_case("Ajouts")})
+        ||row.as_object().is_some_and(|m|m.keys().any(|k|k.contains("Managed Copy"))){
+        return Err("Managed-copy path or proof; physical text tags refused".into())
+    }
+    if stamp(&cat)?!=catalog_stamp||stamp(&regular_read(catalog)?)?!=catalog_stamp{return Err("Catalogue changed during review".into())}
+    let binding=TextBinding{catalog_stamp,row_sha256:sha(&serde_json::to_vec(&row).map_err(err)?),library_sha256:sha(&serde_json::to_vec(&meta).map_err(err)?)};
+    Ok((source,row,binding))
+}
+fn prepare_text(catalog:&Path,id:&str,patch:&Value,backup_path:Option<&Path>,cancel:&AtomicBool)->Result<Prepared,String>{
+    cancelled(cancel)?;
+    let (source,row,binding)=text_catalog_binding(catalog,id)?;
+    if !source.extension().and_then(OsStr::to_str).is_some_and(|s|s.eq_ignore_ascii_case("flac")){return Err("Physical text tags currently support native FLAC only; MP3 and other formats deferred".into())}
+    if source.to_str().is_none()||backup_path.is_some_and(|p|p.to_str().is_none()){return Err("UTF-8 paths required for exact visible file review".into())}
+    if !source.is_absolute()||source.canonicalize().ok().as_deref()!=Some(source.as_path()){return Err("Canonical local source required; symlinks refused".into())}
+    let dir_path=source.parent().ok_or("Source directory missing")?;
+    let dir=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW).open(dir_path).map_err(err)?;
+    let dm=dir.metadata().map_err(err)?;
+    if dm.uid()!=unsafe{libc::geteuid()}||dm.mode()&0o022!=0{return Err("Source directory must be owned and not group/world writable".into())}
+    let name=source.file_name().ok_or("Source filename missing")?;
+    let mut file=openat(&dir,name,libc::O_RDONLY,0)?;
+    let source_stamp=owned_regular(&file)?;
+    let source_sha=sha_at_checked(&mut file,0,cancel)?;
+    let mut plan=flac_text::plan(&mut file,patch)?;
+    let tail_sha=sha_at_checked(&mut file,plan.tail_at,cancel)?;
+    inspect(&mut file,Format::Flac)?;
+    if stamp(&file)?!=source_stamp||sha_at_checked(&mut file,0,cancel)?!=source_sha{return Err("Source changed while reviewing".into())}
+    if text_catalog_binding(catalog,id)?.2!=binding{return Err("Catalogue changed while reviewing".into())}
+    let backup=backup_path.map(Path::to_owned).unwrap_or_else(||{
+        let mut n=name.to_os_string();n.push(format!(".wapititune-backup-{}",&source_sha[..12]));dir_path.join(n)
+    });
+    if !backup.is_absolute()||backup.parent()!=Some(dir_path)||backup.file_name().is_none()||backup==source{return Err("Choose a different sibling backup file path".into())}
+    if fs::symlink_metadata(&backup).is_ok(){return Err("Backup path exists; no overwrite".into())}
+    let tag_layout=TagLayout{prefix:std::mem::take(&mut plan.prefix),tail_at:plan.tail_at,nonfront:vec![],front_count:0};
+    let mut report=json!({"source":source,"source_stamp":source_stamp,"source_sha256":source_sha,"backup":backup,
+        "catalog":catalog,"catalog_binding":binding,"track_id":id,"persistent_id":row["Persistent ID"],"name":row["Name"],
+        "format":"FLAC / VorbisComment","fields":plan.changes,"media_tail_sha256":tail_sha,
+        "changes_required":plan.changed,"source_untouched":true,"catalog_untouched":true,
+        "operation":"Set selected FLAC text fields only; exact backup retained on success; catalogue not automatically changed"});
+    let token=sha(&serde_json::to_vec(&report).map_err(err)?);report["token"]=json!(token);
+    Ok(Prepared{file,dir,source,backup,source_stamp,catalog:catalog.to_owned(),id:id.to_owned(),native:None,
+        source_sha,tail_sha,tag_layout,change:Change::FlacText(plan,binding),fmt:Format::Flac,report})
+}
+pub fn text_preview(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>)->Result<Value,String>{text_preview_cancellable(catalog,id,patch,backup,&AtomicBool::new(false))}
+pub fn text_preview_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,cancel:&AtomicBool)->Result<Value,String>{Ok(prepare_text(catalog,id,patch,backup,cancel)?.report)}
+pub fn text_apply_cancellable(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool)->Result<Value,String>{
+    text_apply_inner(catalog,id,patch,backup,token,confirmed,cancel,||{})
+}
+fn text_apply_inner(catalog:&Path,id:&str,patch:&Value,backup:Option<&Path>,token:&str,confirmed:bool,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
+    cancelled(cancel)?;
+    if !confirmed{return Err("Explicit confirmation of original FLAC file replacement required".into())}
+    let p=prepare_text(catalog,id,patch,backup,cancel)?;
+    apply_prepared(p,token,cancel,before_exchange)
+}
 fn stage_name()->Result<std::ffi::OsString,String>{
     let mut b=[0u8;16];File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut b)).map_err(err)?;
     Ok(format!(".wapititune-cover-stage-{}",b.iter().map(|v|format!("{v:02x}")).collect::<String>()).into())
@@ -310,24 +387,58 @@ fn verify_native(p:&Prepared)->Result<(),String>{
         let (source,_,actual)=source_from_catalog(&p.catalog,&p.id)?;
         if source!=p.source||actual.as_ref()!=Some(expected){return Err("Owned ITL binding changed; reload before file edit".into())}
     }
+    if let Change::FlacText(_,expected)=&p.change{
+        let (source,_,actual)=text_catalog_binding(&p.catalog,&p.id)?;
+        if source!=p.source||&actual!=expected{return Err("Catalogue binding changed; no file replacement".into())}
+    }
     Ok(())
 }
-fn verify_source(p:&mut Prepared)->Result<(),String>{
-    let name=p.source.file_name().unwrap();
+fn verify_parent(p:&Prepared)->Result<(),String>{
     let parent=p.source.parent().ok_or("Source directory missing")?;
     let actual=fs::symlink_metadata(parent).map_err(err)?;
     let pinned=p.dir.metadata().map_err(err)?;
-    if !actual.is_dir()||actual.dev()!=pinned.dev()||actual.ino()!=pinned.ino()||parent.canonicalize().ok().as_deref()!=Some(parent){return Err("Source directory changed since review; no edit".into())}
-    if stamp(&p.file)?!=p.source_stamp||current_stamp(&p.dir,name)?!=p.source_stamp||sha_at(&mut p.file,0)?!=p.source_sha{return Err("Source changed since review; no edit".into())}
+    if !actual.is_dir()||actual.dev()!=pinned.dev()||actual.ino()!=pinned.ino()||
+        actual.uid()!=unsafe{libc::geteuid()}||actual.mode()&0o022!=0||parent.canonicalize().ok().as_deref()!=Some(parent){
+        return Err("Source directory changed since review; no edit".into())
+    }
+    Ok(())
+}
+fn verify_source(p:&mut Prepared,cancel:&AtomicBool)->Result<(),String>{
+    let name=p.source.file_name().unwrap();
+    verify_parent(p)?;
+    if stamp(&p.file)?!=p.source_stamp||current_stamp(&p.dir,name)?!=p.source_stamp||sha_at_checked(&mut p.file,0,cancel)?!=p.source_sha{return Err("Source changed since review; no edit".into())}
     Ok(())
 }
 fn verify_stage(p:&mut Prepared,stage:&mut File)->Result<(),String>{
-    let raw=layout(stage,p.fmt,None)?;
-    if raw.nonfront!=p.tag_layout.nonfront||raw.front_count!=1||sha_at(stage,raw.tail_at)?!=p.tail_sha{return Err("Unrelated raw metadata or audio/container tail changed; source untouched".into())}
+    match &p.change{
+        Change::Cover(cover)=>{
+            let raw=layout(stage,p.fmt,None)?;
+            if raw.nonfront!=p.tag_layout.nonfront||raw.front_count!=1||sha_at(stage,raw.tail_at)?!=p.tail_sha{return Err("Unrelated raw metadata or audio/container tail changed; source untouched".into())}
+            let after=inspect(stage,p.fmt)?;
+            let pics=after.tags().iter().flat_map(|t|t.pictures()).filter(|v|v.pic_type()==PictureType::CoverFront).collect::<Vec<_>>();
+            if pics.len()!=1||pics[0].data()!=cover.bytes||pics[0].mime_type()!=cover.pic.mime_type(){return Err("Embedded front cover verification failed".into())}
+        },
+        Change::FlacText(plan,_)=>{
+            let tail=flac_text::verify(stage,plan)?;
+            if sha_at(stage,tail)?!=p.tail_sha{return Err("FLAC audio tail changed; source untouched".into())}
+            let after=inspect(stage,p.fmt)?;let tag=after.primary_tag().ok_or("Rewritten FLAC tag not readable")?;
+            for(name,value)in &plan.desired{
+                let actual=match name.as_str(){
+                    "Name"=>tag.title().map(|v|v.into_owned()),
+                    "Artist"=>tag.artist().map(|v|v.into_owned()),
+                    "Album"=>tag.album().map(|v|v.into_owned()),
+                    "Album Artist"=>tag.get_string(ItemKey::AlbumArtist).map(str::to_owned),
+                    "Genre"=>tag.genre().map(|v|v.into_owned()),
+                    "Track Number"=>tag.track().map(|n|n.to_string()),
+                    "Year"=>tag.date().filter(|d|d.month.is_none()&&d.day.is_none()&&d.hour.is_none()&&d.minute.is_none()&&d.second.is_none()).map(|d|d.year.to_string()),
+                    _=>None
+                };
+                if actual.as_deref()!=Some(value.as_str()){return Err(format!("Independent FLAC tag reader disagrees on {name}; no edit"))}
+            }
+        }
+    }
     let before=inspect(&mut p.file,p.fmt)?;let after=inspect(stage,p.fmt)?;
     if before.properties().duration()!=after.properties().duration()||before.properties().sample_rate()!=after.properties().sample_rate()||before.properties().channels()!=after.properties().channels(){return Err("Audio properties changed; source untouched".into())}
-    let pics=after.tags().iter().flat_map(|t|t.pictures()).filter(|v|v.pic_type()==PictureType::CoverFront).collect::<Vec<_>>();
-    if pics.len()!=1||pics[0].data()!=p.cover.bytes||pics[0].mime_type()!=p.cover.pic.mime_type(){return Err("Embedded front cover verification failed".into())}
     Ok(())
 }
 /// Apply requires the exact preview token and a separately supplied explicit
@@ -341,13 +452,17 @@ pub fn apply_cancellable(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,
 fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str,confirm_original:bool,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
     cancelled(cancel)?;
     if !confirm_original{return Err("Explicit confirmation of original file replacement required".into())}
-    let mut p=prepare(catalog,id,cover,backup)?;
+    let p=prepare(catalog,id,cover,backup)?;
+    apply_prepared(p,token,cancel,before_exchange)
+}
+fn apply_prepared(mut p:Prepared,token:&str,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
+    cancelled(cancel)?;
     if p.report["token"].as_str()!=Some(token){return Err("Review token changed; create a fresh preview".into())}
-    if p.report["changes_required"]==false{return Ok(json!({"source":p.source,"changed":false,"source_untouched":true,"catalog_untouched":true,"reason":"Selected cover already present"}))}
+    if p.report["changes_required"]==false{return Ok(json!({"source":p.source,"changed":false,"source_untouched":true,"catalog_untouched":true,"reason":if matches!(&p.change,Change::Cover(_)){"Selected cover already present"}else{"Selected FLAC text values already present"}}))}
     // Advisory lock blocks cooperative concurrent writers; SHA and identity
     // checks also detect other changes, including a race at exchange time.
     if unsafe{libc::flock(p.file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Source busy; no edit".into())}
-    verify_source(&mut p)?;cancelled(cancel)?;
+    verify_source(&mut p,cancel)?;cancelled(cancel)?;
     let src=p.source.file_name().unwrap().to_os_string();let bak=p.backup.file_name().unwrap().to_os_string();let staging=stage_name()?;
     let mut stage=openat(&p.dir,&staging,libc::O_CREAT|libc::O_EXCL|libc::O_RDWR,0o600)?;
     let stage_stamp=stamp(&stage)?;if let Err(e)=owned_regular(&stage){unlink_owned(&p.dir,&staging,&stage_stamp);return Err(e)}
@@ -358,20 +473,20 @@ fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str
         if unsafe{libc::fchmod(stage.as_raw_fd(),p.source_stamp.mode&0o777)}!=0{return Err("Preserving source file mode failed".into())}
         stage.sync_all().map_err(err)?;
         verify_stage(&mut p,&mut stage)?;
-        let new_sha=sha_at(&mut stage,0)?;let staged_final=stamp(&stage)?;
-        verify_source(&mut p)?;cancelled(cancel)?;
+        let new_sha=sha_at_checked(&mut stage,0,cancel)?;let staged_final=stamp(&stage)?;
+        verify_source(&mut p,cancel)?;cancelled(cancel)?;
         let mut b=openat(&p.dir,&bak,libc::O_CREAT|libc::O_EXCL|libc::O_RDWR,0o600)?;
         let b_stamp=stamp(&b)?;if let Err(e)=owned_regular(&b){unlink_owned(&p.dir,&bak,&b_stamp);return Err(e)}
         let backed=(||{copy_at(&mut p.file,0,&mut b,cancel)?;b.sync_all().map_err(err)?;
-          if sha_at(&mut b,0)?!=p.source_sha{return Err("Backup differs from reviewed source".into())}p.dir.sync_all().map_err(err)?;Ok::<(),String>(())})();
+          if sha_at_checked(&mut b,0,cancel)?!=p.source_sha{return Err("Backup differs from reviewed source".into())}p.dir.sync_all().map_err(err)?;Ok::<(),String>(())})();
         if let Err(e)=backed{unlink_owned(&p.dir,&bak,&b_stamp);return Err(e)}
         let b_final=stamp(&b)?;
         let expected_backup_sha=p.source_sha.clone();
         let backup_still_exact=|dir:&File|current_stamp(dir,&bak).is_ok_and(|s|s.same_except_ctime(&b_final))&&current_sha(dir,&bak).is_ok_and(|h|h==expected_backup_sha);
         if !backup_still_exact(&p.dir){return Err("Backup path changed during preparation; source untouched".into())}
         backup_verified=true;
-        verify_source(&mut p)?;verify_native(&p)?;cancelled(cancel)?;
-        before_exchange();
+        verify_source(&mut p,cancel)?;verify_native(&p)?;cancelled(cancel)?;
+        before_exchange();cancelled(cancel)?;
         rename_exchange(&p.dir,&src,&staging)?;exchanged=true;
         let old_now=current_stamp(&p.dir,&staging);let new_now=current_stamp(&p.dir,&src);
         let valid=old_now.as_ref().is_ok_and(|s|s.same_except_ctime(&p.source_stamp))&&
@@ -379,7 +494,7 @@ fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str
             current_sha(&p.dir,&staging).is_ok_and(|h|h==p.source_sha)&&
             current_sha(&p.dir,&src).is_ok_and(|h|h==new_sha);
         backup_verified=backup_still_exact(&p.dir);
-        let native_valid=verify_native(&p).is_ok();
+        let native_valid=verify_native(&p).is_ok()&&verify_parent(&p).is_ok();
         if !valid||!native_valid||!backup_verified||p.dir.sync_all().is_err(){
             // Exchange captured any external replacement at staging. Only
             // roll back when the visible source is still exactly our new
@@ -398,9 +513,14 @@ fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str
         // Its exact original bytes are already in the durable private backup.
         unlink_owned(&p.dir,&staging,&p.source_stamp);
         let _=p.dir.sync_all();
-        Ok(json!({"source":p.source,"backup":p.backup,"changed":true,"source_sha256_before":p.source_sha,
+        let mut report=json!({"source":p.source,"backup":p.backup,"changed":true,"source_sha256_before":p.source_sha,
           "source_sha256_after":new_sha,"backup_sha256":p.source_sha,"audio_payload_verified":true,
-          "unrelated_tag_payloads_verified":true,"new_cover_sha256":p.cover.sha,"catalog_untouched":true}))
+          "unrelated_tag_payloads_verified":true,"catalog_untouched":true});
+        match &p.change{
+            Change::Cover(cover)=>report["new_cover_sha256"]=json!(cover.sha),
+            Change::FlacText(plan,_)=>{report["fields"]=plan.changes.clone();report["format"]=json!("FLAC / VorbisComment");}
+        }
+        Ok(report)
     })();
     if !exchanged&&!keep_stage{unlink_owned(&p.dir,&staging,&stage_stamp)}
     match result{Err(e)if backup_verified&&!e.contains("backup")=>Err(format!("{e}; verified backup retained: {}",p.backup.display())),other=>other}
@@ -446,6 +566,146 @@ mod tests{
             let mut picture=Picture::from_reader(&mut io::Cursor::new(png)).unwrap();picture.set_pic_type(kind);tag.push_picture(picture);
         }
         tagged.save_to_path(path,WriteOptions::default()).unwrap();
+    }
+    // Independent synthetic FLAC frame/block oracle used only in tests.
+    fn raw_flac(bytes:&[u8])->(Vec<(u8,Vec<u8>)>,Vec<u8>){
+        assert_eq!(&bytes[..4],b"fLaC");let mut at=4;let mut blocks=vec![];
+        loop{
+            let h=&bytes[at..at+4];let n=u32::from_be_bytes([0,h[1],h[2],h[3]])as usize;
+            let typ=h[0]&0x7f;let last=h[0]&0x80!=0;at+=4;
+            blocks.push((typ,bytes[at..at+n].to_vec()));at+=n;
+            if last{return(blocks,bytes[at..].to_vec())}
+        }
+    }
+    fn raw_flac_encode(blocks:&[(u8,Vec<u8>)],tail:&[u8])->Vec<u8>{
+        let mut out=b"fLaC".to_vec();
+        for(i,(kind,body))in blocks.iter().enumerate(){
+            out.push(*kind|if i+1==blocks.len(){0x80}else{0});
+            out.extend(&(body.len()as u32).to_be_bytes()[1..]);out.extend(body)
+        }
+        out.extend(tail);out
+    }
+    fn raw_comments(vendor:&[u8],entries:&[&str])->Vec<u8>{
+        let mut out=vec![];out.extend((vendor.len()as u32).to_le_bytes());out.extend(vendor);
+        out.extend((entries.len()as u32).to_le_bytes());
+        for e in entries{out.extend((e.len()as u32).to_le_bytes());out.extend(e.as_bytes())}out
+    }
+    fn decode_raw_comments(bytes:&[u8])->(Vec<u8>,Vec<Vec<u8>>){
+        fn take_n(b:&[u8],at:&mut usize)->usize{let n=u32::from_le_bytes(b[*at..*at+4].try_into().unwrap())as usize;*at+=4;n}
+        let mut at=0;let n=take_n(bytes,&mut at);let vendor=bytes[at..at+n].to_vec();at+=n;let n=take_n(bytes,&mut at);
+        let mut entries=vec![];for _ in 0..n{let n=take_n(bytes,&mut at);entries.push(bytes[at..at+n].to_vec());at+=n}
+        assert_eq!(at,bytes.len());(vendor,entries)
+    }
+    fn text_fixture(path:&Path,entries:&[&str]){
+        fs::write(path,include_bytes!("../tests/fixtures/synthetic-silence.flac")).unwrap();
+        add_initial_tags(path,&png());
+        let (mut blocks,tail)=raw_flac(&fs::read(path).unwrap());
+        blocks.iter_mut().find(|b|b.0==4).unwrap().1=raw_comments(b"Fictional vendor preserved",entries);
+        blocks.insert(1,(2,b"TEST\x01\x02\x03".to_vec()));
+        fs::write(path,raw_flac_encode(&blocks,&tail)).unwrap();
+    }
+    #[test]
+    fn flac_text_transaction_exact_vendor_unrelated_blocks_comments_and_pcm(){
+        let lab=Lab::new("flac-text");let source=lab.file("synthetic.flac");
+        text_fixture(&source,&["TiTlE=Initial Fiction","ARTIST=Initial Artist","ALBUM=Initial Album","ALBUMARTIST=Initial Ensemble","GENRE=Rock","TRACKNUMBER=2","TRACKTOTAL=12","DATE=1980","COMMENT=Preserve exactly","X-CUSTOM=One","x-custom=Two"]);
+        fs::set_permissions(&source,fs::Permissions::from_mode(0o640)).unwrap();
+        let original=fs::read(&source).unwrap();let db=catalog_for(&lab,&source,false);let db_before=fs::read(&db).unwrap();
+        let audio=if Path::new("/usr/bin/ffmpeg").is_file(){Some(decoded_pcm(&source))}else{None};
+        let patch=json!({"Name":"Nouvelle piste","Artist":"Artiste fictif","Album":"Album synthétique","Album Artist":"Ensemble fictif","Genre":"Blues","Track Number":3,"Year":2020});
+        let backup=lab.file("original.backup");let review=text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+        assert_eq!(review["fields"]["Name"]["previous"],"Initial Fiction");assert_eq!(review["fields"]["Name"]["proposed"],"Nouvelle piste");
+        let token=review["token"].as_str().unwrap();
+        assert!(text_apply_cancellable(&db,"1",&patch,Some(&backup),token,false,&AtomicBool::new(false)).is_err());
+        assert!(text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(true)).is_err());
+        assert!(!backup.exists());assert_eq!(fs::read(&source).unwrap(),original);
+        let result=text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["changed"],true);assert_eq!(result["audio_payload_verified"],true);assert_eq!(result["unrelated_tag_payloads_verified"],true);
+        assert_eq!(fs::read(&backup).unwrap(),original);assert_eq!(fs::read(&db).unwrap(),db_before);
+        assert_eq!(fs::metadata(&source).unwrap().mode()&0o777,0o640);assert_eq!(fs::metadata(&backup).unwrap().mode()&0o777,0o600);
+        if let Some(pcm)=audio{assert_eq!(decoded_pcm(&source),pcm)}
+        let (before,oldtail)=raw_flac(&original);let(after,newtail)=raw_flac(&fs::read(&source).unwrap());assert_eq!(oldtail,newtail);
+        assert_eq!(before.iter().filter(|b|b.0!=4).collect::<Vec<_>>(),after.iter().filter(|b|b.0!=4).collect::<Vec<_>>());
+        let (v,entries)=decode_raw_comments(&after.iter().find(|b|b.0==4).unwrap().1);assert_eq!(v,b"Fictional vendor preserved");
+        let expected=["TiTlE=Nouvelle piste","ARTIST=Artiste fictif","ALBUM=Album synthétique","ALBUMARTIST=Ensemble fictif","GENRE=Blues","TRACKNUMBER=3","TRACKTOTAL=12","DATE=2020","COMMENT=Preserve exactly","X-CUSTOM=One","x-custom=Two"];
+        assert_eq!(entries,expected.iter().map(|s|s.as_bytes().to_vec()).collect::<Vec<_>>());
+        let no_backup=lab.file("unused.backup");let again=text_preview(&db,"1",&patch,Some(&no_backup)).unwrap();
+        assert_eq!(again["changes_required"],false);
+        assert_eq!(text_apply_cancellable(&db,"1",&patch,Some(&no_backup),again["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap()["changed"],false);
+        assert!(!no_backup.exists());
+    }
+    #[test]
+    fn flac_text_rejects_ambiguity_managed_historical_stale_collision_and_links(){
+        let lab=Lab::new("flac-text-guard");let source=lab.file("source.flac");let db=catalog_for(&lab,&source,false);
+        text_fixture(&source,&["TITLE=Fiction","ARTIST=One","artist=Two","ALBUMARTIST=One","ALBUM ARTIST=Two","TRACKNUMBER=2/12","DATE=2024-02-01"]);
+        let original=fs::read(&source).unwrap();
+        for patch in [json!({"Artist":"Replacement"}),json!({"Album Artist":"Other"}),json!({"Track Number":3}),json!({"Year":2020}),json!({"Name":""}),json!({"Comments":"Outside scope"}),json!({"Track Number":"3"})]{
+            assert!(text_preview(&db,"1",&patch,None).is_err(),"{patch}");
+        }
+        assert_eq!(fs::read(&source).unwrap(),original);
+        let patch=json!({"Name":"Changed"});let backup=lab.file("backup");let r=text_preview(&db,"1",&patch,Some(&backup)).unwrap();let token=r["token"].as_str().unwrap();
+        assert!(text_apply_cancellable(&db,"1",&json!({"Name":"Other"}),Some(&backup),token,true,&AtomicBool::new(false)).is_err());
+        fs::write(&backup,b"never overwrite").unwrap();
+        assert!(text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(false)).is_err());
+        assert_eq!(fs::read(&backup).unwrap(),b"never overwrite");fs::remove_file(&backup).unwrap();
+        let alias=lab.file("hardlink.flac");fs::hard_link(&source,&alias).unwrap();assert!(text_preview(&db,"1",&patch,None).is_err());fs::remove_file(&alias).unwrap();
+        let moved=lab.file("real.flac");fs::rename(&source,&moved).unwrap();std::os::unix::fs::symlink(&moved,&source).unwrap();assert!(text_preview(&db,"1",&patch,None).is_err());fs::remove_file(&source).unwrap();fs::rename(&moved,&source).unwrap();
+        assert!(text_apply_cancellable(&db,"1",&patch,Some(&backup),token,true,&AtomicBool::new(false)).is_err());
+        let historical=lab.file("hist.sqlite");crate::catalog::build_catalog(&json!({"RockDock Import Format":"ITL experimental","Tracks":{"1":{"Track ID":1,"Name":"Fiction","Location":format!("file://{}",source.display())}}}),&historical).unwrap();
+        assert!(text_preview(&historical,"1",&patch,None).unwrap_err().contains("historical ITL"));
+        let managed=lab.file("Ajouts-ITL/ABCD/Lot/a.flac");fs::create_dir_all(managed.parent().unwrap()).unwrap();fs::copy(&source,&managed).unwrap();let md=lab.file("managed.sqlite");crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Name":"Fiction","Location":format!("file://{}",managed.display())}}}),&md).unwrap();
+        assert!(text_preview(&md,"1",&patch,None).unwrap_err().contains("Managed-copy"));
+        assert_eq!(fs::read(&managed).unwrap(),original);assert_eq!(fs::read(&source).unwrap(),original);assert!(!backup.exists());
+    }
+    #[test]
+    fn flac_text_exchange_race_and_late_cancel_preserve_source_and_backup(){
+        let lab=Lab::new("flac-text-race");let source=lab.file("source.flac");
+        text_fixture(&source,&["TITLE=Fiction","ARTIST=Artist"]);
+        let original=fs::read(&source).unwrap();let db=catalog_for(&lab,&source,false);let patch=json!({"Name":"New fictional title"});
+        let cancel=AtomicBool::new(false);let backup=lab.file("cancel.backup");let preview=text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+        assert!(text_apply_inner(&db,"1",&patch,Some(&backup),preview["token"].as_str().unwrap(),true,&cancel,||cancel.store(true,Ordering::Relaxed)).is_err());
+        assert_eq!(fs::read(&source).unwrap(),original);assert_eq!(fs::read(&backup).unwrap(),original);
+        let backup=lab.file("race.backup");let r=text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+        let external=lab.file("external.flac");text_fixture(&external,&["TITLE=Externally replaced","ARTIST=Other"]);let replacement=fs::read(&external).unwrap();
+        let error=text_apply_inner(&db,"1",&patch,Some(&backup),r["token"].as_str().unwrap(),true,&AtomicBool::new(false),||fs::rename(&external,&source).unwrap()).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");
+        assert_eq!(fs::read(&source).unwrap(),replacement);assert_eq!(fs::read(&backup).unwrap(),original);
+    }
+    #[test]
+    fn flac_text_missing_field_adds_one_and_refuses_multiple_comments_mp3_and_owned_itl(){
+        let lab=Lab::new("flac-text-block");let source=lab.file("source.flac");text_fixture(&source,&["TITLE=Fiction","ARTIST=Artist"]);
+        let db=catalog_for(&lab,&source,false);let original=fs::read(&source).unwrap();let patch=json!({"Album":"New Fiction Album"});
+        let preview=text_preview(&db,"1",&patch,None).unwrap();assert!(preview["fields"]["Album"]["previous"].is_null());
+        assert!(text_preview_cancellable(&db,"1",&patch,None,&AtomicBool::new(true)).is_err());
+        let mut broken=raw_flac(&original);let extra=broken.0.iter().find(|b|b.0==4).unwrap().clone();broken.0.push(extra);
+        fs::write(&source,raw_flac_encode(&broken.0,&broken.1)).unwrap();assert!(text_preview(&db,"1",&patch,None).unwrap_err().contains("Multiple Vorbis"));
+        fs::write(&source,&original).unwrap();
+        let itl=lab.file("management/Wapititune Library.itl");crate::itl_constructor::create_empty_at(&itl).unwrap();
+        let media=lab.file("ordinary");fs::create_dir(&media).unwrap();let song=media.join("a.flac");fs::copy(&source,&song).unwrap();
+        crate::itl_constructor::fill_owned_default(&media,&itl,&AtomicBool::new(false),|_,_|{}).unwrap();
+        let idx=crate::itl::direct_index(&itl,&lab.file("cache"),&[],&AtomicBool::new(false)).unwrap();let direct=PathBuf::from(idx["catalog"].as_str().unwrap());
+        let projection=crate::itl::import_experimental(&itl).unwrap();let id=projection["Tracks"].as_object().unwrap().keys().next().unwrap();
+        assert!(text_preview(&direct,id,&patch,None).unwrap_err().contains("historical ITL"));assert_eq!(fs::read(&song).unwrap(),original);
+        let mp3=lab.file("source.mp3");fs::write(&mp3,include_bytes!("../tests/fixtures/synthetic-silence.mp3")).unwrap();
+        let dbmp3=lab.file("mp3.sqlite");crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Name":"Fiction","Location":format!("file://{}",mp3.display())}}}),&dbmp3).unwrap();
+        assert!(text_preview(&dbmp3,"1",&patch,None).unwrap_err().contains("FLAC only"));
+        let review=text_preview(&db,"1",&patch,None).unwrap();text_apply_cancellable(&db,"1",&patch,None,review["token"].as_str().unwrap(),true,&AtomicBool::new(false)).unwrap();
+        let (blocks,_)=raw_flac(&fs::read(&source).unwrap());let (_,entries)=decode_raw_comments(&blocks.iter().find(|b|b.0==4).unwrap().1);
+        assert_eq!(entries,vec![b"TITLE=Fiction".to_vec(),b"ARTIST=Artist".to_vec(),b"ALBUM=New Fiction Album".to_vec()]);
+    }
+    #[test]
+    fn flac_text_catalog_and_parent_replacement_races_rollback(){
+        let lab=Lab::new("flac-text-parent");let media=lab.file("media");fs::create_dir(&media).unwrap();let source=media.join("source.flac");
+        text_fixture(&source,&["TITLE=Fiction","ARTIST=Artist"]);let original=fs::read(&source).unwrap();let db=catalog_for(&lab,&source,false);let patch=json!({"Name":"Edit"});
+        let backup=media.join("cat.backup");let plan=text_preview(&db,"1",&patch,Some(&backup)).unwrap();
+        let error=text_apply_inner(&db,"1",&patch,Some(&backup),plan["token"].as_str().unwrap(),true,&AtomicBool::new(false),||{
+            crate::catalog::edit_track_metadata(&db,&["1".to_owned()],&json!({"Name":"Concurrent catalogue edit"})).unwrap();
+        }).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&source).unwrap(),original);assert_eq!(fs::read(&backup).unwrap(),original);
+        let backup=media.join("parent.backup");let plan=text_preview(&db,"1",&patch,Some(&backup)).unwrap();let captured=lab.file("captured");
+        let error=text_apply_inner(&db,"1",&patch,Some(&backup),plan["token"].as_str().unwrap(),true,&AtomicBool::new(false),||{
+            fs::rename(&media,&captured).unwrap();fs::create_dir(&media).unwrap();fs::write(&source,b"Unrelated path content").unwrap();
+        }).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&source).unwrap(),b"Unrelated path content");assert_eq!(fs::read(captured.join("source.flac")).unwrap(),original);assert_eq!(fs::read(captured.join("parent.backup")).unwrap(),original);
     }
     #[test]
     fn real_mp3_flac_front_cover_and_pcm_exact_backup(){

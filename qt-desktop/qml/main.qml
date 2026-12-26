@@ -714,6 +714,17 @@ ApplicationWindow {
         return t.member_count+" morceau"+(t.member_count===1?"":"x")+" · "+(t.unknown_duration_count?"durée connue ":"")+root.playlistDurationText(t.known_duration_ms)+(t.unknown_duration_count?" · "+t.unknown_duration_count+" durée(s) inconnue(s)":"")+(t.missing_count?" · "+t.missing_count+" absent(s)":"")
     }
 
+    function smartPlaylistNotice(row){
+        if(!row||!row.smart||row.folder||row.system)return ""
+        if(row.smart_kind==="local_calculated")return "Liste intelligente locale · membres recalculés selon les règles Wapititune."
+        if(row.smart_kind==="genius")return "Genius importé · membres enregistrés. Données d’origine conservées ; recommandations et actualisation non reproduites."
+        if(backend.nativeEditable)return "Liste intelligente figée · ne s’actualise pas automatiquement."
+        if(row.smart_kind==="local_snapshot")return "Liste intelligente importée · instantané des membres. Règles d’origine protégées, non recalculées ici."
+        return "Liste intelligente historique · membres enregistrés. Les règles Apple restent protégées et ne sont ni interprétées ni recalculées."
+    }
+    readonly property var currentSmartEntry:backend.selectedPlaylist?root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal):null
+    readonly property string currentSmartNotice:root.smartPlaylistNotice(root.currentSmartEntry)
+    readonly property bool hasSmartExportLists:root.playlistRows.some(p=>p.smart&&!p.system&&!p.folder)
     property var editablePlaylists:playlistRows.filter(p=>p.editable&&!p.folder&&!p.smart)
     property bool showSystemLists:false
     property var collapsedPlaylistFolders:({})
@@ -995,7 +1006,17 @@ ApplicationWindow {
     }
     function toggleColumnBrowser(){
         if(root.columnBrowser){root.columnBrowser=false;root.columnFilters={};backend.filterColumns("{}")}
-        else {root.browse("tracks","Morceaux");root.columnBrowser=true;root.columnFilters={};root.columnRefresh++}
+        else {
+            // Keep the explicit category when browsing its columns. Facets,
+            // recent items and device/playlist views return to Music rows as
+            // before, without relabelling an unfiltered library as Morceaux.
+            const kind=backend.mediaCategory
+            if(root.deviceView||backend.selectedPlaylist||root.facetView||kind==="recent")root.browse("music","Morceaux")
+            else if(kind==="tracks")root.browse("tracks","Tous les médias")
+            else if(kind==="music")root.browse("music","Morceaux")
+            else root.browse(kind,backend.heading)
+            root.columnBrowser=true;root.columnFilters={};root.columnRefresh++
+        }
     }
     property var baseTableColumns:[
         {key:"title",label:"Titre"},{key:"duration",label:"Durée"},{key:"artist",label:"Artiste"},{key:"album",label:"Album"},
@@ -1440,11 +1461,17 @@ ApplicationWindow {
         defaultSuffix:root.coverData.startsWith("data:image/png")?"png":"jpg"
         onAccepted:if(root.infoIds.length===1)backend.exportCover(root.infoIds[0],selectedFile.toString())
     }
+    property bool localAudioRequested:false
+    readonly property var localAudioObservation: {
+        if(!root.localAudioRequested||!backend.localAudioDetails.length||root.infoIds.length!==1)return ({})
+        const result=JSON.parse(backend.localAudioDetails)
+        return String(result.track_id)===String(root.infoIds[0])?result:({})
+    }
     function openTrackInfo() {
         const chosen=root.selectedRows()
         if(!chosen.length)return
         root.infoIds=Array.from(new Set(chosen.map(r=>r.track_id)))
-        root.infoPatch={};root.infoError="";root.infoMixed=[]
+        root.infoPatch={};root.infoError="";root.infoMixed=[];root.localAudioRequested=false
         if(root.infoIds.length>1){
             const summary=JSON.parse(backend.metadataSummary(JSON.stringify(root.infoIds)))
             if(!summary.common)return
@@ -1801,9 +1828,11 @@ ApplicationWindow {
                     }
                 }
                 ScrollView{
+                    id:fileInfoScroll
                     Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
                     ColumnLayout{
                         width:infoDialog.availableWidth-18
+                        Label{text:"Informations conservées dans la bibliothèque";font.bold:true;Layout.fillWidth:true}
                         Repeater{
                             model:[{k:"Kind",l:"Type"},{k:"Total Time",l:"Durée",time:true},{k:"Size",l:"Taille",size:true},{k:"Bit Rate",l:"Débit",suffix:" kb/s"},{k:"Sample Rate",l:"Fréquence",suffix:" Hz"},{k:"Channels",l:"Canaux"},{k:"Bit Depth",l:"Profondeur",suffix:" bits"},{k:"Date Modified",l:"Modifié",date:true},{k:"Date Added",l:"Ajouté",date:true}]
                             delegate:RowLayout{
@@ -1817,6 +1846,20 @@ ApplicationWindow {
                         Label{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;text:"Emplacement d’origine";font.bold:true}
                         TextField{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:String(root.infoData["RockDock Original Location"]||"")}
                         Label{visible:root.infoData["RockDock Metadata Duration Verified"]===false;text:"Durée estimée par le lecteur de secours MP3";wrapMode:Text.WordWrap;color:root.palette.mid}
+                        Label{text:"Fichier audio actuel · lecture seule";font.bold:true;Layout.fillWidth:true}
+                        Label{text:"Vérifier les propriétés techniques directement dans un fichier local. Les valeurs de la bibliothèque et le fichier ITL restent inchangés.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        Button{id:inspectLocalAudioButton;text:"Inspecter le fichier audio…";enabled:root.infoIds.length===1&&!backend.busy;onClicked:{root.localAudioRequested=true;backend.inspectLocalAudio(String(root.infoIds[0]))}}
+                        Label{visible:root.localAudioRequested&&backend.busy&&!root.localAudioObservation.read_only&&!root.localAudioObservation.error;text:"Inspection en cours…";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        Label{visible:!!root.localAudioObservation.error;text:root.localAudioObservation.error||"";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid}
+                        Repeater{
+                            model:root.localAudioObservation.read_only?[{k:"container",l:"Conteneur"},{k:"codec",l:"Codec"},{k:"duration_ms",l:"Durée",time:true},{k:"size",l:"Taille",size:true},{k:"audio_bitrate",l:"Débit audio",suffix:" kb/s"},{k:"sample_rate",l:"Fréquence",suffix:" Hz"},{k:"channels",l:"Canaux"},{k:"bit_depth",l:"Profondeur",suffix:" bits"}]:[]
+                            delegate:RowLayout{
+                                required property var modelData;Layout.fillWidth:true
+                                Label{text:modelData.l;Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                                Label{Layout.fillWidth:true;text:{const v=root.localAudioObservation[modelData.k];if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+" Mio";return String(v)+(modelData.suffix||"")}}
+                            }
+                        }
+
                     }
                 }
             }
@@ -3056,8 +3099,18 @@ ApplicationWindow {
             if(++attempts>300){fail("timeout");return}
             if(backend.busy||!backend.catalog.length)return
             if(backend.smokeCaptureMode==="native-itl-static-smart-readonly"){
-                if(backend.nativeEditable||!backend.directReadonly||backend.previewNativeStaticSmart("Refused","year_greater_than","1990")){fail("historical gate");return}
-                root.openNativeStaticDialog();if(nativeStaticDialog.opened||backend.busy){fail("historical dialog");return}
+                if(phase===0){
+                    if(backend.nativeEditable||!backend.directReadonly||backend.previewNativeStaticSmart("Refused","year_greater_than","1990")){fail("historical gate");return}
+                    root.openNativeStaticDialog();if(nativeStaticDialog.opened||backend.busy){fail("historical dialog");return}
+                    const row=root.playlistRows.find(p=>p.name==="Reviewed frozen year")
+                    if(!row||row.smart_kind!=="apple_opaque"||row.editable){fail("historical smart recognition");return}
+                    root.openPlaylist(Number(row.ordinal),row.name);phase=1;return
+                }
+                if(phase===1){
+                    if(!smartPlaylistNoticeLabel.visible||!root.currentSmartNotice.includes("historique")||!root.currentSmartNotice.includes("ni recalculées")||backend.localEditable){fail("historical smart banner");return}
+                    backend.exportPlaylistXml(backend.selectedOrdinal,backend.smokeExportPath());phase=2;return
+                }
+                if(!backend.status.includes("réimportation dans iTunes non validés")){fail("historical smart export warning");return}
                 stop();root.endSmoke();return
             }
             if(!backend.nativeEditable){fail("ownership");return}
@@ -3098,7 +3151,7 @@ ApplicationWindow {
                 if(!row||Number(row.count)!==3||Number(JSON.parse(backend.trackInfo(thirdId)).Year)!==1980){fail("snapshot changed after metadata");return}
                 backend.selectPlaylist(Number(row.ordinal),row.name);phase=9
             }else if(phase===9){
-                if(root.trackRows.length!==3||backend.localEditable){fail("frozen selection");return}
+                if(root.trackRows.length!==3||backend.localEditable||!smartPlaylistNoticeLabel.visible||!root.currentSmartNotice.includes("figée")||!root.currentSmartNotice.includes("ne s’actualise pas automatiquement")){fail("frozen selection/banner");return}
                 backend.smokeLog("Native static smart preview count, explicit acknowledgement, stale refusal, unsupported rule, frozen membership PASS");stop();root.endSmoke()
             }
         }
@@ -3282,12 +3335,103 @@ ApplicationWindow {
             }
         }
     }
+    // Opt-in technical File panel test. Generated silent media or explicit
+    // guarded fake references only; no physical playback or library edits.
+    Timer{
+        id:localAudioDetailSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="local-audio-details"||backend.smokeCaptureMode==="local-audio-details-refuse")
+        property int phase:0
+        property int attempts:0
+        property bool refused:backend.smokeCaptureMode==="local-audio-details-refuse"
+        property int selected:0
+        property string stored:""
+        function prepare(){
+            const idx=refused?root.trackRows.findIndex(r=>String(r.track_id)===String(selected+1)):0
+            if(idx<0)return false
+            root.selectTracks(idx,"single");root.openTrackInfo();infoTabs.currentIndex=5
+            stored=JSON.stringify(root.infoData);return true
+        }
+        function scrollBottom(){const f=fileInfoScroll.contentItem;f.contentY=Math.max(0,f.contentHeight-f.height)}
+        onTriggered:{
+            if(++attempts>180){backend.smokeLog("Local technical inspection timeout "+phase+" "+backend.status);Qt.exit(99);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                if(!prepare()){Qt.exit(100);return}
+                phase=1
+            }else if(phase===1&&infoDialog.opened){
+                if(root.localAudioRequested||root.localAudioObservation.read_only||root.localAudioObservation.error||!inspectLocalAudioButton.enabled||(!refused&&root.infoData.Channels!==undefined)){Qt.exit(101);return}
+                scrollBottom();phase=2
+            }else if(phase===2){
+                const p=inspectLocalAudioButton.mapToItem(null,inspectLocalAudioButton.width/2,inspectLocalAudioButton.height/2)
+                if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(102);return}
+                phase=3
+            }else if(phase===3&&root.localAudioRequested&&(root.localAudioObservation.read_only||root.localAudioObservation.error)){
+                const r=root.localAudioObservation
+                if(JSON.stringify(root.infoData)!==stored){Qt.exit(103);return}
+                if(refused){
+                    if(r.read_only||!r.error||!String(r.error).includes(selected===0?"Protected":"local file URIs")){backend.smokeLog(JSON.stringify(r));Qt.exit(104);return}
+                    if(selected===0){selected++;infoDialog.close();phase=4;return}
+                }else if(!r.read_only||r.codec!=="PCM"||r.channels!==2||r.bit_depth!==16||r.sample_rate!==22050||r.duration_ms!==2000){backend.smokeLog(JSON.stringify(r));Qt.exit(105);return}
+                scrollBottom();phase=5
+            }else if(phase===4&&!infoDialog.opened){
+                if(!prepare()){Qt.exit(106);return}phase=1
+            }else if(phase===5){
+                scrollBottom();backend.smokeLog(refused?"Technical File inspection refuses protected and remote references":"Technical File inspection explicit click; PCM 22050 Hz 2 channels 16 bits; stored native fields unchanged");stop();root.endSmoke()
+            }
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
+            if(backend.smokeCaptureMode==="music-view-scope"){
+                const labels=mediaSelector.model
+                if(!labels.some(x=>x.kind==="music"&&x.title==="Musique")||!labels.some(x=>x.kind==="tracks"&&x.title==="Tous les médias")){Qt.exit(87);return}
+                root.browse("music","Musique")
+                const musicSnapshot=backend.navigationSnapshot()
+                if(root.trackRows.length!==2||root.trackRows.some(r=>r.media_category!=="music")||mediaSelector.currentValue!=="music"){Qt.exit(88);return}
+                root.browse("audiobooks","Livres audio")
+                const bookSnapshot=backend.navigationSnapshot()
+                if(root.trackRows.length!==1||root.trackRows[0].media_category!=="audiobooks"){Qt.exit(89);return}
+                root.browse("movies","Films")
+                if(root.trackRows.length!==1||root.trackRows[0].media_category!=="movies"){Qt.exit(90);return}
+                if(!backend.restoreNavigation(bookSnapshot)||root.trackRows.length!==1||root.trackRows[0].media_category!=="audiobooks"){Qt.exit(91);return}
+                if(!backend.restoreNavigation(musicSnapshot)||root.trackRows.length!==2||root.trackRows.some(r=>r.media_category!=="music")){Qt.exit(92);return}
+                root.browse("albums","Albums")
+                if(root.facetRows.length!==1||String(root.facetRows[0].count)!=="2"||mediaSelector.currentValue!=="music"){Qt.exit(93);return}
+                const group=root.facetRows[0];root.openFacet("albums",group.key,group.secondary,group.name)
+                const albumSnapshot=backend.navigationSnapshot()
+                if(root.trackRows.length!==2||root.trackRows.some(r=>r.media_category!=="music")){Qt.exit(94);return}
+                root.browse("artists","Artistes")
+                if(root.facetRows.length!==1||String(root.facetRows[0].count)!=="2"){Qt.exit(95);return}
+                if(!backend.restoreNavigation(albumSnapshot)||root.trackRows.length!==2||root.trackRows.some(r=>r.media_category!=="music")){Qt.exit(96);return}
+                root.browse("tracks","Tous les médias")
+                if(root.trackRows.length!==7||mediaSelector.currentValue!=="tracks"){Qt.exit(97);return}
+                root.openPlaylist(0,"Mixed fictional list")
+                if(root.trackRows.length!==3||root.trackRows[0].track_id!==root.trackRows[2].track_id||root.trackRows[1].media_category!=="audiobooks"){Qt.exit(98);return}
+                // The same actual source Action.trigger() is used by the
+                // native Plasma menu bridge even when the local menu is hidden.
+                showMusicRowsAction.trigger()
+                if(!backend.selectedPlaylist||root.trackRows.length!==3||root.trackRows[1].media_category!=="audiobooks"){Qt.exit(107);return}
+                root.menuPreference="window"
+                if(!backend.smokeKey(Qt.Key_M,2,"m")||root.localMenuVisible){Qt.exit(108);return}
+                showAllMediaAction.trigger()
+                if(backend.selectedPlaylist||backend.heading!=="Tous les médias"||mediaSelector.currentValue!=="tracks"||root.trackRows.length!==7){Qt.exit(109);return}
+                root.toggleColumnBrowser()
+                if(!root.columnBrowser||backend.heading!=="Tous les médias"||root.trackRows.length!==7){Qt.exit(110);return}
+                showMusicRowsAction.trigger()
+                if(backend.heading!=="Morceaux"||mediaSelector.currentValue!=="music"||root.trackRows.length!==2){Qt.exit(111);return}
+                root.toggleColumnBrowser()
+                if(!root.columnBrowser||mediaSelector.currentValue!=="music"||root.trackRows.length!==2){Qt.exit(112);return}
+                root.browse("audiobooks","Livres audio");root.toggleColumnBrowser()
+                if(!root.columnBrowser||mediaSelector.currentValue!=="audiobooks"||root.trackRows.length!==1){Qt.exit(113);return}
+                showMusicRowsAction.trigger()
+                if(!backend.smokeKey(Qt.Key_M,2,"m")||!root.localMenuVisible||root.trackRows.length!==2){Qt.exit(114);return}
+                backend.smokeLog("Music-only views and category labels, album count, navigation restore, mixed explicit playlist PASS")
+                backend.smokeLog("Actual menu actions and hidden keyboard, Music/All/Audiobooks column scope PASS");root.endSmoke();return
+            }
             if(backend.smokeCaptureMode==="media-categories"){
                 root.browse("movies","Films");mediaCategorySmoke.start();return
             }
@@ -4933,13 +5077,13 @@ ApplicationWindow {
     property int exportPlaylistOrdinal:-1
     function exportPlaylist(ordinal){root.exportPlaylistOrdinal=ordinal;savePlaylistXml.open()}
     FileDialog{
-        id:savePlaylistXml;title:"Exporter une copie de liste XML (iTunes peut créer un doublon)";fileMode:FileDialog.SaveFile
+        id:savePlaylistXml;title:root.playlistRows.some(p=>Number(p.ordinal)===root.exportPlaylistOrdinal&&p.smart&&!p.folder&&!p.system)?"Exporter liste intelligente/Genius XML · recalcul iTunes non validé":"Exporter une copie de liste XML (iTunes peut créer un doublon)";fileMode:FileDialog.SaveFile
         defaultSuffix:"xml";nameFilters:["Liste XML (*.xml)"]
         onAccepted:backend.exportPlaylistXml(root.exportPlaylistOrdinal,selectedFile.toString())
     }
     FileDialog {
         id: saveXml
-        title: "Exporter une copie XML (pas un fichier ITL binaire)"
+        title:root.hasSmartExportLists?"Exporter bibliothèque XML · listes intelligentes/Genius, recalcul iTunes non validé":"Exporter une copie XML (pas un fichier ITL binaire)"
         fileMode: FileDialog.SaveFile
         defaultSuffix: "xml"
         nameFilters: ["Bibliothèque XML (*.xml)"]
@@ -5278,7 +5422,7 @@ ApplicationWindow {
                 title:"Afficher comme";width:225
                 Action {text:"Artistes";enabled:!root.miniPlayer;onTriggered:root.browse("artists","Artistes")}
                 Action {text:"Albums";enabled:!root.miniPlayer;onTriggered:root.browse("albums","Albums")}
-                Action {text:"Morceaux";enabled:!root.miniPlayer;onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("tracks","Morceaux")}
+                Action {id:showMusicRowsAction;text:"Morceaux";enabled:!root.miniPlayer;onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("music","Morceaux")}
                 Action {text:"Liste de lecture";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:root.choosePlaylistPresentation("playlist")}
                 Action {text:"Genres";enabled:!root.miniPlayer;onTriggered:root.browse("genres","Genres")}
                 Action {text:"Compositeurs";enabled:!root.miniPlayer;onTriggered:root.browse("composers","Compositeurs")}
@@ -5291,7 +5435,7 @@ ApplicationWindow {
             Action{text:"Actualiser les pochettes locales";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:backend.refreshArtwork()}
             Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;enabled:!root.miniPlayer;onTriggered:root.showSystemLists=!root.showSystemLists}
             MenuSeparator {}
-            Action {text:"Bibliothèque";enabled:!root.miniPlayer;onTriggered:root.browse("tracks","Morceaux")}
+            Action {id:showAllMediaAction;text:"Bibliothèque · Tous les médias";enabled:!root.miniPlayer;onTriggered:root.browse("tracks","Tous les médias")}
             Action {text:"Gestion des appareils";enabled:!root.miniPlayer;onTriggered:root.openDevice()}
         }
         Menu {
@@ -5359,10 +5503,10 @@ ApplicationWindow {
                 ComboBox {
                     id:mediaSelector; Layout.preferredWidth:145
                     textRole:"title";valueRole:"kind"
-                    model:[{kind:"tracks",title:"Musique"},{kind:"movies",title:"Films"},{kind:"tv",title:"Séries TV"},
+                    model:[{kind:"music",title:"Musique"},{kind:"movies",title:"Films"},{kind:"tv",title:"Séries TV"},
                         {kind:"music-videos",title:"Clips vidéo"},{kind:"videos",title:"Autres vidéos"},
-                        {kind:"audiobooks",title:"Livres audio"},{kind:"books",title:"Livres"},{kind:"podcasts",title:"Podcasts"}]
-                    currentIndex:Math.max(0,indexOfValue(backend.mediaCategory))
+                        {kind:"audiobooks",title:"Livres audio"},{kind:"books",title:"Livres"},{kind:"podcasts",title:"Podcasts"},{kind:"tracks",title:"Tous les médias"}]
+                    currentIndex:indexOfValue((root.facetView||backend.mediaCategory==="recent")?"music":backend.mediaCategory)
                     onActivated:index=>root.browse(model[index].kind,model[index].title)
                 }
                 ToolButton { text:"▣"; onClicked:root.openDevice(); ToolTip.visible:hovered; ToolTip.text:"Gestion des appareils" }
@@ -5384,7 +5528,7 @@ ApplicationWindow {
                         {kind:"recent",title:"Ajouts récents",icon:"◷"},
                         {kind:"artists",title:"Artistes",icon:"♙"},
                         {kind:"albums",title:"Albums",icon:"◉"},
-                        {kind:"tracks",title:"Morceaux",icon:"♫"},
+                        {kind:"music",title:"Morceaux",icon:"♫"},
                         {kind:"genres",title:"Genres",icon:"♪"},
                         {kind:"composers",title:"Compositeurs",icon:"♩"}
                     ]
@@ -5412,6 +5556,8 @@ ApplicationWindow {
                         text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?" · figée":"")+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
                         highlighted: !root.deviceView && backend.selectedOrdinal===Number(modelData.ordinal)
+                        ToolTip.text:root.smartPlaylistNotice(modelData)
+                        ToolTip.visible:hovered&&ToolTip.text.length>0
                         DropArea {
                             anchors.fill:parent;keys:["rockdock-track"];enabled:root.canOrganizePlaylists&&modelData.editable&&!modelData.folder&&!modelData.smart
                             onDropped:function(drop){if(drop.source&&drop.source.trackIds){backend.appendTracks(Number(modelData.ordinal),JSON.stringify(drop.source.trackIds));drop.acceptProposedAction()}}
@@ -5468,6 +5614,7 @@ ApplicationWindow {
                             text:(root.activeTracks[root.activeIndex]?.show||"")+(root.activeTracks[root.activeIndex]?.episode_id?" · "+root.activeTracks[root.activeIndex].episode_id:"");font.pixelSize:11}
                         Label{visible:["videos","movies","tv","music-videos"].indexOf(backend.mediaCategory)>=0;text:"Lecture locale avec Qt Multimedia; codecs disponibles selon le système. Synchronisation Apple non validée.";font.pixelSize:11;wrapMode:Text.WordWrap}
                         Label{visible:backend.selectedPlaylist;text:root.playlistSubtitle();Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.7}
+                        Label{id:smartPlaylistNoticeLabel;visible:root.currentSmartNotice.length>0;text:root.currentSmartNotice;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11;color:root.palette.text;opacity:0.85}
                     }
                     Label{visible:!!root.currentRecommendation;text:root.currentRecommendation?.source==="local"?"Métadonnées locales":"ListenBrainz";font.pixelSize:11}
                     ComboBox{id:recommendationSize;visible:!!root.currentRecommendation;model:[25,50,75,100];currentIndex:Math.max(0,model.indexOf(root.currentRecommendation?.limit||25));Layout.preferredWidth:70;ToolTip.text:"Nombre maximum de morceaux"}

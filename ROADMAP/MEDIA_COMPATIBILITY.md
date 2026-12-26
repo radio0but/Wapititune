@@ -2,7 +2,7 @@
 
 **Later narrow exception:** [native AAC-LC audiobook profile](NATIVE_AAC_AUDIOBOOK_PROFILE.md) documents the only generalized file-scanning native audiobook subset validated beyond the earlier historical fixture-only tests below. Other native nonmusic writing remains unverified.
 
-This read-only projection separates local references in an existing iTunes library: Music Videos, Movies, TV Shows, other videos, Podcasts, Audiobooks and Books. XML media flags are preferred; some ITL categories are inferred only from the complete system playlist layout already observed in the iTunes 12.10.11 reference. Descriptive Kind and known suffixes are fallback hints. Ambiguous ordinary playlists are not category evidence; an .mp4 suffix by itself is not sufficient to infer video. The raw import remains the evidence. The combined existing library list/facets may still contain non-music references; the new category views select specific media kinds.
+This read-only projection separates local references in an existing iTunes library: Music Videos, Movies, TV Shows, other videos, Podcasts, Audiobooks and Books. XML media flags are preferred; some ITL categories are inferred only from the complete system playlist layout already observed in the iTunes 12.10.11 reference. Descriptive Kind and known suffixes are fallback hints. Ambiguous ordinary playlists are not category evidence; an .mp4 suffix by itself is not sufficient to infer video. The raw import remains the evidence. The explicit **Tous les médias** browser and user playlists can contain mixed media. The Music selector (Musique/Morceaux) and sidebar music facets (Albums, Artists, Genres, Composers and Recently Added) use the same existing category predicate to exclude records classified as other media. Playback pages and shuffle inherit the selected music scope; selecting a user playlist retains its original mixed ordered occurrences. The original category inference is unchanged: ambiguous/unknown metadata defaults to music for historic-reference compatibility, which is a heuristic, not proof of codec/playback support. Native IDs, raw records and existing system-list memberships are not edited by these views.
 
 | Format/category | Index/read existing library | Local playback/open | Native ITL creation/sync |
 |---|---|---|---|
@@ -65,3 +65,30 @@ The corrected generated-candidate test and genuine controlled import test both r
 ## Integrated GUI verification
 
 The actual integrated native Qt executable was tested in both private modes. Offscreen pure software Qt Quick returned exit 0 and all three explicit phase markers (movie decoder with valid frame dimensions and advancing position, M4B playback, guarded local PDF URI). Its screenshot was gray, so this was not counted as rendered video evidence. A second isolated virtual Wayland compositor using Mesa software OpenGL returned exit 0, all three phase markers, identical original fixture hashes, and a screenshot with 381,290 blue pixels in the video area; visual inspection confirmed the expected blue frame and usable pause/seek controls. No audio device, actual user display, network or USB was mounted; no external book reader launched. The strict wrapper now requires all phase markers plus clean exit, and additionally blue rendered pixels when `--virtual-wayland` is selected.
+
+### Observed local audio properties
+
+Get Info → File distinguishes the stored library record from an explicitly
+requested, read-only inspection of the selected local audio file. The latter
+reports detected container, codec (where available), sample rate, channel
+count, bit depth when meaningful/reported, duration, size and audio bitrate.
+It does not rewrite the catalogued fields or the source ITL: for example a new
+native FLAC or ALAC record may omit bit depth/channel count while the file
+inspection reports them separately. This is an on-demand metadata observation,
+not a claim that iTunes serializes these values or that a device can play them.
+
+Inspection refuses protected indications, remote/nonlocal URIs, links,
+nonregular files, books and video categories; uses a regular read-only
+descriptor, metadata-only bounded reads, and source/selected-record
+revalidation. Unknown/unsupported values stay absent, with errors presented
+instead of guesses. No tag parsing, cover decoding, transcoding or device I/O
+is requested.
+
+The actual integrated mixed-library Music/All/File tests passed using synthetic
+fixtures: music-only selector, rows and album/artist facets, explicit mixed
+A–book–A playlist, back/forward and category-specific columns; the same actual
+source menu actions work when the local menu is hidden with Ctrl+M. Explicit
+File tab click observed PCM 22.05kHz, two channels, 16 bits and duration without
+changing the absent stored native channel field, ITL or media bytes. Protected
+and remote references refused. The separate native AAC append test preserved
+combined and dedicated views and independent native Music/Audiobooks lists.

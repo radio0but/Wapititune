@@ -56,6 +56,7 @@ pub mod qobject {
         #[qproperty(bool, sort_descending, cxx_name = "sortDescending")]
         #[qproperty(QString, file_artwork_review, cxx_name="fileArtworkReview")]
         #[qproperty(QString, file_artwork_result, cxx_name="fileArtworkResult")]
+        #[qproperty(QString, local_audio_details, cxx_name="localAudioDetails")]
         #[qproperty(QString, album_thumbs, cxx_name = "albumThumbs")]
         #[qproperty(QString, artist_detail, cxx_name = "artistDetail")]
         #[qproperty(bool, thumbs_pending, cxx_name = "thumbsPending")]
@@ -438,6 +439,9 @@ pub mod qobject {
         #[cxx_name = "smokeCoverPath"]
         fn smoke_cover_path(&self) -> QString;
         #[qinvokable]
+        #[cxx_name = "inspectLocalAudio"]
+        fn inspect_local_audio(self:Pin<&mut Self>,id:&QString);
+        #[qinvokable]
         #[cxx_name = "tagPreview"]
         fn tag_preview(self: Pin<&mut Self>, id: &QString) -> QString;
         #[qinvokable]
@@ -679,6 +683,7 @@ enum Outcome {
     Report(Value, bool, Option<PathBuf>),
     FileArtworkPreview(PathBuf,Value),
     FileArtworkApplied(PathBuf,Value),
+    LocalAudioInspected(PathBuf,Value),
     Done(String),
     LabReport(Value),
     UsbReport(Value),
@@ -840,6 +845,7 @@ pub struct Controller {
     sort_descending:bool,
     file_artwork_review:QString,
     file_artwork_result:QString,
+    local_audio_details:QString,
     album_thumbs:QString,
     artist_detail:QString,
     thumbs_pending:bool,
@@ -972,7 +978,7 @@ impl qobject::LibraryController {
         self.as_mut().set_facet_rows(q("[]"));
         self.as_mut().set_rows(q("[]"));
         self.as_mut().set_playlists(q("[]"));
-        self.as_mut().set_heading(q("Morceaux"));
+        self.as_mut().set_heading(q("Tous les médias"));
         self.as_mut()
             .set_status(q("Ouvrez un catalogue ou importez un dossier de musique."));
         self.as_mut()
@@ -1091,7 +1097,7 @@ impl qobject::LibraryController {
             "artists" | "albums" | "genres" | "composers"
         ) && facet.is_none()
         {
-            match rockdock::catalog::facets(&path, &category, PAGE, offset, &query) {
+            match rockdock::catalog::facets(&path, &format!("music-{category}"), PAGE, offset, &query) {
                 Ok(v) => {
                     let rows = v["rows"].as_array().map(Vec::len).unwrap_or(0);
                     let count = v["count"].as_u64().unwrap_or(0) as usize;
@@ -1211,7 +1217,7 @@ impl qobject::LibraryController {
                 self.as_mut().set_experimental_itl(experimental);
                 self.as_mut().set_catalog(q(&path.to_string_lossy()));
                 self.as_mut().set_playlists(q(&lists.to_string()));
-                self.as_mut().set_heading(q("Morceaux"));
+                self.as_mut().set_heading(q("Tous les médias"));
                 self.as_mut().request_playlist_summary();self.as_mut().refresh();
             }
             Err(e) => self.as_mut().set_status(q(&e)),
@@ -1341,7 +1347,7 @@ impl qobject::LibraryController {
     pub fn select_artist(mut self:Pin<&mut Self>,artist:&QString,offset:i32){
         let Some(path)=self.rust().path.clone()else{return};
         if offset<0{return}
-        match rockdock::catalog::artist_detail(&path,&artist.to_string(),offset as usize,500){
+        match rockdock::catalog::artist_detail_scoped(&path,&artist.to_string(),offset as usize,500,true){
             Ok(report)=>self.as_mut().set_artist_detail(q(&report.to_string())),
             Err(reason)=>{self.as_mut().set_artist_detail(q(""));self.as_mut().set_status(q(&reason));}
         }
@@ -1352,14 +1358,14 @@ impl qobject::LibraryController {
         if !matches!(
             name.as_str(),
             "tracks" | "artists" | "albums" | "genres" | "composers" | "recent"
-        ) && !rockdock::media_categories::CATEGORIES.contains(&name.as_str()) {
+        ) && !rockdock::media_categories::is_view_category(&name) {
             return;
         }
         let r = self.as_mut().rust_mut().get_mut();
         r.ordinal = None;
         r.query.clear();
         r.offset = 0;
-        r.facet_filter = if rockdock::media_categories::CATEGORIES.contains(&name.as_str()){Some(("media".into(),name.clone(),"".into()))}else{None};r.column_filter=Default::default();
+        r.facet_filter = if rockdock::media_categories::is_view_category(&name){Some(("media".into(),name.clone(),"".into()))}else if name=="recent"{Some(("media".into(),"music".into(),"".into()))}else{None};r.column_filter=Default::default();
         self.as_mut().set_sort_key(q("default"));self.as_mut().set_sort_descending(false);
         self.as_mut().set_media_category(kind.clone());
         self.as_mut().set_heading(title.clone());
@@ -1380,11 +1386,11 @@ impl qobject::LibraryController {
         }
         let r = self.as_mut().rust_mut().get_mut();
         r.column_filter=Default::default();
-        r.facet_filter = Some((name, key.to_string(), secondary.to_string()));
+        r.facet_filter = Some((format!("music-{name}"), key.to_string(), secondary.to_string()));
         r.query.clear();
         r.offset = 0;
         r.ordinal = None;
-        self.as_mut().set_media_category(q("tracks"));
+        self.as_mut().set_media_category(q("music"));
         self.as_mut().set_heading(title.clone());
         self.as_mut().set_selected_playlist(false);self.as_mut().set_selected_ordinal(-1);self.as_mut().set_local_editable(false);
         self.as_mut().request_playlist_summary();self.refresh();
@@ -1411,8 +1417,18 @@ impl qobject::LibraryController {
     }
     pub fn restore_navigation(mut self:Pin<&mut Self>,snapshot:&QString)->bool {
         let Ok(v)=serde_json::from_str::<NavigationState>(&snapshot.to_string())else{return false};
-        if self.rust().path.is_none()||!matches!(v.category.as_str(),"tracks"|"recent"|"artists"|"albums"|"genres"|"composers"){return false}
+        if self.rust().path.is_none()||(!matches!(v.category.as_str(),"tracks"|"recent"|"artists"|"albums"|"genres"|"composers")&&!rockdock::media_categories::is_view_category(&v.category)){return false}
         if v.query.len()>4096||v.offset>10_000_000||v.heading.len()>4096{return false}
+        if v.ordinal.is_some(){if v.category!="tracks"||v.facet.is_some(){return false}}
+        else if rockdock::media_categories::is_view_category(&v.category){
+            let valid=v.facet.as_ref().is_some_and(|(kind,key,secondary)|{
+                (kind=="media"&&key==&v.category&&secondary.is_empty())||
+                (v.category=="music"&&matches!(kind.as_str(),"music-artists"|"music-albums"|"music-genres"|"music-composers"))
+            });
+            if !valid{return false}
+        }else if v.category=="recent"{
+            if !v.facet.as_ref().is_some_and(|(kind,key,secondary)|kind=="media"&&key=="music"&&secondary.is_empty()){return false}
+        }else if v.facet.is_some(){return false}
         self.as_mut().set_artist_detail(q(""));
         let r=self.as_mut().rust_mut().get_mut();
         r.query=v.query;r.ordinal=v.ordinal;r.offset=v.offset;r.facet_filter=v.facet;r.column_filter=v.filters;
@@ -1428,7 +1444,7 @@ impl qobject::LibraryController {
         let r=self.rust();
         let Some(path)=r.path.clone() else{return q("{}")};
         let scope=if artist_mode {
-            PlaybackScope {path,ordinal:None,facet:Some(("artists".into(),artist.to_string(),"".into())),recent:false,filters:Default::default(),sort:"default".into(),descending:false,query:String::new(),limit:500}
+            PlaybackScope {path,ordinal:None,facet:Some(("music-artists".into(),artist.to_string(),"".into())),recent:false,filters:Default::default(),sort:"default".into(),descending:false,query:String::new(),limit:500}
         }else{
             PlaybackScope{path,ordinal:r.ordinal,facet:r.facet_filter.clone(),recent:r.media_category.to_string()=="recent",filters:r.column_filter.clone(),sort:r.sort_key.to_string(),descending:r.sort_descending,query:r.query.clone(),limit:PAGE}
         };
@@ -2247,7 +2263,10 @@ impl qobject::LibraryController {
             let lib=rockdock::catalog::export_playlist(&path,ordinal)?;
             if cancel.load(Ordering::Relaxed){return Err("Export annulé".into())}
             rockdock::export::write_xml_new(&lib,&dest)?;
-            Ok(Outcome::Done("Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.".into()))
+            let warning=if rockdock::catalog::smart_xml_export_count(&lib)>0{
+                " Liste intelligente/Genius : membres enregistrés et données de règles disponibles conservés ; recalcul ou réimportation dans iTunes non validés."
+            }else{""};
+            Ok(Outcome::Done(format!("Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.{warning}")))
         })
     }
     pub fn export_xml(mut self: Pin<&mut Self>, dest: &QString) {
@@ -2263,9 +2282,9 @@ impl qobject::LibraryController {
                 return Err("Export annulé".into());
             }
             rockdock::export::write_xml_new(&lib, &dest)?;
-            Ok(Outcome::Done(
-                "Export XML créé · ce n’est pas un fichier ITL binaire.".into(),
-            ))
+            let smart=rockdock::catalog::smart_xml_export_count(&lib);
+            let warning=if smart>0{format!(" · {smart} liste(s) intelligente(s)/Genius : instantané des membres et données de règles disponibles ; recalcul/réimportation iTunes non validés.")}else{String::new()};
+            Ok(Outcome::Done(format!("Export XML créé · ce n’est pas un fichier ITL binaire.{warning}")))
         });
     }
     pub fn smoke_ios_db(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_IOS_DB").unwrap_or_default())}
@@ -2434,7 +2453,13 @@ impl qobject::LibraryController {
         let Some(path)=self.rust().path.clone()else{return q("{}")};
         if offset<0{return q("{}")}
         let result=(||{let f=serde_json::from_str(&filters.to_string()).map_err(|e|e.to_string())?;
-            rockdock::catalog::column_groups(&path,&dimension.to_string(),&f,100,offset as usize,&self.rust().query)})();
+            let r=self.rust();
+            let scope=if r.ordinal.is_some(){None}else{r.facet_filter.as_ref().and_then(|(kind,key,_)|{
+                if kind=="media"&&rockdock::media_categories::is_view_category(key){Some(key.as_str())}
+                else if matches!(kind.as_str(),"music-artists"|"music-albums"|"music-genres"|"music-composers"){Some("music")}
+                else{None}
+            })};
+            rockdock::catalog::column_groups_scoped(&path,&dimension.to_string(),&f,100,offset as usize,&r.query,scope)})();
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}}
     }
     pub fn sync_facets(mut self:Pin<&mut Self>,kind:&QString,query:&QString,offset:i32)->QString{
@@ -2471,6 +2496,19 @@ impl qobject::LibraryController {
         q(&std::env::var("ROCKDOCK_QT_TEST_APPEND").unwrap_or_default())
     }
     pub fn smoke_tag_path(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_TAG_DEST").unwrap_or_default())}
+    pub fn inspect_local_audio(mut self:Pin<&mut Self>,id:&QString){
+        if *self.busy(){return}
+        let Some(path)=self.rust().path.clone()else{return};
+        let id=id.to_string();
+        self.as_mut().set_local_audio_details(q(""));
+        self.start(move |cancel,_|{
+            let report=match rockdock::local_audio_details::inspect_track(&path,&id,&cancel){
+                Ok(report)=>report,
+                Err(e)=>serde_json::json!({"track_id":id,"error":e}),
+            };
+            Ok(Outcome::LocalAudioInspected(path,report))
+        })
+    }
     pub fn tag_preview(mut self:Pin<&mut Self>,id:&QString)->QString{
         let Some(path)=self.rust().path.clone()else{return q("{}")};
         match rockdock::tags::preview(&path,&id.to_string()){
@@ -2677,7 +2715,7 @@ impl qobject::LibraryController {
                 self.as_mut().set_can_undo_playlist(true);
                 if select&&!folder{
                     if let Some(title)=title{self.as_mut().select_playlist(edited as i32,&q(&title))}
-                    else if self.rust().ordinal==Some(edited){self.as_mut().select_playlist(-1,&q("Morceaux"))}
+                    else if self.rust().ordinal==Some(edited){self.as_mut().select_playlist(-1,&q("Tous les médias"))}
                     else{self.as_mut().refresh()}
                 }else{if self.rust().ordinal==Some(edited){self.as_mut().request_playlist_summary()}self.as_mut().refresh()}
             },
@@ -3363,6 +3401,12 @@ impl qobject::LibraryController {
                     Ok(Outcome::LabReport(report)) => {
                         self.as_mut().set_lab_report(q(&report.to_string()));
                         self.as_mut().set_status(q("Laboratoire terminé · aucun appareil physique consulté"));
+                    }
+                    Ok(Outcome::LocalAudioInspected(path,report))=>{
+                        if self.rust().path.as_ref()==Some(&path){
+                            self.as_mut().set_local_audio_details(q(&report.to_string()));
+                            self.as_mut().set_status(q("Inspection locale terminée · aucun média ni ITL modifié"));
+                        }
                     }
                     Ok(Outcome::FileArtworkPreview(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_status(q("Aperçu du fichier original prêt; aucun média modifié."));}

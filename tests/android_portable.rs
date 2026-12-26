@@ -230,3 +230,39 @@ fn export_refuses_source_overlap_managed_folder_and_symlinks() {
     }
     assert!(plan_portable(&d, &t, &[], &Selection::default(), &c).is_err());
 }
+
+#[test]
+fn kde_destination_uri_guard_is_lexical_and_refuses_remote_authorities() {
+    use DestinationReference::*;
+    for value in ["/home/user/Musique", "/tmp/space and #?%", "/mnt/Android/Music"] {
+        assert_eq!(destination_reference(value).unwrap(), RawPath(PathBuf::from(value)));
+    }
+    for (value,expected) in [
+        ("file:///home/user/Musique","/home/user/Musique"),
+        ("file:/tmp/space and %23","/tmp/space and #"),
+        ("FILE://LOCALHOST/mnt/a%20b","/mnt/a b"),
+        ("file:///tmp/a%3Fb%25","/tmp/a?b%"),
+        ("file:///tmp/%2520","/tmp/%20"),
+        ("file:///tmp/%C3%A9ric","/tmp/éric"),
+    ] {
+        assert_eq!(destination_reference(value).unwrap(), LocalFileUrl(PathBuf::from(expected)));
+    }
+    for value in ["mtp:/phone/Music","MTP://phone/Music"] {
+        let message=destination_reference(value).unwrap_err();
+        assert!(message.contains("Dolphin")&&message.contains("Exporter localement")&&message.contains("Musicolet"));
+    }
+    for value in [
+        "file://remote.invalid/music","file://localhost@remote.invalid/music","file://localhost:22/music",
+        "file://127.0.0.1/music","file://%6cocalhost/music","file://localhost",
+        "file:relative","file:////remote/music","file://localhost//remote/music","//remote/music",
+        "file:///tmp/bad%","file:///tmp/bad%2z","file:///tmp/path?query","file:///tmp/path#fragment",
+        "file:/%2Fremote/music","file:///tmp/path%2fother","file:///tmp/%00","file:///tmp/%0A",
+        "file:///tmp/%80","file:///tmp/%FF","file:///tmp/%C3",
+        "smb://server/music","sftp://server/music","afc:/phone","https://example.invalid/",
+        " /tmp/music","relative/path","","/tmp/bad\0","file:///tmp/bad\n",
+    ] { assert!(destination_reference(value).is_err(),"accepted {value:?}"); }
+    for value in ["//decoded-remote/music","/tmp/bad\0","/tmp/\u{fffd}","relative"] {
+        assert!(decoded_destination_path(value).is_err());
+    }
+    assert_eq!(decoded_destination_path("/tmp/space #?%").unwrap(),PathBuf::from("/tmp/space #?%"));
+}

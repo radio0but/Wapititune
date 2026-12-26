@@ -106,6 +106,7 @@ pub mod media_map;
 pub mod media_categories;
 pub mod settings;
 pub mod tags;
+pub mod local_audio_details;
 pub mod artwork_write;
 #[cfg(feature = "gtk4")]
 pub mod ui;

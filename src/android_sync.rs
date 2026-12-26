@@ -16,6 +16,75 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+/// A lexical candidate only. This never asks a KIO worker, mount service,
+/// filesystem, or device to resolve a URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DestinationReference {
+    RawPath(PathBuf),
+    LocalFileUrl(PathBuf),
+}
+const LOCAL_DESTINATION_HELP: &str = "Choisissez un dossier local de l’ordinateur ou un vrai dossier Linux monté.";
+pub fn destination_reference(value: &str) -> Result<DestinationReference> {
+    if value.is_empty() || value.chars().any(|c| c.is_ascii_control()) {
+        return Err(LOCAL_DESTINATION_HELP.into());
+    }
+    if value.starts_with('/') {
+        if value.starts_with("//") {
+            return Err("Adresse réseau ambiguë. Un dossier Linux local ou monté sous un chemin absolu unique est requis.".into());
+        }
+        return Ok(DestinationReference::RawPath(PathBuf::from(value)));
+    }
+    let Some((scheme,rest))=value.split_once(':') else {return Err(LOCAL_DESTINATION_HELP.into())};
+    if scheme.eq_ignore_ascii_case("mtp") {
+        return Err("Une adresse Dolphin mtp:/ n’est pas un dossier Linux monté. Conservez votre sélection, choisissez « Exporter localement (MTP / FAT / exFAT) », puis copiez le dossier complet avec Dolphin et importez les M3U8 dans Musicolet.".into());
+    }
+    if !scheme.eq_ignore_ascii_case("file") {
+        return Err("Cette adresse de protocole KDE ou distante n’est pas un dossier Linux local. Choisissez l’export local sans accéder à l’appareil.".into());
+    }
+    // Localhost is explicitly local; never let a nonlocal authority
+    // become a POSIX-looking UNC path. Decode the local URL once, with
+    // strict UTF-8 instead of QUrl's undefined non-UTF-8 conversion.
+    let pathname=if let Some(tail)=rest.strip_prefix("//"){
+        let Some((authority,path))=tail.split_once('/') else{return Err(LOCAL_DESTINATION_HELP.into())};
+        if !authority.is_empty()&&!authority.eq_ignore_ascii_case("localhost"){
+            return Err("Une URI file:// distante n’est pas un dossier Linux local. Choisissez un vrai chemin monté ou faites un export local.".into());
+        }
+        format!("/{path}")
+    }else{rest.to_string()};
+    if !pathname.starts_with('/')||pathname.starts_with("//")||pathname.contains(['?','#']) {
+        return Err("URI de dossier local invalide ou ambiguë.".into());
+    }
+    // Never silently repair malformed %-escapes. Literal % remains
+    // valid in raw POSIX paths. The URI's decoded path is UTF-8.
+    let raw=pathname.as_bytes();
+    let mut decoded=Vec::with_capacity(raw.len());
+    let mut i=0;
+    while i<raw.len(){
+        if raw[i]==b'%'{
+            if i+2>=raw.len()||!raw[i+1].is_ascii_hexdigit()||!raw[i+2].is_ascii_hexdigit(){
+                return Err("Échappement invalide dans l’URI du dossier local.".into());
+            }
+            let byte=u8::from_str_radix(&pathname[i+1..i+3],16).map_err(|_|"Échappement invalide dans l’URI du dossier local.")?;
+            if byte==b'/'||byte.is_ascii_control(){
+                return Err("Séparateur ou caractère de contrôle encodé dans l’URI du dossier local.".into());
+            }
+            decoded.push(byte);
+            i+=3;
+        }else{decoded.push(raw[i]);i+=1;}
+    }
+    let decoded=String::from_utf8(decoded).map_err(|_|"URI de dossier local non UTF-8.")?;
+    Ok(DestinationReference::LocalFileUrl(decoded_destination_path(&decoded)?))
+}
+/// Recheck the actual decoded local path without accessing it. In particular,
+/// encoded double-slash or NUL cannot become a remote-looking path.
+pub fn decoded_destination_path(value: &str) -> Result<PathBuf> {
+    if !value.starts_with('/')||value.starts_with("//")||
+        value.chars().any(|c|c.is_ascii_control()||c=='\u{fffd}'){
+        return Err("Le chemin Linux décodé est invalide ou ambigu.".into());
+    }
+    Ok(PathBuf::from(value))
+}
+
 pub const DIRECTORY: &str = "Wapititune Sync";
 const MANIFEST: &str = ".wapititune-manifest.json";
 const MAX_MANIFEST: u64 = 64 * 1024 * 1024;

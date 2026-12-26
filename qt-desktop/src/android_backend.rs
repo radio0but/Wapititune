@@ -22,6 +22,9 @@ pub mod qobject {
         #[cxx_name="tracksPage"]
         fn tracks_page(&self,query:&QString,offset:i32,selected:&QString)->QString;
         #[qinvokable]
+        #[cxx_name="destinationHelp"]
+        fn destination_help(&self,destination:&QString)->QString;
+        #[qinvokable]
         #[cxx_name="preparePreview"]
         fn prepare_preview(self:Pin<&mut Self>,destination:&QString,selection:&QString);
         #[qinvokable]
@@ -60,13 +63,9 @@ enum Outcome { Loaded(Vec<sync::Track>,Vec<sync::Playlist>), Preview(sync::Plan)
 fn q(s:&str)->QString{QString::from(s)}
 fn path(s:&QString)->PathBuf{let s=s.to_string();if s.starts_with("file:"){PathBuf::from(QUrl::from(s.as_str()).to_local_file().map(|s|s.to_string()).unwrap_or_default())}else{PathBuf::from(s)}}
 fn chosen_folder(s:&QString)->Result<PathBuf,String>{
-    let text=s.to_string();
-    if text.to_ascii_lowercase().starts_with("mtp:"){
-        return Err("Une adresse Dolphin mtp:/ n’est pas un dossier Linux monté. Choisissez l’export vers un dossier local, puis copiez-le manuellement avec Dolphin.".into());
+    match sync::destination_reference(&s.to_string())?{
+        sync::DestinationReference::RawPath(path)|sync::DestinationReference::LocalFileUrl(path)=>Ok(path)
     }
-    let folder=path(s);
-    if !folder.is_absolute(){return Err("Choisissez un dossier local de l’ordinateur ou un vrai dossier Linux monté".into())}
-    Ok(folder)
 }
 fn report(p:&sync::Preview,applied:bool)->QString{
     q(&json!({"token":p.token,"destination":p.destination,"tracks":p.tracks,"playlists":p.playlists,"adds":p.adds,"updates":p.updates,"removes":p.removes,
@@ -120,6 +119,9 @@ impl qobject::AndroidFolderController{
         let count=filtered.clone().count();
         let rows=filtered.skip(offset).take(100).map(|t|json!({"id":t.id,"title":t.title,"artist":t.artist,"playlist_selected":members.contains(t.id.as_str())})).collect::<Vec<_>>();
         q(&json!({"count":count,"rows":rows}).to_string())
+    }
+    pub fn destination_help(&self,destination:&QString)->QString{
+        match chosen_folder(destination){Ok(_)=>q(""),Err(e)=>q(&e)}
     }
     pub fn prepare_preview(mut self:Pin<&mut Self>,destination:&QString,selection:&QString){
         if *self.busy(){return}self.as_mut().invalidate();

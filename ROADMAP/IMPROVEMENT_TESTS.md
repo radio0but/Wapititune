@@ -225,3 +225,43 @@ No physical hardware, user library, host audio, or external service accessed.
   native mock Genius, Android managed/portable and mock CD/FLAC, compact
   player and private MPRIS. All pass. No native physical Apple sync, device
   writes, actual hardware/CD or family historical library acceptance claimed.
+
+## Music category routes, selected-file inspection, KIO safety and FLAC CLI
+
+Full integrated Rust suite with synthetic AAC oracle: 196 pass, zero fail,
+six ignored; examples and actual native Qt link pass. Final narrow menu
+fix only changes Qt routes and the deleted-playlist fallback label, not Rust
+library logic or persisted media data.
+
+- Actual isolated Qt mixed Music/All test: music-only tracks and album/artist
+  facets, scoped columns, explicit All and audiobook views, mixed user
+  A–book–A order, category back/forward. Actual source menu actions trigger
+  with local menu hidden by Ctrl+M then restored; Music, All and audiobook
+  column context retained. Prior generic facet and column-option smokes pass.
+- Actual isolated File-tab pointer inspection reads observed PCM 22.05kHz
+  stereo 16-bit and duration separately from unchanged stored native fields
+  (Channels absent); protected/remote refused. Core synthetic WAV/FLAC/Ogg/
+  ALAC details, cancel/links/unsafe path guards pass. No media or ITL writes.
+- Actual Android Qt managed and portable local destination review refuses
+  KIO MTP/remote authorities before filesystem planning, keeps selected picks,
+  accepts localhost local URI; exact A+C bytes and A+A M3U8, portable SHA
+  and unrelated/source integrity pass. No physical MTP claim.
+- Historical smart/Genius actual Qt notice and XML export warning/opaque
+  Smart Info and Criteria preserved, static figée workflow unchanged; no live
+  Apple rule evaluator or historical writes.
+- Actual explicit restricted FLAC text CLI and 13 focused core artwork/text
+  tests: confirmed local legacy-only write, exact original backup, original
+  vendor and unrelated comment payloads, all unrelated metadata blocks and
+  audio tail unchanged; wrong token/type/no confirmation, direct/owned
+  historical or managed-path/MP3 refusal, no-op no backup, catalogue SHA
+  unchanged. No general ID3 or FLAC text GUI yet.
+- Existing actual artwork review/verified PCM backup, AAC native mixed
+  import and independent category memberships, nullable native batch,
+  ordered A–B–A selection, native schema1/2 undo, 12 first-fill copy/reference
+  sessions, MiniPlayer and private MPRIS pass. Final scoped menu build reran
+  AAC, selection, facet and column options, compact player. Actual final Qt
+  offscreen fallback/hidden menu and private virtual KWin reconnect passed:
+  98 exported D-Bus action labels/callbacks before and after simulated
+  consumer restart, same application re-exported menu with binary unchanged.
+  No actual family
+  library or physical hardware involved, no public binary distribution.
