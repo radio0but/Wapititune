@@ -53,7 +53,7 @@ ApplicationWindow {
             infoDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
             experimentalItlSource,experimentalItlWarning,firstImportConfirm,experimentalItlDest,folderPicker,mediaParentPicker,folderImportOptions,
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
-            catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,saveCatalog,optimizeSearchDialog,
+            catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
             about,nativeUndoDialog
         ].some(p=>p&&p.visible)
@@ -3611,10 +3611,46 @@ ApplicationWindow {
             }
         }
     }
+    Timer{
+        id:directFallbackSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        property int phase:0
+        property int ticks:0
+        property string previous:""
+        onTriggered:{
+            if(++ticks>100){Qt.exit(201);return}
+            if(backend.busy)return
+            if(phase===0){
+                previous=backend.catalog
+                if(!previous.length||root.trackRows.length!==2){Qt.exit(202);return}
+                const target=backend.smokeFolderChoice()
+                if(!target.length){Qt.exit(203);return}
+                backend.openCatalog(target);phase=1
+            }else if(phase===1||phase===3){
+                if(!directItlFailure.opened)return
+                const expected=backend.smokeCaptureMode==="itl-open-fallback-version"?"unsupported_version":"invalid_structure"
+                if(root.directItlDiagnostic.kind!==expected||backend.catalog!==previous||root.trackRows.length!==2||
+                    directItlFailureReason.textFormat!==Text.PlainText||!directItlFailureReason.text.includes(expected==="unsupported_version"?"12.13.12.3":"12.10.11.2")||
+                    !directItlFailureXml.enabled){Qt.exit(204);return}
+                if(phase===1){directItlFailureCancel.click();phase=2}
+                else{directItlFailureXml.click();phase=4}
+            }else if(phase===2){
+                if(directItlFailure.visible)return
+                if(backend.catalog!==previous){Qt.exit(205);return}
+                backend.openCatalog(backend.smokeFolderChoice());phase=3
+            }else if(phase===4){
+                if(!xmlPicker.visible)return
+                xmlPicker.close();phase=5
+            }else if(phase===5&&!xmlPicker.visible){
+                if(backend.catalog!==previous||root.trackRows.length!==2){Qt.exit(206);return}
+                stop();backend.smokeLog("Direct ITL failure reason, Cancel, XML chooser, previous source unchanged PASS");root.endSmoke()
+            }
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="music-view-scope"){
@@ -5301,6 +5337,36 @@ ApplicationWindow {
         id:directItlFolderPicker
         title:"Ouvrir un dossier iTunes existant (lecture seule)"
         onAccepted:{root.directItlSource=selectedFolder.toString();directItlOptions.open()}
+    }
+    Connections {
+        target:backend
+        function onDirectOpenFailureChanged(){
+            if(!backend.directOpenFailure.length)return
+            root.directItlDiagnostic=JSON.parse(backend.directOpenFailure)
+            directItlFailure.open()
+        }
+    }
+    property var directItlDiagnostic:({})
+    Dialog{
+        id:directItlFailure;anchors.centerIn:parent;modal:true;width:Math.min(580,root.width-32)
+        title:"Cette bibliothèque ITL n’a pas été ouverte"
+        ColumnLayout{
+            width:directItlFailure.availableWidth;spacing:10
+            Label{id:directItlFailureReason;Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
+                text:root.directItlDiagnostic.kind==="unsupported_version"
+                    ?"Version du fichier : "+root.directItlDiagnostic.version+" · seule "+root.directItlDiagnostic.supported+" est vérifiée."
+                    :root.directItlDiagnostic.kind==="invalid_structure"
+                    ?"Structure ITL "+root.directItlDiagnostic.version+" incohérente ou non reconnue."
+                    :"En-tête ITL non reconnu ou copie incomplète."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
+                text:"Le fichier original et vos médias restent intacts. Aucun nouvel index n’est ouvert. Gardez votre iTunes actuel et sa bibliothèque."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
+                text:"Dans iTunes, choisissez Fichier → Bibliothèque → Exporter la bibliothèque (XML). Vous pourrez consulter cette copie dans un nouveau catalogue local ; ce n’est pas un remplacement de l’ITL ni une validation de synchronisation."}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{id:directItlFailureCancel;text:"Annuler";onClicked:directItlFailure.close()}
+                Button{id:directItlFailureXml;text:"Choisir un XML…";onClicked:{directItlFailure.close();xmlPicker.open()}}
+            }
+        }
     }
     Dialog{
         id:directItlOptions;anchors.centerIn:parent;modal:true;width:Math.min(580,root.width-32)

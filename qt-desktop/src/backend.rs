@@ -38,6 +38,7 @@ pub mod qobject {
         #[qproperty(QString, playlist_summary, cxx_name="playlistSummary")]
         #[qproperty(bool, playlist_summary_pending, cxx_name="playlistSummaryPending")]
         #[qproperty(QString, status)]
+        #[qproperty(QString, direct_open_failure, cxx_name="directOpenFailure")]
         #[qproperty(QString, heading)]
         #[qproperty(QString, catalog)]
         #[qproperty(QString, bridge_report, cxx_name = "bridgeReport")]
@@ -692,6 +693,7 @@ enum Event {
 enum Outcome {
     Open(PathBuf, String),
     OpenDirect(PathBuf,String),
+    DirectOpenFailed(Value),
     FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>,Option<Value>),
     FirstImportNoOp(Value,String),
     NativeMediaReview(Value),
@@ -850,6 +852,7 @@ pub struct Controller {
     summary_rx:Option<mpsc::Receiver<(u64,Result<Value,String>)>>,
 
     status: QString,
+    direct_open_failure: QString,
     heading: QString,
     catalog: QString,
     bridge_report: QString,
@@ -2224,10 +2227,24 @@ impl qobject::LibraryController {
         let rules=if prefix.trim().is_empty()&&root.as_os_str().is_empty(){vec![]}else{vec![rockdock::media_map::Rule{source:prefix,destination:root}]};
         self.open_itl_direct_rules(source,rules)
     }
-    fn open_itl_direct_rules(self:Pin<&mut Self>,source:PathBuf,rules:Vec<rockdock::media_map::Rule>){
+    fn open_itl_direct_rules(mut self:Pin<&mut Self>,source:PathBuf,rules:Vec<rockdock::media_map::Rule>){
+        if *self.busy(){return}
+        self.as_mut().set_direct_open_failure(q(""));
         self.start(move|cancel,_|{
             let cache=rockdock::itl::direct_cache_home()?;
-            let result=rockdock::itl::direct_index(&source,&cache,&rules,&cancel)?;
+            let result=match rockdock::itl::direct_index_diagnostic(&source,&cache,&rules,&cancel){
+                Ok(result)=>result,
+                Err(e)=>{
+                    use rockdock::itl::DirectOpenError::*;
+                    let report=match e {
+                        UnsupportedVersion(version)=>serde_json::json!({"kind":"unsupported_version","version":version,"supported":rockdock::itl::TESTED_HEADER_VERSION}),
+                        InvalidHeader(_)=>serde_json::json!({"kind":"invalid_header"}),
+                        InvalidStructure(_)=>serde_json::json!({"kind":"invalid_structure","version":rockdock::itl::TESTED_HEADER_VERSION}),
+                        Other(reason)=>return Err(reason),
+                    };
+                    return Ok(Outcome::DirectOpenFailed(report));
+                }
+            };
             let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
             Ok(Outcome::OpenDirect(path,format!("ITL direct · {} · {} · {} chemins associés · aucun média analysé",if result["native_editable"]==true{"copie d’essai éditable"}else{"lecture seule"},if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"])))
         })
@@ -3420,6 +3437,10 @@ impl qobject::LibraryController {
                         }
                         self.as_mut().set_status(q(&message));
                         if let Some(report)=warning_report{self.as_mut().set_append_report(q(&report.to_string()));}
+                    }
+                    Ok(Outcome::DirectOpenFailed(report))=>{
+                        self.as_mut().set_status(q("ITL non ouvert · original intact · export XML possible."));
+                        self.as_mut().set_direct_open_failure(q(&report.to_string()));
                     }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);

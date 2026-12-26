@@ -544,3 +544,35 @@ fn supported_itl_rejects_partial_structure_without_publishing_index(){
     let mut padded=inner.clone();padded.extend([0;3]);let pad=envelope(&padded,2);let p=d.join("valid-padding.itl");fs::write(&p,&pad).unwrap();assert_eq!(rockdock::itl::probe(&p).unwrap()["tracks"],3);
     fs::remove_dir_all(d).unwrap();
 }
+
+
+#[test]
+fn direct_open_diagnostic_distinguishes_version_structure_and_io(){
+    use rockdock::itl::{self,DirectOpenError};
+    use std::sync::atomic::AtomicBool;
+    let d=std::env::temp_dir().join(format!("wapititune-itl-open-diagnostic-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let original=fixture_1210();
+    let mut unknown=original.clone();
+    let version=b"12.13.12.3";
+    unknown[16]=version.len() as u8;unknown[17..17+version.len()].copy_from_slice(version);
+    let mut invalid=original.clone();invalid[48..52].copy_from_slice(&1u32.to_be_bytes());
+    let mut header=original.clone();header[8..12].copy_from_slice(&144u32.to_be_bytes());
+    let cancel=AtomicBool::new(false);
+    for (kind,raw) in [("version",unknown),("structure",invalid),("header",header)] {
+        let p=d.join(format!("{kind}.itl"));let cache=d.join(format!("{kind}-cache"));
+        fs::write(&p,&raw).unwrap();
+        let error=itl::direct_index_diagnostic(&p,&cache,&[],&cancel).unwrap_err();
+        match kind {
+            "version"=>{assert_eq!(error,DirectOpenError::UnsupportedVersion("12.13.12.3".into()));assert!(!cache.exists());}
+            "structure"=>assert!(matches!(error,DirectOpenError::InvalidStructure(_))),
+            "header"=>assert!(matches!(error,DirectOpenError::InvalidHeader(_))),
+            _=>unreachable!(),
+        }
+        assert!(!cache.exists()||fs::read_dir(&cache).unwrap().count()==0);
+        assert_eq!(fs::read(&p).unwrap(),raw);
+        assert!(itl::direct_index(&p,&cache,&[],&cancel).is_err());
+    }
+    assert!(matches!(itl::direct_index_diagnostic(&d.join("absent.itl"),&d.join("missing-cache"),&[],&cancel),Err(DirectOpenError::Other(_))));
+    fs::remove_dir_all(d).unwrap();
+}

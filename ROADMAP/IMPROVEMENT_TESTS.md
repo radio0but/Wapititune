@@ -396,3 +396,34 @@ application/core source, dependencies and test files are byte-identical to
 the previous 203-pass structural checkpoint; this refinement changes only
 QML presentation, its synthetic UI test and documentation. No physical
 hardware, personal media or library was used.
+
+## Explicit direct-ITL refusal and XML chooser fallback
+
+Full offline core suite 204 passed, zero failures, six benchmarks ignored;
+CLI/examples and native CXX-Qt linked. A test-only initial missing Rust
+module import was corrected before the full successful run. New typed
+diagnostics distinguish a numeric unverified version, invalid header and
+invalid structure in the supported 12.10.11.2 envelope; ordinary access,
+cache, mapping and cancellation errors retain their existing handling.
+There is no automatic conversion, retry, replacement or scan.
+
+Actual Qt two generated ITL cases (unverified 12.13.12.3 header and
+inconsistent supported section count) show the French reason. Cancel
+preserves the current catalogue; explicit "Choisir un XML..." only opens
+the existing picker, whose cancellation again leaves the current
+catalogue, original source hashes, and only the already valid read-only
+derived index unchanged. Rust additionally tests invalid header and I/O
+classification. Actual direct file/folder/map A-B-A and all five
+historical migration scenarios pass. The existing 36-case structural
+mutation matrix was rerun through all three CLI operations (108 calls):
+probe 30 refusals/6 accepted, direct and import each 31/5; no panic,
+timeout, partial index, or source change. Five genuine/controlled
+synthetic oracles retain identical direct/import ordered raw projections.
+Outer compressed trailing-data and padding tolerance remains unchanged.
+
+Actual first-fill 12 sessions, reference/managed append, ordered
+selection, schema1/2 undo, native metadata batch/folders/reviewed copied
+Music/static smart, French mixed source refusal, AAC book append, artwork
+and File technical inspection all pass in isolated namespaces using
+generated fixtures. This is not verification of a family library,
+arbitrary ITL versions, or physical synchronization.

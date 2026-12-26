@@ -161,7 +161,27 @@ pub fn import_experimental(path: &Path) -> Result<Value, String> {
 /// Direct read-only ITL input. The derived SQLite file is merely a private,
 /// disposable index, keyed by source bytes, path, explicit mappings and
 /// index format. Media files are never opened by this operation.
+#[derive(Debug,PartialEq,Eq)]
+pub enum DirectOpenError {
+    UnsupportedVersion(String),
+    InvalidHeader(String),
+    InvalidStructure(String),
+    Other(String),
+}
+impl From<String> for DirectOpenError {fn from(value:String)->Self{Self::Other(value)}}
+impl From<&str> for DirectOpenError {fn from(value:&str)->Self{Self::Other(value.to_owned())}}
+impl std::fmt::Display for DirectOpenError {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        match self {
+            Self::UnsupportedVersion(version)=>write!(f,"Unverified ITL version {}; only {} is available for direct preview",version,TESTED_HEADER_VERSION),
+            Self::InvalidHeader(reason)|Self::InvalidStructure(reason)|Self::Other(reason)=>f.write_str(reason),
+        }
+    }
+}
 pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    direct_index_diagnostic(source,cache,rules,cancel).map_err(|e|e.to_string())
+}
+pub fn direct_index_diagnostic(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],cancel:&std::sync::atomic::AtomicBool)->Result<Value,DirectOpenError>{
     use std::os::unix::{fs::{DirBuilderExt,MetadataExt,PermissionsExt},ffi::OsStrExt};
     use std::sync::atomic::Ordering;
     use sha2::{Digest,Sha256};
@@ -176,15 +196,23 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
     let source=source.canonicalize().map_err(|e|e.to_string())?;
     let current=std::fs::symlink_metadata(&source).map_err(|e|e.to_string())?;
     if current.dev()!=md.dev()||current.ino()!=md.ino()||current.mtime()!=md.mtime()||current.mtime_nsec()!=md.mtime_nsec()||current.ctime()!=md.ctime()||current.ctime_nsec()!=md.ctime_nsec(){return Err("ITL changed while resolving source; retry from stable library".into())}
-    let header=inspect_header(&raw)?;
-    if header.version!=TESTED_HEADER_VERSION{return Err(format!("Unverified ITL version {}; only {} is available for direct preview",header.version,TESTED_HEADER_VERSION))}
+    let header=inspect_header(&raw).map_err(DirectOpenError::InvalidHeader)?;
+    if header.version!=TESTED_HEADER_VERSION {
+        // Only show a plausible version string; arbitrary bytes are not an
+        // authenticated writer identity and must not become GUI markup.
+        let v=&header.version;
+        if v.len()>32||v.split('.').count()<2||v.split('.').any(|p|p.is_empty()||!p.bytes().all(|c|c.is_ascii_digit())) {
+            return Err(DirectOpenError::InvalidHeader("Invalid ITL version field".into()));
+        }
+        return Err(DirectOpenError::UnsupportedVersion(header.version));
+    }
     if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
     let maps=crate::media_map::parse_rules(rules)?;
     let source_hash=format!("{:x}",Sha256::digest(&raw));
     let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v5\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
     let key=format!("{:x}",hash.finalize());
     match std::fs::DirBuilder::new().mode(0o700).create(cache){
-        Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string())
+        Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string().into())
     }
     let cm=std::fs::symlink_metadata(cache).map_err(|e|e.to_string())?;
     if !cm.is_dir()||cm.file_type().is_symlink()||cm.uid()!=unsafe{libc::geteuid()}||cm.mode()&0o077!=0{return Err("ITL index cache must be a private owned real directory (0700)".into())}
@@ -198,7 +226,7 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
         cache_hit=true;
         mapped=meta["Wapititune Direct Mapped"].as_u64().unwrap_or(0) as usize;
     }else{
-        let mut lib=import_experimental_bytes(&raw)?;
+        let mut lib=import_experimental_bytes(&raw).map_err(DirectOpenError::InvalidStructure)?;
         mapped=crate::media_map::apply(&mut lib,&maps)?;
         lib["Wapititune Direct Index Key"]=json!(key);
         lib["Wapititune Direct Source SHA256"]=json!(source_hash);
