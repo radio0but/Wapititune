@@ -18,6 +18,7 @@ def main():
     parser.add_argument('bundle',type=Path)
     parser.add_argument('fixture',type=Path,help='Previously authorized copied ITL only')
     parser.add_argument('--expected-tracks',type=int,required=True)
+    parser.add_argument('--synthetic-repeat',action='store_true',help='Also assert a fabricated A-B-A playlist in direct mode')
     parser.add_argument('--capture',type=Path,help='Optional new PNG path; may reveal copied metadata')
     args=parser.parse_args()
     bundle=args.bundle.resolve(strict=True);fixture=args.fixture.resolve(strict=True)
@@ -29,7 +30,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rockdock-release-smoke-') as td:
         work=Path(td);copy=work/'fixture.itl';shutil.copyfile(fixture,copy)
         assert sha(copy)==before
-        (work/'runtime').mkdir(mode=0o700)
+        for directory in ('runtime','cache','config'):
+            (work/directory).mkdir(mode=0o700)
+        copy.chmod(0o400)
         # Only the application bundle, system runtime and one metadata fixture
         # are visible; /home, mounted media, physical USB, network and desktop
         # session are deliberately not bound.
@@ -40,7 +43,7 @@ def main():
             p=Path('/')/name
             if p.is_symlink():box+=['--symlink',os.readlink(p),str(p)]
             elif p.is_dir():box+=['--ro-bind',str(p),str(p)]
-        box+=['--ro-bind',str(bundle),'/bundle','--bind',str(work),'/work','--chdir','/work',
+        box+=['--ro-bind',str(bundle),'/bundle','--bind',str(work),'/work','--ro-bind',str(copy),'/work/fixture.itl','--chdir','/work',
             '--setenv','HOME','/work','--setenv','PATH','/usr/bin:/bin','--setenv','LANG','C.UTF-8',
             '--setenv','XDG_CONFIG_HOME','/work/config','--setenv','XDG_CACHE_HOME','/work/cache',
             '--setenv','XDG_RUNTIME_DIR','/work/runtime','--setenv','QT_QPA_PLATFORM','offscreen',
@@ -48,18 +51,25 @@ def main():
         # An explicit filesystem/USB gate, before invoking the application.
         subprocess.run(box+['/bin/sh','-c','test ! -e /home && test ! -e /dev/bus/usb && test ! -e /run/user'],check=True,timeout=10)
         start=time.monotonic()
-        result=subprocess.run(box+['/bundle/bin/rockdock','import-itl-experimental','/work/fixture.itl','/work/catalog.sqlite'],
+        result=subprocess.run(box+['/bundle/bin/rockdock','direct-itl','/work/fixture.itl','/work/cli-cache'],
             check=True,capture_output=True,text=True,timeout=30)
-        print(result.stdout.strip());duration=time.monotonic()-start
-        page=json.loads(subprocess.check_output(box+['/bundle/bin/rockdock','cache-page','/work/catalog.sqlite'],text=True,timeout=10))
+        report=json.loads(result.stdout);duration=time.monotonic()-start
+        assert report['read_only'],report
+        page=json.loads(subprocess.check_output(box+['/bundle/bin/rockdock','cache-page',report['catalog']],text=True,timeout=10))
         assert page['library_count']==args.expected_tracks,(page['library_count'],args.expected_tracks)
-        catalog_hash=sha(work/'catalog.sqlite')
+        index=work/'cli-cache'/Path(report['catalog']).name
+        assert index.stat().st_mode & 0o777 == 0o400
+        catalog_hash=sha(index)
         start=time.monotonic()
-        result=subprocess.run(box+['--setenv','ROCKDOCK_QT_CAPTURE','/work/capture.png','/bundle/RockDock','/work/catalog.sqlite'],
-            capture_output=True,text=True,check=True,timeout=20)
+        launcher='/bundle/Wapititune' if (bundle/'Wapititune').is_file() else '/bundle/RockDock'
+        mode='direct-itl' if args.synthetic_repeat else 'direct-itl-real'
+        result=subprocess.run(box+['--setenv','ROCKDOCK_QT_CAPTURE','/work/capture.png','--setenv','ROCKDOCK_QT_CAPTURE_MODE',mode,launcher,'/work/fixture.itl'],
+            capture_output=True,text=True,check=True,timeout=30)
         launch_capture=time.monotonic()-start
         if (work/'capture.png').stat().st_size<5000:raise RuntimeError('Native Qt render unavailable')
-        assert sha(work/'catalog.sqlite')==catalog_hash,'Catalog changed during read-only launch'
+        assert sha(index)==catalog_hash,'Catalog changed during read-only launch'
+        gui_indices=list((work/'cache').rglob('*.sqlite'))
+        assert gui_indices and all(p.stat().st_mode & 0o777 == 0o400 for p in gui_indices)
         assert sha(copy)==before and sha(fixture)==before,'Source ITL changed'
         assert not (work/'media').exists()
         if args.capture:

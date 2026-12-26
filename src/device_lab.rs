@@ -248,6 +248,67 @@ impl Lab {
     pub fn state(&self) -> Result<LabState, String> {
         read_json(&self.root.join("state.json"))
     }
+    /// Copy an independently verified, quiescent *synthetic* lab into a
+    /// new private lab directory. No existing directory is opened for writes,
+    /// no physical device paths, and no live-device restore operation.
+    pub fn backup_to(&self, destination: &Path) -> Result<serde_json::Value,String> {
+        let source = Lab::open(&self.root)?;
+        let state = source.state()?;
+        // A journal or unknown media path means the simulated device was not
+        // quiescent. Do not present a partial backup as restorable.
+        let verify_quiescent = || -> Result<(),String> {
+            if fs::symlink_metadata(source.root.join("journal.json")).is_ok() {
+                return Err("Pending lab journal; backup refused".into());
+            }
+            for entry in fs::read_dir(&source.root).map_err(|e|e.to_string())? {
+                let name=entry.map_err(|e|e.to_string())?.file_name();
+                if name!="LAB_ONLY" && name!="state.json" && name!="media" {
+                    return Err("Unexpected lab files; backup refused".into());
+                }
+            }
+            let mut media_names=BTreeSet::new();
+            for entry in fs::read_dir(source.root.join("media")).map_err(|e|e.to_string())? {
+                let name=entry.map_err(|e|e.to_string())?.file_name().into_string().map_err(|_|"Non-UTF-8 lab path")?;
+                media_names.insert(name);
+            }
+            if media_names!=state.tracks.keys().cloned().collect::<BTreeSet<_>>() {
+                return Err("Media inventory differs from backup manifest".into());
+            }
+            check_state(&source.root,&state)?;
+            if source.state()?!=state {
+                return Err("Lab state changed during backup".into());
+            }
+            Ok(())
+        };
+        verify_quiescent()?;
+        // Destination must live beside, not inside, the source lab.
+        let parent=destination.parent().ok_or("Invalid backup destination")?.canonicalize().map_err(|e|e.to_string())?;
+        if parent.starts_with(&source.root) {
+            return Err("Backup must be outside source lab".into());
+        }
+        let target=Lab::create(destination,&state.device_id,state.capacity)?;
+        let result=(||{
+            for (id, track) in &state.tracks {
+                let bytes=read_regular(&source.root.join("media").join(id),track.size)?;
+                if bytes.len() as u64!=track.size||digest(&bytes)!=track.sha256 {
+                    return Err("Source payload changed; backup refused".into());
+                }
+                write_new(&target.root.join("media").join(id),&bytes)?;
+            }
+            verify_quiescent()?;
+            write_json_atomic(&target.root.join("state.json"),&state)?;
+            let reopened=Lab::open(destination)?;
+            if reopened.state()?!=state{return Err("Backup state readback mismatch".into())}
+            Ok(serde_json::json!({"lab_only":true,"physical_device_access":false,"backup_state_sha256":digest(&serialized(&state)?),
+                "verified_tracks":state.tracks.len(),"verified_playlists":state.playlists.len(),"revision":state.revision,
+                "used":used(&state)?,"restore_validated_on_physical_device":false}))
+        })();
+        // A failed target is not advertised as a valid backup. This is the
+        // private directory freshly created above, never a pre-existing path.
+        if result.is_err(){let _=fs::remove_dir_all(&target.root);}
+        result
+    }
+
     pub fn plan(
         &self,
         playlist_id: &str,
@@ -592,6 +653,34 @@ mod tests {
     }
     fn members() -> Vec<String> {
         vec!["a".into(), "b".into(), "a".into()]
+    }
+    #[test]
+    fn verified_synthetic_backup_preserves_manifest_and_can_reopen_independently() {
+        // A fictitious 32 GiB device; no actual Apple hardware capacity is asserted.
+        let (_dir,lab,payloads)=setup(32*1024*1024*1024);
+        let first=lab.plan("original","Original playlist",&members(),&payloads).unwrap();
+        assert_eq!(first.bytes_to_transfer,384);
+        assert_eq!(first.free_before,32*1024*1024*1024);
+        lab.apply(&first,&payloads,Interrupt::default()).unwrap();
+        let original=lab.state().unwrap();
+        let path=_dir.path().join("verified-backup");
+        let report=lab.backup_to(&path).unwrap();
+        assert_eq!(report["physical_device_access"],false);
+        assert_eq!(report["restore_validated_on_physical_device"],false);
+        assert_eq!(report["verified_tracks"],2);
+        assert_eq!(report["verified_playlists"],1);
+        assert_eq!(report["used"],384);
+        assert_eq!(Lab::open(&path).unwrap().state().unwrap(),original);
+        assert!(lab.backup_to(&path).is_err());
+        let second=lab.plan("new","New playlist",&["b".into(),"a".into(),"b".into()],&payloads).unwrap();
+        lab.apply(&second,&payloads,Interrupt::default()).unwrap();
+        assert_ne!(lab.state().unwrap(),original);
+        assert_eq!(Lab::open(&path).unwrap().state().unwrap(),original);
+        fs::write(lab.root.join("media").join("unknown"),b"unexpected").unwrap();
+        let unsafe_dest=_dir.path().join("refused");
+        assert!(lab.backup_to(&unsafe_dest).is_err());
+        assert!(!unsafe_dest.exists());
+        assert!(lab.backup_to(&lab.root.join("nested")).is_err());
     }
     #[test]
     fn named_profiles_and_capacity_boundaries_are_fictional_only(){

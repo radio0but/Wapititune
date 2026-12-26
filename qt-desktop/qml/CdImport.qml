@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import life.rockdock.desktop
+
+ColumnLayout{
+    id:page
+    property string destination:""
+    property var disc:({})
+    property var selected:({})
+    property var titleOverrides:({})
+    property var artistOverrides:({})
+    property var drives:controller.drives.length?JSON.parse(controller.drives):[]
+    property var preview:controller.report.length?JSON.parse(controller.report):({})
+    property bool canAddToLibrary:false
+    signal addToLibrary(string folder)
+    signal smokeResult(bool success,string message)
+    function startSmoke(){cdSmoke.start()}
+    Timer{
+        id:cdSmoke;interval:120;repeat:true
+        property int phase:0
+        property int ticks:0
+        function fail(message){stop();page.smokeResult(false,message+" · "+controller.status)}
+        onTriggered:{
+            if(++ticks>600){fail("CD smoke timeout");return}
+            if(phase===0){
+                if(controller.busy||page.drives.length||controller.discData.length||controller.inspectedDevice.length){fail("CD automatically read a device");return}
+                const target=controller.smokeTarget()
+                if(!target.length||!controller.smokeTargetEmpty()){fail("Unsafe CD fixture path");return}
+                page.destination=target;detectButton.click();phase=1
+            }else if(phase===1){
+                if(controller.busy)return
+                if(page.drives.length!==1||!controller.encodeAvailable||controller.discData.length||!String(driveChoice.currentValue).includes("synthetic-cd-only")){fail("Mock discovery failed");return}
+                readButton.click();phase=2
+            }else if(phase===2){
+                if(controller.busy)return
+                if((page.disc.tracks||[]).length!==2||!controller.inspectedDevice.includes("synthetic-cd-only")){fail("Mock TOC failed");return}
+                const second=cdTracksView.itemAtIndex(1)
+                if(!second)return
+                album.text="Synthetic CD";albumArtist.text="Fictif";genre.text="Test";year.text="2001"
+                second.selectionBox.click()
+                if(second.selectionBox.checked||Object.keys(page.selected).length!==1){fail("CD checkbox failed");return}
+                formatChoice.currentIndex=1;quality.currentIndex=5
+                prepareButton.click()
+                if(!page.preview.token||page.preview.tracks.length!==1||page.preview.total_pcm_bytes!==176400||!controller.smokeTargetEmpty()){fail("CD dry-run failed");return}
+                importButton.click();phase=3
+            }else if(phase===3){
+                if(!confirmImport.visible)return
+                confirmImport.standardButton(Dialog.Cancel).click()
+                if(controller.busy||!controller.smokeTargetEmpty()){fail("CD modal cancellation wrote files");return}
+                importButton.click();phase=4
+            }else if(phase===4){
+                if(!confirmImport.visible)return
+                confirmImport.standardButton(Dialog.Ok).click()
+                if(!controller.busy){fail("CD import did not start");return}
+                cancelButton.click();phase=5
+            }else if(phase===5){
+                if(controller.busy)return
+                if(page.preview.token||!controller.status.includes("annul")||!controller.smokeTargetEmpty()){fail("CD worker cancel failed");return}
+                prepareButton.click()
+                if(!page.preview.token){fail("CD repeated preview failed");return}
+                importButton.click();phase=6
+            }else if(phase===6){
+                if(!confirmImport.visible)return
+                confirmImport.standardButton(Dialog.Ok).click();phase=7
+            }else if(phase===7){
+                if(controller.busy)return
+                if(!page.preview.applied||controller.completed!==1||controller.total!==1||controller.smokeTargetEmpty()){fail("CD mock encoded album failed");return}
+                stop();page.smokeResult(true,"CD explicit mock TOC, checkbox/metadata/format, dry-run, modal + worker cancel, verified encoding PASS")
+            }
+        }
+    }
+    function change(){controller.invalidate()}
+    function resetMetadata(){
+        disc=controller.discData.length?JSON.parse(controller.discData):({})
+        selected={};titleOverrides={};artistOverrides={}
+        album.text=disc.album||"";albumArtist.text=disc.album_artist||""
+        year.text=disc.year?String(disc.year):"";genre.text=disc.genre||""
+        let n={};for(let t of disc.tracks||[])n[t.number]=true;selected=n
+    }
+    function editTrack(which,number,value){
+        let n=Object.assign({},which==="title"?titleOverrides:artistOverrides);n[number]=value
+        if(which==="title")titleOverrides=n;else artistOverrides=n
+        change()
+    }
+    function metadata(){
+        return {album:album.text,album_artist:albumArtist.text,year:year.text.length?Number(year.text):null,genre:genre.text,
+            tracks:(disc.tracks||[]).map(t=>({number:t.number,title:titleOverrides[t.number]!==undefined?titleOverrides[t.number]:t.title,
+              artist:artistOverrides[t.number]!==undefined?artistOverrides[t.number]:(t.artist||albumArtist.text),duration_seconds:t.duration_seconds}))}
+    }
+    function chosenFormat(){
+        if(formatChoice.currentIndex===0)return {Mp3:{kbps:Number(quality.currentText)}}
+        if(formatChoice.currentIndex===1)return {Flac:{compression:Number(quality.currentText)}}
+        return formatChoice.currentIndex===2?"Alac":"Wav"
+    }
+    CdImportController{id:controller;onDiscDataChanged:page.resetMetadata()}
+    Timer{interval:80;repeat:true;running:controller.busy;onTriggered:controller.poll()}
+    FolderDialog{id:targetPicker;title:"Choisir le dossier de musique pour le nouvel album";onAccepted:{page.destination=selectedFolder.toString();page.change()}}
+    Label{text:"Importer un CD audio";font.pixelSize:22;font.bold:true}
+    Label{text:"Sélectionnez le lecteur et choisissez les pistes à importer. L’extraction ne joue aucun son, n’éjecte pas le CD et n’écrase jamais un album existant.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    RowLayout{
+        Layout.fillWidth:true
+        Button{id:detectButton;text:"Détecter les lecteurs";enabled:!controller.busy;onClicked:controller.discover()}
+        ComboBox{id:driveChoice;Layout.fillWidth:true;model:page.drives;textRole:"device";valueRole:"device";enabled:!controller.busy;onActivated:controller.resetDisc()}
+        Button{id:readButton;text:"Lire les pistes";enabled:!controller.busy&&controller.readAvailable&&driveChoice.currentIndex>=0
+            onClicked:controller.inspectDrive(String(driveChoice.currentValue))}
+    }
+    Label{visible:page.drives.length>0&&!controller.readAvailable;text:"L’adaptateur CDDA libcdio/paranoia est indisponible.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    Label{visible:page.drives.length>0&&!controller.encodeAvailable;text:"FFmpeg et ffprobe sont requis pour l’encodage.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    Label{visible:controller.inspectedDevice.length>0;text:"CD lu : "+controller.inspectedDevice;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    GroupBox{
+        title:"Informations du CD";Layout.fillWidth:true;visible:(page.disc.tracks||[]).length>0;enabled:!controller.busy
+        GridLayout{
+            anchors.fill:parent;columns:2
+            Label{text:"Album"} TextField{id:album;Layout.fillWidth:true;onTextEdited:page.change()}
+            Label{text:"Artiste de l’album"} TextField{id:albumArtist;Layout.fillWidth:true;onTextEdited:page.change()}
+            Label{text:"Année"} TextField{id:year;Layout.fillWidth:true;validator:IntValidator{bottom:1;top:9999} onTextEdited:page.change()}
+            Label{text:"Genre"} TextField{id:genre;Layout.fillWidth:true;onTextEdited:page.change()}
+            Button{text:"Appliquer l’artiste à toutes les pistes";Layout.columnSpan:2
+                onClicked:{let n={};for(let t of page.disc.tracks||[])n[t.number]=albumArtist.text;page.artistOverrides=n;page.change()}}
+        }
+    }
+    GroupBox{
+        title:"Pistes audio";Layout.fillWidth:true;visible:(page.disc.tracks||[]).length>0;Layout.preferredHeight:250
+        ColumnLayout{
+            anchors.fill:parent
+            RowLayout{
+                Button{text:"Tout cocher";enabled:!controller.busy;onClicked:{let n={};for(let t of page.disc.tracks||[])n[t.number]=true;page.selected=n;page.change()}}
+                Button{text:"Tout décocher";enabled:!controller.busy;onClicked:{page.selected={};page.change()}}
+                Item{Layout.fillWidth:true}
+                Label{text:Object.keys(page.selected).length+" / "+(page.disc.tracks||[]).length}
+            }
+            ListView{
+                id:cdTracksView
+                Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:page.disc.tracks||[]
+                delegate:RowLayout{
+                    required property var modelData
+                    property alias selectionBox:trackSelection
+                    width:ListView.view.width;enabled:!controller.busy;spacing:6
+                    CheckBox{
+                        id:trackSelection
+                        text:String(modelData.number);checked:!!page.selected[modelData.number]
+                        onToggled:{let n=Object.assign({},page.selected);if(checked)n[modelData.number]=true;else delete n[modelData.number];page.selected=n;page.change()}
+                    }
+                    TextField{Layout.fillWidth:true;placeholderText:"Titre";text:page.titleOverrides[modelData.number]!==undefined?page.titleOverrides[modelData.number]:modelData.title
+                        onTextEdited:page.editTrack("title",modelData.number,text)}
+                    TextField{Layout.fillWidth:true;placeholderText:"Artiste";text:page.artistOverrides[modelData.number]!==undefined?page.artistOverrides[modelData.number]:(modelData.artist||albumArtist.text)
+                        onTextEdited:page.editTrack("artist",modelData.number,text)}
+                    Label{text:Math.floor(modelData.duration_seconds/60)+":"+String(modelData.duration_seconds%60).padStart(2,"0")}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+        }
+    }
+    GroupBox{
+        title:"Réglages d’importation";Layout.fillWidth:true;visible:(page.disc.tracks||[]).length>0;enabled:!controller.busy
+        GridLayout{
+            anchors.fill:parent;columns:2
+            Label{text:"Encodeur"}
+            RowLayout{
+                ComboBox{id:formatChoice;model:["MP3","FLAC (sans perte)","Apple Lossless (ALAC)","WAV (PCM)"];onActivated:page.change()}
+                ComboBox{
+                    id:quality;visible:formatChoice.currentIndex<2
+                    model:formatChoice.currentIndex===0?["96","128","160","192","224","256","320"]:["0","1","2","3","4","5","6","7","8"]
+                    currentIndex:formatChoice.currentIndex===0?6:5
+                    onActivated:page.change()
+                }
+                Label{visible:formatChoice.currentIndex<2;text:formatChoice.currentIndex===0?"kb/s":"Compression"}
+            }
+            Label{text:"Dossier musique"}
+            RowLayout{Layout.fillWidth:true
+                TextField{text:page.destination;readOnly:true;Layout.fillWidth:true;placeholderText:"Choisir le dossier…"}
+                Button{text:"Choisir…";onClicked:targetPicker.open()}
+            }
+            Label{Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le nouvel album est créé dans son propre dossier Artiste – Album. Pour MP3, 320 kb/s est sélectionné par défaut."}
+        }
+    }
+    RowLayout{
+        Layout.fillWidth:true
+        Button{id:prepareButton;text:"Préparer l’importation";enabled:!controller.busy&&controller.encodeAvailable&&page.destination.length>0&&Object.keys(page.selected).length>0
+            onClicked:controller.preparePreview(JSON.stringify(page.metadata()),JSON.stringify(page.chosenFormat()),page.destination,JSON.stringify(Object.keys(page.selected).map(Number)))}
+        Button{id:cancelButton;text:"Annuler";enabled:controller.busy;onClicked:controller.cancel()}
+    }
+    ProgressBar{Layout.fillWidth:true;visible:controller.busy&&controller.total>0;from:0;to:controller.total;value:controller.completed}
+    BusyIndicator{running:controller.busy;visible:running&&controller.total===0}
+    Label{text:controller.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    GroupBox{
+        title:page.preview.applied?"Album extrait et vérifié":"Aperçu de l’importation";visible:!!page.preview.token;Layout.fillWidth:true
+        ColumnLayout{
+            anchors.fill:parent
+            Label{text:page.preview.album_directory||"";Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
+            Label{text:(page.preview.tracks||[]).length+" piste(s) · PCM source : "+(Number(page.preview.total_pcm_bytes||0)/1048576).toFixed(1)+" Mio";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            ListView{
+                Layout.fillWidth:true;Layout.preferredHeight:150;clip:true;model:page.preview.tracks||[]
+                delegate:Label{required property var modelData;width:ListView.view.width;elide:Text.ElideRight;text:modelData.destination}
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Button{id:importButton;text:"Importer le CD…";visible:!page.preview.applied;enabled:!controller.busy&&!!page.preview.token;onClicked:confirmImport.open()}
+            Button{text:"Ajouter l’album à la bibliothèque…";visible:!!page.preview.applied;enabled:page.canAddToLibrary&&!controller.busy;onClicked:page.addToLibrary(page.preview.album_directory)}
+            Label{visible:!!page.preview.applied&&!page.canAddToLibrary;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"L’album est disponible sur disque. Ouvrez une bibliothèque modifiable pour l’ajouter."}
+        }
+    }
+    Dialog{
+        id:confirmImport;title:"Confirmer l’importation du CD";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel;width:Math.min(500,page.width)
+        onAccepted:controller.applyPreview(page.preview.token)
+        contentItem:Label{wrapMode:Text.WordWrap;text:"Extraire "+(page.preview.tracks||[]).length+" piste(s) du lecteur sélectionné et créer un nouvel album ? Une copie temporaire et un décodage de vérification sont effectués. Aucun fichier existant ne sera remplacé. Ne retirez pas le disque pendant l’importation."}
+    }
+    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Import CDDA expérimental. Les encodeurs ont été testés sur silence synthétique ; aucun lecteur physique n’a encore été validé. Métadonnées saisies manuellement. Aucun téléchargement ni éjection automatique."}
+}

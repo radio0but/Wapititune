@@ -181,7 +181,7 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
     if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
     let maps=crate::media_map::parse_rules(rules)?;
     let source_hash=format!("{:x}",Sha256::digest(&raw));
-    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v1\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
+    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v3\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
     let key=format!("{:x}",hash.finalize());
     match std::fs::DirBuilder::new().mode(0o700).create(cache){
         Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string())
@@ -209,7 +209,10 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
         crate::catalog::build_catalog_cancellable(&lib,&dest,cancel)?;
         std::fs::set_permissions(&dest,std::fs::Permissions::from_mode(0o400)).map_err(|e|e.to_string())?;
     }
-    Ok(json!({"catalog":dest,"source":source,"sha256":source_hash,"cache_hit":cache_hit,"mapped":mapped,"read_only":true,"version":header.version}))
+    // Already verified actual source bytes and SHA, not a cached flag.
+    let library_pid=format!("{:016X}",u64::from_be_bytes(raw[52..60].try_into().unwrap()));
+    let native_editable=crate::itl_constructor::is_native_editable_revision(&source,&source_hash,&library_pid);
+    Ok(json!({"catalog":dest,"source":source,"sha256":source_hash,"cache_hit":cache_hit,"mapped":mapped,"read_only":true,"native_editable":native_editable,"version":header.version}))
 }
 pub fn direct_cache_home()->Result<std::path::PathBuf,String>{
     let home=std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("HOME not set")?;
@@ -217,7 +220,7 @@ pub fn direct_cache_home()->Result<std::path::PathBuf,String>{
     if !base.is_dir(){return Err("XDG cache directory not present; select a private cache directory".into())}
     Ok(base.join("wapititune-direct-itl-v1"))
 }
-fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
+pub(crate) fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
     let header = inspect_header(raw)?;
     if header.version != TESTED_HEADER_VERSION {
         return Err(format!(
@@ -265,6 +268,12 @@ fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
             ("Work", itl_rs::DataFieldType::WorkName),
             ("Sort Album Artist", itl_rs::DataFieldType::SortAlbumArtist),
             ("Sort Composer", itl_rs::DataFieldType::SortComposer),
+            ("Series", itl_rs::DataFieldType::TvShowTitle),
+            ("Episode", itl_rs::DataFieldType::EpisodeId),
+            ("Description", itl_rs::DataFieldType::ShortDescription),
+            ("Long Description", itl_rs::DataFieldType::FullDescription),
+            ("Content Rating", itl_rs::DataFieldType::TvRating),
+            ("Category", itl_rs::DataFieldType::Category),
         ] {
             text_field(
                 &mut m,
@@ -299,8 +308,19 @@ fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
         } else {
             warnings.push(format!("Track {id}: unexpected rating"));
         }
-        m.insert("Bit Rate".into(), json!(t.bit_rate()));
-        m.insert("Sample Rate".into(), json!(t.sample_rate()));
+        // The genuine silent video XML omits zero bit/sample rates; an
+        // otherwise matching movie with a silent audio stream reports its
+        // nonzero audio bitrate. Numeric season/order are gated to the exact
+        // observed MIME-like Kind and the already validated header version.
+        let observed_video=t.kind()==Some("MPEG-4 video file");
+        let observed_pdf=t.kind()==Some("PDF document");
+        if !(observed_video||observed_pdf)||t.bit_rate()!=0{m.insert("Bit Rate".into(), json!(t.bit_rate()));}
+        if !(observed_video||observed_pdf)||t.sample_rate()!=0{m.insert("Sample Rate".into(), json!(t.sample_rate()));}
+        if observed_video{
+            if let Some(n)=t.video_season_1210(){m.insert("Season".into(),json!(n));}
+            if let Some(n)=t.video_episode_order_1210(){m.insert("Episode Order".into(),json!(n));}
+            if let Some((w,h))=t.video_dimensions_1210(){m.insert("Video Width".into(),json!(w));m.insert("Video Height".into(),json!(h));}
+        }
         if t.date_added_raw() != 0 {
             if let Some(v) = date(t.date_added_unix()) {
                 m.insert("Date Added".into(), json!({"$type":"date","value":v}));
@@ -398,6 +418,7 @@ fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
         m.insert("Playlist Items".into(), json!(items));
         playlists.push(Value::Object(m));
     }
+    if observed_system_prefix {crate::media_categories::annotate_itl_system_membership(&mut tracks,&playlists);}
     Ok(
         json!({"Library Persistent ID":format!("{:016X}",lib.library_persistent_id()),
         "Application Version":lib.version(),"Tracks":tracks,"Playlists":playlists,

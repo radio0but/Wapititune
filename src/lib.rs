@@ -93,12 +93,15 @@ pub mod sync;
 pub mod device_lab;
 pub mod export;
 pub mod folder;
+pub mod import_preview;
 pub mod ios_discovery;
+pub mod ios_capture;
 pub mod ios_snapshot;
 pub mod itl;
 pub mod itl_constructor;
 pub mod itunes_folder;
 pub mod media_map;
+pub mod media_categories;
 pub mod settings;
 pub mod tags;
 #[cfg(feature = "gtk4")]
@@ -107,3 +110,8 @@ pub mod ui;
 pub mod playback;
 
 pub mod triage;
+
+// Android mounted-folder music adapter.
+pub mod android_sync;
+pub mod cd_rip;
+pub mod cd_rip_execute;

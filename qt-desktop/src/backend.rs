@@ -49,6 +49,7 @@ pub mod qobject {
         #[qproperty(QString, playlist_import_report, cxx_name = "playlistImportReport")]
         #[qproperty(QString, recommendation_report, cxx_name="recommendationReport")]
         #[qproperty(QString, recording_candidates, cxx_name="recordingCandidates")]
+        #[qproperty(QString, ios_route_report, cxx_name = "iosRouteReport")]
         #[qproperty(QString, ios_review_report, cxx_name = "iosReviewReport")]
         #[qproperty(QString, sort_key, cxx_name = "sortKey")]
         #[qproperty(bool, sort_descending, cxx_name = "sortDescending")]
@@ -56,6 +57,12 @@ pub mod qobject {
         #[qproperty(QString, artist_detail, cxx_name = "artistDetail")]
         #[qproperty(bool, thumbs_pending, cxx_name = "thumbsPending")]
         #[qproperty(i32, thumb_epoch, cxx_name="thumbEpoch")]
+        #[qproperty(bool, import_preview_active, cxx_name="importPreviewActive")]
+        #[qproperty(bool, import_preview_committed, cxx_name="importPreviewCommitted")]
+        #[qproperty(QString, import_preview_rows, cxx_name="importPreviewRows")]
+        #[qproperty(QString, import_preview_art, cxx_name="importPreviewArt")]
+        #[qproperty(QString, import_preview_message, cxx_name="importPreviewMessage")]
+        #[qproperty(i32, import_preview_total, cxx_name="importPreviewTotal")]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_import_bridge, cxx_name = "canImportBridge")]
         #[qproperty(bool, can_previous, cxx_name = "canPrevious")]
@@ -94,6 +101,7 @@ pub mod qobject {
         #[qproperty(QString, smoke_capture_mode, cxx_name = "smokeCaptureMode")]
         #[qproperty(bool, experimental_itl, cxx_name = "experimentalItl")]
         #[qproperty(bool, direct_readonly, cxx_name = "directReadonly")]
+        #[qproperty(bool, native_editable, cxx_name = "nativeEditable")]
         type LibraryController = super::Controller;
         #[qinvokable]
         fn initialize(self: Pin<&mut Self>);
@@ -173,6 +181,10 @@ pub mod qobject {
         #[cxx_name="openItlDirect"]
         fn open_itl_direct(self: Pin<&mut Self>, source: &QString, old_prefix: &QString, new_root: &QString);
         #[qinvokable]
+        #[cxx_name="createNativeEditableCopy"]
+        fn create_native_editable_copy(self:Pin<&mut Self>,dest:&QString);
+
+        #[qinvokable]
         #[cxx_name="createEmptyCatalog"]
         fn create_empty_catalog(self:Pin<&mut Self>,dest:&QString,name:&QString);
         #[qinvokable]
@@ -239,6 +251,16 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "importFolder"]
         fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString);
+        #[qinvokable]
+        #[cxx_name="previewImportPage"]
+        fn preview_import_page(self:Pin<&mut Self>,kind:&QString,key:&QString,secondary:&QString,offset:i32);
+        #[qinvokable]
+        #[cxx_name="previewImportUri"]
+        fn preview_import_uri(self:Pin<&mut Self>,id:&QString)->QString;
+        #[qinvokable]
+        #[cxx_name="previewImportArtwork"]
+        fn preview_import_artwork(self:Pin<&mut Self>,id:&QString);
+
         #[qinvokable]
         #[cxx_name="appendFolder"]
         fn append_folder(self:Pin<&mut Self>,source:&QString);
@@ -443,8 +465,17 @@ pub mod qobject {
         #[cxx_name = "smokeIosWal"]
         fn smoke_ios_wal(&self)->QString;
         #[qinvokable]
+        #[cxx_name = "previewIosRoute"]
+        fn preview_ios_route(self:Pin<&mut Self>,source:&QString,source_wal:&QString,source_checkpointed:bool,playlist:&QString,target:&QString,target_wal:&QString,target_checkpointed:bool);
+        #[qinvokable]
         #[cxx_name = "reviewIosSnapshot"]
         fn review_ios_snapshot(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString);
+        #[qinvokable]
+        #[cxx_name = "reviewOwnedIosSnapshot"]
+        fn review_owned_ios_snapshot(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,name:&QString);
+        #[qinvokable]
+        #[cxx_name = "importReviewedOwnedIos"]
+        fn import_reviewed_owned_ios(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool);
         #[qinvokable]
         #[cxx_name = "importReviewedIos"]
         fn import_reviewed_ios(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool);
@@ -461,6 +492,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "mediaUri"]
         fn media_uri(self: Pin<&mut Self>, track_id: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name="bookUri"]
+        fn book_uri(self: Pin<&mut Self>, track_id: &QString) -> QString;
 
         #[qinvokable]
         #[cxx_name = "captureSmoke"]
@@ -575,6 +609,8 @@ use std::{
 const PAGE: usize = 100;
 enum Event {
     Progress(usize, usize),
+    ImportPreview(std::sync::Arc<rockdock::import_preview::PreviewIndex>,usize),
+    ImportPublished,
     CopyProgress(usize, usize),
     SearchProgress(usize,usize),
     LocationProgress(usize,usize),
@@ -584,6 +620,8 @@ enum Event {
 enum Outcome {
     Open(PathBuf, String),
     OpenDirect(PathBuf,String),
+    NativeEdited(PathBuf,String,Option<String>),
+    NativeAppended(PathBuf,Value),
     Appended(PathBuf,Value),
     Report(Value, bool, Option<PathBuf>),
     Done(String),
@@ -593,6 +631,7 @@ enum Outcome {
     SelectionReport(Value),
     IosSnapshotReport(Value),
     IosReviewReport(Value),
+    IosRouteReport(Value),
     ImportedNativePlaylist(usize),
     PlaylistImportReport(Value),
     ImportedXmlPlaylist(usize),
@@ -606,6 +645,70 @@ enum Outcome {
     RecommendationReport(PathBuf,rockdock::recommendations::Report),
     RecommendationPlaylistChanged(PathBuf,usize),
     RecordingCandidates(PathBuf,String,Vec<rockdock::musicbrainz::Candidate>),
+}
+#[derive(Clone)]
+struct NativeContext{source:PathBuf,sha:String,rules:Vec<rockdock::media_map::Rule>}
+fn native_capability(meta:&Value)->bool{
+    let (Some(path),Some(sha),Some(pid))=(meta["Wapititune Direct ITL Source"].as_str(),meta["Wapititune Direct Source SHA256"].as_str(),meta["Library Persistent ID"].as_str())else{return false};
+    rockdock::itl_constructor::is_native_editable_revision(std::path::Path::new(path),sha,pid)
+}
+fn native_context(path:&std::path::Path)->Result<NativeContext,String>{
+    let m=rockdock::catalog::library_metadata(path)?;
+    let source=PathBuf::from(m["Wapititune Direct ITL Source"].as_str().ok_or("Pas de source ITL")?);
+    let sha=m["Wapititune Direct Source SHA256"].as_str().ok_or("Révision ITL absente")?.to_owned();
+    let rules=serde_json::from_value(m["Wapititune Direct Rules"].clone()).map_err(|_|"Règles de chemins invalides")?;
+    Ok(NativeContext{source,sha,rules})
+}
+fn native_apply(ctx:NativeContext,edit:rockdock::itl_constructor::NativeEdit,select:bool,cancel:&AtomicBool)->Result<Outcome,String>{
+    if cancel.load(Ordering::Relaxed){return Err("Modification annulée".into())}
+    let report=rockdock::itl_constructor::edit_native_candidate(&ctx.source,&ctx.sha,edit)?;
+    let pid=if select{report["playlist_pid"].as_str().map(str::to_owned)}else{None};
+    let cache=rockdock::itl::direct_cache_home()?;
+    // Commit has already happened; finish refreshing the read-only index
+    // even if the user pressed cancel after the atomic transaction.
+    let result=rockdock::itl::direct_index(&ctx.source,&cache,&ctx.rules,&AtomicBool::new(false))
+        .map_err(|e|format!("ITL enregistré et sauvegarde conservée; rouvrez la bibliothèque pour reconstruire l’index: {e}"))?;
+    let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après modification")?);
+    Ok(Outcome::NativeEdited(path,"ITL expérimental enregistré · sauvegarde de la révision précédente · médias intacts".into(),pid))
+}
+fn native_ordinary(path:&std::path::Path,id:usize)->Result<(String,Vec<u32>),String>{
+    let p=rockdock::catalog::imported_playlist_snapshot(path,id)?;
+    if id<14||p["RockDock ITL System Candidate"]==true||p["Folder"]==true||p.get("Smart Info").is_some(){return Err("Liste protégée".into())}
+    let pid=p["Playlist Persistent ID"].as_str().ok_or("Identité de liste absente")?.to_owned();
+    let members=p["Playlist Items"].as_array().ok_or("Membres introuvables")?.iter().map(|m|m["Track ID"].as_u64().and_then(|n|u32::try_from(n).ok()).ok_or("ID de piste invalide".to_owned())).collect::<Result<Vec<_>,_>>()?;
+    Ok((pid,members))
+}
+fn native_track_ids(ids:Vec<String>)->Result<Vec<u32>,String>{ids.into_iter().map(|id|id.parse::<u32>().map_err(|_|"ID de piste invalide".into())).collect()}
+fn native_playlist_action(path:&std::path::Path,id:usize,action:rockdock::catalog::PlaylistEdit)->Result<rockdock::itl_constructor::NativeEdit,String>{
+    use rockdock::catalog::PlaylistEdit as E;use rockdock::itl_constructor::NativeEdit as N;
+    let (pid,expected)=native_ordinary(path,id)?;
+    let mut members=expected.clone();
+    let mut positions=(0..expected.len()).collect::<Vec<_>>();
+    let check=|p:usize,id:&str|expected.get(p).is_some_and(|v|v.to_string()==id);
+    Ok(match action{
+        E::Rename(name)=>N::RenamePlaylist{pid,name},
+        E::Delete=>N::DeletePlaylist{pid},
+        E::Append(i)=>{members.extend(native_track_ids(vec![i])?);N::ReplacePlaylistMembers{pid,expected,members}},
+        E::AppendMany(ids)=>{members.extend(native_track_ids(ids)?);N::ReplacePlaylistMembers{pid,expected,members}},
+        E::Remove{position,expected_track}=>{if !check(position,&expected_track){return Err("Occurrence changée".into())}positions.remove(position);N::ReorderOccurrences{pid,expected,positions}},
+        E::Move{from,to,expected_track}=>{if !check(from,&expected_track)||to>=positions.len(){return Err("Occurrence changée".into())}let p=positions.remove(from);positions.insert(to,p);N::ReorderOccurrences{pid,expected,positions}},
+        E::RemoveMany{members,expected_revision}=>{
+            if expected_revision!=0||members.is_empty()||members.len()>1000{return Err("Révision de liste périmée".into())}
+            let mut selected=std::collections::BTreeSet::new();
+            for m in members{if !check(m.position,&m.expected_track)||!selected.insert(m.position){return Err("Occurrence changée".into())}}
+            positions.retain(|p|!selected.contains(p));N::ReorderOccurrences{pid,expected,positions}
+        }
+        E::MoveMany{members,direction,expected_revision}=>{
+            if expected_revision!=0||members.is_empty()||members.len()>1000{return Err("Révision de liste périmée".into())}
+            let mut selected=std::collections::BTreeSet::new();
+            for m in members{if !check(m.position,&m.expected_track)||!selected.insert(m.position){return Err("Occurrence changée".into())}}
+            if direction==-1{for p in 1..positions.len(){if selected.contains(&positions[p])&&!selected.contains(&positions[p-1]){positions.swap(p,p-1)}}}
+            else if direction==1{for p in (0..positions.len().saturating_sub(1)).rev(){if selected.contains(&positions[p])&&!selected.contains(&positions[p+1]){positions.swap(p,p+1)}}}
+            else{return Err("Direction invalide".into())}
+            N::ReorderOccurrences{pid,expected,positions}
+        }
+        _=>return Err("Action non disponible pour une copie ITL expérimentale".into())
+    })
 }
 #[derive(serde::Serialize,serde::Deserialize)]
 struct NavigationState {
@@ -642,6 +745,7 @@ pub struct Controller {
     selection_report: QString,
     ios_snapshot_report:QString,
     ios_review_report:QString,
+    ios_route_report:QString,
     playlist_import_report:QString,
     recommendation_report:QString,
     recording_candidates:QString,
@@ -658,6 +762,19 @@ pub struct Controller {
     thumb_cache:std::collections::BTreeMap<String,String>,
     thumb_order:std::collections::VecDeque<String>,
     column_filter:rockdock::catalog::ColumnFilters,
+    import_preview_active:bool,
+    import_preview_committed:bool,
+    import_preview_rows:QString,
+    import_preview_art:QString,
+    import_preview_message:QString,
+    import_preview_total:i32,
+    preview_index:Option<Arc<rockdock::import_preview::PreviewIndex>>,
+    preview_filter:(String,String,String,usize),
+    preview_art_tx:Option<mpsc::SyncSender<String>>,
+    preview_art_rx:Option<mpsc::Receiver<(String,String)>>,
+    preview_art_cache:std::collections::BTreeMap<String,String>,
+    preview_art_order:std::collections::VecDeque<String>,
+    preview_art_waiting:std::collections::BTreeSet<String>,
     busy: bool,
     can_import_bridge: bool,
     can_previous: bool,
@@ -698,6 +815,7 @@ pub struct Controller {
     smoke_capture_mode: QString,
     experimental_itl: bool,
     direct_readonly: bool,
+    native_editable:bool,
     settings: rockdock::settings::Settings,
 
     facet_filter: Option<(String, String, String)>,
@@ -942,12 +1060,25 @@ impl qobject::LibraryController {
             }
         }
         if self.rust().path.as_ref()==Some(&path){
+            // This direct source was freshly hashed by direct_index even
+            // when its cache key did not change. Recheck the small marker.
+            let native=native_capability(&metadata);
+            if *self.native_editable()!=native{
+                self.as_mut().set_native_editable(native);
+                let selected=self.rust().ordinal;
+                let editable=native&&selected.is_some_and(|n|rockdock::catalog::playlist_editable(&path,n).unwrap_or(false));
+                self.as_mut().set_local_editable(editable);
+                if let Ok(mut lists)=rockdock::catalog::playlists(&path){
+                    if *self.direct_readonly()&&!native{if let Some(rows)=lists.as_array_mut(){for p in rows{p["editable"]=serde_json::json!(false);}}}
+                    self.as_mut().set_playlists(q(&lists.to_string()));
+                }
+            }
             self.as_mut().set_library_chooser_requested(false);
             self.as_mut().set_status(q("Cette bibliothèque est déjà ouverte."));
             return;
         }
         match rockdock::catalog::playlists(&path) {
-            Ok(lists) => {
+            Ok(mut lists) => {
                 let rust = self.as_mut().rust_mut();
                 rust.get_mut().path = Some(path.clone());
                 let rust = self.as_mut().rust_mut().get_mut();
@@ -975,6 +1106,10 @@ impl qobject::LibraryController {
                     .or_else(||path.file_stem().map(|s|s.to_string_lossy().into_owned())).unwrap_or_else(||"Bibliothèque musicale".into());
                 let direct_source=metadata["Wapititune Direct ITL Source"].as_str().map(PathBuf::from);
                 self.as_mut().set_direct_readonly(direct_source.is_some());
+                let native=native_capability(&metadata);
+                self.as_mut().set_native_editable(native);
+                if direct_source.is_some()&&!native{if let Some(rows)=lists.as_array_mut(){for p in rows{p["editable"]=serde_json::json!(false);}}}
+
                 // Remember the source, not disposable index. For explicit mapping
                 // retain the cache entry until a mapping-settings workflow exists.
                 let recent_path=if metadata["Wapititune Direct Mapped"].as_u64().unwrap_or(0)==0{direct_source.unwrap_or_else(||path.clone())}else{path.clone()};
@@ -990,6 +1125,33 @@ impl qobject::LibraryController {
             }
             Err(e) => self.as_mut().set_status(q(&e)),
         }
+    }
+    pub fn create_native_editable_copy(mut self:Pin<&mut Self>,dest:&QString){
+        if *self.busy(){return}
+        let Some(path)=self.rust().path.clone()else{return};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let dest=local_path(dest);
+        self.start(move|cancel,_|{
+            if cancel.load(Ordering::Relaxed){return Err("Création annulée".into())}
+            rockdock::itl_constructor::create_native_editable_copy(&ctx.source,&dest)?;
+            let r=rockdock::itl::direct_index(&dest,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))?;
+            Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),"Copie ITL d’essai éditable · original intact · synchronisation interdite".into()))
+        })
+    }
+    fn submit_native(mut self:Pin<&mut Self>,edit:rockdock::itl_constructor::NativeEdit,select:bool)->bool{
+        if *self.busy()||!*self.native_editable(){return false}
+        let Some(path)=self.rust().path.clone()else{return false};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        self.start(move|cancel,_|native_apply(ctx,edit,select,&cancel));true
+    }
+    fn submit_native_playlist_action(mut self:Pin<&mut Self>,ordinal:usize,action:rockdock::catalog::PlaylistEdit,select:bool){
+        if *self.busy()||!*self.native_editable(){return}
+        let Some(path)=self.rust().path.clone()else{return};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        self.start(move|cancel,_|{
+            let edit=native_playlist_action(&path,ordinal,action)?;
+            native_apply(ctx,edit,select,&cancel)
+        })
     }
     pub fn create_empty_catalog(self:Pin<&mut Self>,dest:&QString,name:&QString){
         let dest=local_path(dest);let name=name.to_string();
@@ -1014,7 +1176,7 @@ impl qobject::LibraryController {
         self.refresh();
     }
     pub fn select_playlist(mut self: Pin<&mut Self>, ordinal: i32, title: &QString) {
-        let editable=!(*self.direct_readonly())&&usize::try_from(ordinal).ok().zip(self.rust().path.as_ref()).is_some_and(|(n,path)|rockdock::catalog::playlist_editable(path,n).unwrap_or(false));
+        let editable=(!(*self.direct_readonly())||*self.native_editable())&&usize::try_from(ordinal).ok().zip(self.rust().path.as_ref()).is_some_and(|(n,path)|rockdock::catalog::playlist_editable(path,n).unwrap_or(false));
         let rust = self.as_mut().rust_mut().get_mut();
         rust.ordinal = usize::try_from(ordinal).ok();
         rust.query.clear();
@@ -1042,14 +1204,14 @@ impl qobject::LibraryController {
         if !matches!(
             name.as_str(),
             "tracks" | "artists" | "albums" | "genres" | "composers" | "recent"
-        ) {
+        ) && !rockdock::media_categories::CATEGORIES.contains(&name.as_str()) {
             return;
         }
         let r = self.as_mut().rust_mut().get_mut();
         r.ordinal = None;
         r.query.clear();
         r.offset = 0;
-        r.facet_filter = None;r.column_filter=Default::default();
+        r.facet_filter = if rockdock::media_categories::CATEGORIES.contains(&name.as_str()){Some(("media".into(),name.clone(),"".into()))}else{None};r.column_filter=Default::default();
         self.as_mut().set_sort_key(q("default"));self.as_mut().set_sort_descending(false);
         self.as_mut().set_media_category(kind.clone());
         self.as_mut().set_heading(title.clone());
@@ -1291,8 +1453,11 @@ impl qobject::LibraryController {
             return;
         }
         let media = parent.join(name);
+        if !self.as_mut().begin_import_preview(){return}
         self.start(move |cancel, tx| {
-            let result = rockdock::folder::import_managed(
+            let preview_tx=tx.clone();
+            let mut preview=rockdock::import_preview::PreviewSession::start(cancel.clone(),move|index,n|{let _=preview_tx.send(Event::ImportPreview(index,n));})?;
+            let result = rockdock::folder::import_managed_observed(
                 &source,
                 &media,
                 &catalog,
@@ -1306,6 +1471,7 @@ impl qobject::LibraryController {
                         let _ = tx.send(Event::Progress(a, b));
                     }
                 },
+                |row|preview.observe(row),
             )?;
             Ok(Outcome::Open(
                 catalog,
@@ -1318,6 +1484,25 @@ impl qobject::LibraryController {
             ))
         })
     }
+    fn append_native_references(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,recursive:bool)->bool{
+        if *self.busy()||!*self.native_editable(){return false}
+        let Some(index)=self.rust().path.clone()else{return false};
+        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        if !ctx.rules.is_empty(){self.as_mut().set_status(q("Ajout ITL indisponible avec un mappage de chemins actif. Ouvrez la bibliothèque Wapititune locale éditable sans mappage."));return false}
+        self.as_mut().set_append_report(q(""));
+        self.start(move|cancel,tx|{
+            let report=rockdock::itl_constructor::append_native_references(&ctx.source,&ctx.sha,&paths,recursive,&cancel,|a,b|{if a%16==0||a==b{let _=tx.send(Event::Progress(a,b));}})?;
+            if report["no_op"]==true{return Ok(Outcome::NativeAppended(index,report))}
+            // Native revision has been published; ensure the read-only
+            // derived index is refreshed even if cancellation was requested
+            // after the atomic swap. An index failure is not a write failure.
+            let result=rockdock::itl::direct_index(&ctx.source,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))
+                .map_err(|e|format!("Ajout enregistré dans l’ITL avec sauvegarde; rouvrez la bibliothèque pour rafraîchir l’index : {e}"))?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après ajout")?);
+            Ok(Outcome::NativeAppended(path,report))
+        });true
+    }
+    fn reject_native_copy(mut self:Pin<&mut Self>){self.as_mut().set_status(q("Copier/organiser n’est pas encore disponible pour une bibliothèque ITL éditable. Choisissez explicitement Référencer ou annulez. Préférence et fichiers inchangés."));}
     fn append_managed(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,is_folder:bool,parent:&QString,name:&QString){
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
@@ -1337,16 +1522,18 @@ impl qobject::LibraryController {
         })
     }
     pub fn append_managed_folder(self:Pin<&mut Self>,source:&QString,parent:&QString,name:&QString){
+        if *self.native_editable(){self.reject_native_copy();return}
         if *self.direct_readonly(){return}
         self.append_managed(vec![local_path(source)],true,parent,name)
     }
     pub fn append_managed_files(mut self:Pin<&mut Self>,sources:&QString,parent:&QString,name:&QString){
+        if *self.native_editable(){self.reject_native_copy();return}
         if *self.direct_readonly(){return}
         let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
         self.append_managed(raw.iter().map(|v|local_path(&q(v))).collect(),false,parent,name)
     }
     pub fn append_dropped_paths(mut self:Pin<&mut Self>,sources:&QString)->bool{
-        if *self.direct_readonly(){return false}
+        if *self.direct_readonly()&&!*self.native_editable(){return false}
         if *self.busy(){return false}
         let Some(dest)=self.rust().path.clone()else{self.as_mut().set_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
         let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{return false};
@@ -1368,6 +1555,7 @@ impl qobject::LibraryController {
         // A single folder uses the established recursive scanner directly;
         // multiple folders and files are expanded once into one atomic batch.
         let single_folder=paths.len()==1&&paths[0].is_dir();
+        if *self.native_editable(){if options.copy_files{self.as_mut().reject_native_copy();return false}return self.append_native_references(paths,single_folder)}
         if options.copy_files{if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return false}}
         let media=options.media_parent.join(&options.media_name);
         self.as_mut().set_append_report(q(""));
@@ -1402,6 +1590,7 @@ impl qobject::LibraryController {
         true
     }
     pub fn append_folder(mut self:Pin<&mut Self>,source:&QString){
+        if *self.native_editable(){self.append_native_references(vec![local_path(source)],true);return}
         if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
@@ -1418,12 +1607,13 @@ impl qobject::LibraryController {
         })
     }
     pub fn append_files(mut self:Pin<&mut Self>,sources:&QString){
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
         let parsed=serde_json::from_str::<Vec<String>>(&sources.to_string());
         let Ok(raw)=parsed else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
         let paths=raw.iter().map(|v|local_path(&q(v))).collect::<Vec<_>>();
+        if *self.native_editable(){self.append_native_references(paths,false);return}
         self.as_mut().set_append_report(q(""));
         self.start(move |cancel,tx|{
             let snapshot=rockdock::catalog::reference_snapshot(&dest)?;
@@ -1454,30 +1644,112 @@ impl qobject::LibraryController {
             Ok(Outcome::OpenDirect(PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?),"Bibliothèque ITL créée · ajoutez votre musique".into()))
         })
     }
-    pub fn create_itl_from_folder(self:Pin<&mut Self>,source:&QString,dest:&QString){
+    fn begin_import_preview(mut self:Pin<&mut Self>)->bool{
+        if *self.busy(){return false}
+        self.as_mut().clear_import_preview();
+        self.as_mut().rust_mut().get_mut().preview_filter=("tracks".into(),String::new(),String::new(),0);
+        self.as_mut().set_import_preview_message(q("Lecture des métadonnées locales… aperçu non enregistré."));
+        self.as_mut().set_import_preview_active(true);
+        true
+    }
+    fn clear_import_preview(mut self:Pin<&mut Self>){
+        let r=self.as_mut().rust_mut().get_mut();
+        r.preview_art_tx=None;r.preview_art_rx=None;r.preview_art_waiting.clear();r.preview_art_cache.clear();r.preview_art_order.clear();
+        r.preview_index=None;
+        self.as_mut().set_import_preview_active(false);
+        self.as_mut().set_import_preview_committed(false);
+        self.as_mut().set_import_preview_rows(q("{}"));
+        self.as_mut().set_import_preview_art(q("{}"));
+        self.as_mut().set_import_preview_total(0);
+    }
+    fn refresh_import_preview(mut self:Pin<&mut Self>){
+        let Some(index)=self.rust().preview_index.clone()else{return};
+        let (kind,key,secondary,offset)=self.rust().preview_filter.clone();
+        match index.page(&kind,&key,&secondary,offset){
+            Ok(page)=>self.as_mut().set_import_preview_rows(q(&page.to_string())),
+            Err(e)=>self.as_mut().set_import_preview_message(q(&format!("Aperçu momentanément indisponible : {e}"))),
+        }
+    }
+    pub fn preview_import_page(mut self:Pin<&mut Self>,kind:&QString,key:&QString,secondary:&QString,offset:i32){
+        if !*self.import_preview_active(){return}
+        let kind=kind.to_string();if !matches!(kind.as_str(),"tracks"|"artists"|"albums"|"artist-tracks"|"album-tracks"){return}
+        self.as_mut().rust_mut().get_mut().preview_filter=(kind,key.to_string(),secondary.to_string(),offset.max(0) as usize);
+        self.as_mut().refresh_import_preview();
+    }
+    pub fn preview_import_uri(mut self:Pin<&mut Self>,id:&QString)->QString{
+        if !*self.import_preview_active(){return q("")}
+        let Some(index)=self.rust().preview_index.clone()else{return q("")};
+        match index.media_uri(&id.to_string()){
+            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_import_preview_message(q(&e));q("")}
+        }
+    }
+    pub fn preview_import_artwork(mut self:Pin<&mut Self>,id:&QString){
+        if !*self.import_preview_active(){return}
+        let Some(index)=self.rust().preview_index.clone()else{return};
+        let id=id.to_string();if id.is_empty(){return}
+        let state=self.as_mut().rust_mut().get_mut();
+        if state.preview_art_cache.contains_key(&id){state.preview_art_order.retain(|old|old!=&id);state.preview_art_order.push_back(id);return}
+        if state.preview_art_waiting.contains(&id)||state.preview_art_waiting.len()>=12{return}
+        if state.preview_art_tx.is_none(){
+            let (tx,rx)=mpsc::sync_channel::<String>(12);let (out,input)=mpsc::channel();
+            let cancel=state.cancel.clone();
+            thread::spawn(move||{
+                let mut sidecars=rockdock::catalog::SidecarCache::default();
+                while let Ok(id)=rx.recv(){
+                    if cancel.as_ref().is_some_and(|v|v.load(Ordering::Relaxed)){break}
+                    let art=rockdock::catalog::artwork_data_uri_cached(index.path(),&id,&mut sidecars);
+                    let thumb=art.ok().filter(|s|!s.is_empty()).map(|s|qobject::thumbnail_uri(&q(&s)).to_string()).unwrap_or_default();
+                    if out.send((id,thumb)).is_err(){break}
+                }
+            });
+            state.preview_art_tx=Some(tx);state.preview_art_rx=Some(input);
+        }
+        if state.preview_art_tx.as_ref().is_some_and(|tx|tx.try_send(id.clone()).is_ok()){state.preview_art_waiting.insert(id);}
+    }
+    fn poll_import_preview_art(mut self:Pin<&mut Self>){
+        let state=self.as_mut().rust_mut().get_mut();let mut changed=false;
+        if let Some(rx)=&state.preview_art_rx{
+            while let Ok((id,thumb))=rx.try_recv(){
+                state.preview_art_waiting.remove(&id);state.preview_art_order.push_back(id.clone());state.preview_art_cache.insert(id,thumb);changed=true;
+                while state.preview_art_order.len()>64{if let Some(old)=state.preview_art_order.pop_front(){state.preview_art_cache.remove(&old);}}
+            }
+        }
+        let json=if changed{serde_json::to_string(&state.preview_art_cache).ok()}else{None};
+        if let Some(json)=json{self.as_mut().set_import_preview_art(q(&json))}
+    }
+    pub fn create_itl_from_folder(mut self:Pin<&mut Self>,source:&QString,dest:&QString){
+        if !self.as_mut().begin_import_preview(){return}
         let source=local_path(source);let default=dest.to_string().is_empty();let dest=local_path(dest);
         let active=self.rust().settings.last_catalog.as_ref().filter(|p|rockdock::itl_constructor::is_owned_empty(p)).cloned();
         self.start(move|cancel,tx|{
             let progress=|a,b|{if a%16==0{let _=tx.send(Event::Progress(a,b));}};
+            let preview_tx=tx.clone();
+            let mut preview=rockdock::import_preview::PreviewSession::start(cancel.clone(),move|index,n|{let _=preview_tx.send(Event::ImportPreview(index,n));})?;
+            let observe=|row:Option<&Value>|preview.observe(row);
             let (dest,report)=if default{
                 if let Some(dest)=active{
-                    let report=rockdock::itl_constructor::fill_owned_default(&source,&dest,&cancel,progress)?;(dest,report)
-                }else{rockdock::itl_constructor::scan_to_default_itl(&source,&cancel,progress)?}
-            }else{let report=rockdock::itl_constructor::scan_to_new_itl(&source,&dest,&cancel,progress)?;(dest,report)};
-            let cache=rockdock::itl::direct_cache_home()?;
-            let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false))?;
-            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
-            Ok(Outcome::OpenDirect(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · lecture seule · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"])))
+                    let report=rockdock::itl_constructor::fill_owned_default_observed(&source,&dest,&cancel,progress,observe)?;(dest,report)
+                }else{rockdock::itl_constructor::scan_to_default_itl_observed(&source,&cancel,progress,observe)?}
+            }else{let report=rockdock::itl_constructor::scan_to_new_itl_observed(&source,&dest,&cancel,progress,observe)?;(dest,report)};
+            let _=tx.send(Event::ImportPublished);
+            let cache=rockdock::itl::direct_cache_home().map_err(|e|format!("ITL enregistrée; index indisponible : {e}"))?;
+            let result=rockdock::itl::direct_index(&dest,&cache,&[],&std::sync::atomic::AtomicBool::new(false)).map_err(|e|format!("ITL enregistrée; index indisponible : {e}"))?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("ITL enregistrée; index introuvable")?);
+            let mode=if report["native_editable"]==true{"édition ITL native expérimentale".to_owned()}else{format!("lecture seule · {}",report["native_edit_warning"].as_str().unwrap_or("propriété non vérifiée"))};
+            Ok(Outcome::OpenDirect(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"])))
         })
     }
-    pub fn import_folder(self: Pin<&mut Self>, source: &QString, dest: &QString) {
+    pub fn import_folder(mut self: Pin<&mut Self>, source: &QString, dest: &QString) {
+        if !self.as_mut().begin_import_preview(){return}
         let (source, dest) = (local_path(source), local_path(dest));
         self.start(move |cancel, tx| {
-            let result = rockdock::folder::scan(&source, &cancel, |inspected, imported| {
+            let preview_tx=tx.clone();
+            let mut preview=rockdock::import_preview::PreviewSession::start(cancel.clone(),move|index,n|{let _=preview_tx.send(Event::ImportPreview(index,n));})?;
+            let result = rockdock::folder::scan_observed(&source, &cancel, |inspected, imported| {
                 if inspected % 16 == 0 {
                     let _ = tx.send(Event::Progress(inspected, imported));
                 }
-            })?;
+            },|row|preview.observe(row))?;
             if cancel.load(Ordering::Relaxed) {
                 return Err("Import annulé : aucun fichier créé".into());
             }
@@ -1583,7 +1855,7 @@ impl qobject::LibraryController {
         if self.rust().path.as_ref()!=Some(path){return}
         let artist=serde_json::from_str::<Value>(&self.artist_detail().to_string()).ok();
         let r=self.as_mut().rust_mut().get_mut();r.playback_scope=None;r.shuffle_cycle=None;r.offset=0;
-        self.as_mut().set_selection_report(q(""));self.as_mut().set_bridge_report(q(""));self.as_mut().set_can_import_bridge(false);self.as_mut().set_ios_review_report(q(""));self.as_mut().set_playlist_import_report(q(""));self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
+        self.as_mut().set_selection_report(q(""));self.as_mut().set_bridge_report(q(""));self.as_mut().set_can_import_bridge(false);self.as_mut().set_ios_review_report(q(""));self.as_mut().set_ios_route_report(q(""));self.as_mut().set_playlist_import_report(q(""));self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
         self.as_mut().reset_thumbnails();self.as_mut().refresh_removal_undo();self.as_mut().refresh_location_undo();self.as_mut().clear_triage();
         if let Ok(lists)=rockdock::catalog::playlists(path){self.as_mut().set_playlists(q(&lists.to_string()));}
         self.as_mut().request_playlist_summary();self.as_mut().refresh();
@@ -1646,7 +1918,7 @@ impl qobject::LibraryController {
             let cache=rockdock::itl::direct_cache_home()?;
             let result=rockdock::itl::direct_index(&source,&cache,&rules,&cancel)?;
             let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
-            Ok(Outcome::OpenDirect(path,format!("ITL direct · lecture seule · {} · {} chemins associés · aucun média analysé",if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"])))
+            Ok(Outcome::OpenDirect(path,format!("ITL direct · {} · {} · {} chemins associés · aucun média analysé",if result["native_editable"]==true{"copie d’essai éditable"}else{"lecture seule"},if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"])))
         })
     }
     pub fn import_itl(
@@ -1758,6 +2030,20 @@ impl qobject::LibraryController {
     }
     pub fn smoke_ios_db(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_IOS_DB").unwrap_or_default())}
     pub fn smoke_ios_wal(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_IOS_WAL").unwrap_or_default())}
+    pub fn preview_ios_route(mut self:Pin<&mut Self>,source:&QString,source_wal:&QString,source_checkpointed:bool,playlist:&QString,target:&QString,target_wal:&QString,target_checkpointed:bool){
+        if *self.busy(){return}
+        let Some(catalog)=self.rust().path.clone()else{return};
+        self.as_mut().set_ios_route_report(q(""));
+        let (source,source_wal,playlist,target,target_wal)=(local_path(source),local_path(source_wal),playlist.to_string(),local_path(target),local_path(target_wal));
+        self.start(move |_,_| {
+            use rockdock::ios_snapshot::SnapshotMode;
+            let source_mode=if !source_wal.as_os_str().is_empty(){SnapshotMode::WithWal(&source_wal)}
+                else if source_checkpointed{SnapshotMode::ConfirmedCheckpointed}else{return Err("Choisir le WAL source ou confirmer la copie checkpointée".into())};
+            let target_mode=if !target_wal.as_os_str().is_empty(){SnapshotMode::WithWal(&target_wal)}
+                else if target_checkpointed{SnapshotMode::ConfirmedCheckpointed}else{return Err("Choisir le WAL cible ou confirmer la copie checkpointée".into())};
+            Ok(Outcome::IosRouteReport(rockdock::ios_snapshot::preview_two_device_route(&source,source_mode,&playlist,&target,target_mode,&catalog)?))
+        })
+    }
     pub fn review_ios_snapshot(mut self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString){
         if *self.busy(){return}
         let Some(catalog)=self.rust().path.clone()else{return};
@@ -1767,6 +2053,37 @@ impl qobject::LibraryController {
             let mode=if !wal.as_os_str().is_empty(){rockdock::ios_snapshot::SnapshotMode::WithWal(&wal)}
                 else if checkpointed{rockdock::ios_snapshot::SnapshotMode::ConfirmedCheckpointed}else{return Err("Choisir copie WAL ou confirmer base checkpointée".into())};
             Ok(Outcome::IosReviewReport(rockdock::ios_snapshot::review_candidates(&source,mode,&playlist,&catalog)?))
+        })
+    }
+    pub fn review_owned_ios_snapshot(mut self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,name:&QString){
+        if *self.busy()||!*self.native_editable(){return}
+        let Some(path)=self.rust().path.clone()else{return};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        self.as_mut().set_ios_review_report(q(""));
+        let (source,wal,playlist,name)=(local_path(source),local_path(wal),playlist.to_string(),name.to_string());
+        self.start(move |_,_|{
+            let mode=if !wal.as_os_str().is_empty(){rockdock::ios_snapshot::SnapshotMode::WithWal(&wal)}
+                else if checkpointed{rockdock::ios_snapshot::SnapshotMode::ConfirmedCheckpointed}else{return Err("Choisir copie WAL ou confirmer base checkpointée".into())};
+            Ok(Outcome::IosReviewReport(rockdock::ios_snapshot::review_owned_itl_playlist(&source,mode,&playlist,&ctx.source,&ctx.sha,&name)?))
+        })
+    }
+    pub fn import_reviewed_owned_ios(mut self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool){
+        if *self.busy()||!*self.native_editable(){return}
+        let Some(path)=self.rust().path.clone()else{return};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let (source,wal,playlist,token,name)=(local_path(source),local_path(wal),playlist.to_string(),token.to_string(),name.to_string());
+        self.start(move |cancel,_|{
+            let mode=if !wal.as_os_str().is_empty(){rockdock::ios_snapshot::SnapshotMode::WithWal(&wal)}
+                else if checkpointed{rockdock::ios_snapshot::SnapshotMode::ConfirmedCheckpointed}else{return Err("Choisir copie WAL ou confirmer base checkpointée".into())};
+            let report=rockdock::ios_snapshot::import_reviewed_owned_itl_playlist(&source,mode,&playlist,&ctx.source,&ctx.sha,&name,&token,confirmed,&cancel)?;
+            let pid=report["playlist_pid"].as_str().map(str::to_owned);
+            // Commit already happened; refresh read-only derived index even if
+            // cancellation followed the actual native transaction.
+            let cache=rockdock::itl::direct_cache_home()?;
+            let result=rockdock::itl::direct_index(&ctx.source,&cache,&ctx.rules,&AtomicBool::new(false))
+                .map_err(|e|format!("ITL enregistré et sauvegarde conservée; rouvrez la bibliothèque pour reconstruire l’index : {e}"))?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après import")?);
+            Ok(Outcome::NativeEdited(path,"Liste Music importée dans la copie ITL · révision précédente sauvegardée · aucun appareil ni média modifié".into(),pid))
         })
     }
     pub fn import_reviewed_ios(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool){
@@ -1799,6 +2116,11 @@ impl qobject::LibraryController {
         !self.smoke_capture().to_string().is_empty()&&qobject::simulate_native_drag(x,y,dx,dy)
     }
     pub fn append_tracks(mut self:Pin<&mut Self>,ordinal:i32,ids:&QString){
+        if *self.native_editable(){
+            let Ok(ord)=usize::try_from(ordinal)else{return};let ids:Vec<String>=match serde_json::from_str(&ids.to_string()){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
+            self.submit_native_playlist_action(ord,rockdock::catalog::PlaylistEdit::AppendMany(ids),true);return
+        }
+
         if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let Ok(id)=usize::try_from(ordinal)else{return};
@@ -1988,6 +2310,12 @@ impl qobject::LibraryController {
         match r{Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q(&format!("Modification groupée annulée : {n} morceau(x).")));true},Err(e)=>{self.as_mut().set_status(q(&e));false}}
     }
     pub fn edit_track_info(mut self: Pin<&mut Self>,ids:&QString,patch:&QString)->bool{
+        if *self.native_editable(){
+            let r=(||{let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|e|e.to_string())?;let patch:Value=serde_json::from_str(&patch.to_string()).map_err(|e|e.to_string())?;
+                Ok::<_,String>(rockdock::itl_constructor::NativeEdit::TrackMetadata{ids:native_track_ids(ids)?,patch})})();
+            return match r{Ok(edit)=>self.submit_native(edit,false),Err(e)=>{self.as_mut().set_status(q(&e));false}}
+        }
+
         if *self.direct_readonly(){self.as_mut().set_status(q("ITL direct : consultation en lecture seule."));return false}
         let Some(path)=self.rust().path.clone() else{return false};
         let r=(||{
@@ -2117,6 +2445,8 @@ impl qobject::LibraryController {
         }
     }
     pub fn edit_playlist_entry(mut self:Pin<&mut Self>,ordinal:i32,action:&QString,value:&QString){
+        if *self.native_editable(){let Ok(ord)=usize::try_from(ordinal)else{return};let edit=match action.to_string().as_str(){"rename"=>rockdock::catalog::PlaylistEdit::Rename(value.to_string()),"delete"=>rockdock::catalog::PlaylistEdit::Delete,_=>{self.as_mut().set_status(q("Action ITL non disponible."));return}};self.submit_native_playlist_action(ord,edit,true);return}
+
         if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let Ok(id)=usize::try_from(ordinal)else{return};
@@ -2167,6 +2497,17 @@ impl qobject::LibraryController {
         if self.smoke_capture().to_string().is_empty(){q("")}else{q(&std::env::var("ROCKDOCK_QT_RECOMMEND_SEED").unwrap_or_default())}
     }
     pub fn generate_recommendation_playlist(mut self:Pin<&mut Self>,seed:&QString){
+        if *self.native_editable(){
+            let Some(path)=self.rust().path.clone()else{return};let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};let seed=seed.to_string();
+            self.start(move|cancel,_|{
+                let report=rockdock::recommendations::preview(&path,&seed,false,&cancel)?;
+                if report.items.len()<2{return Err("Aucun autre morceau similaire local".into())}
+                let name=report.seed_title.chars().filter(|c|!c.is_control()).take(120).collect::<String>();
+                let members=native_track_ids(report.items.into_iter().map(|v|v.id).collect())?;
+                native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)
+            });return
+        }
+
         if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
@@ -2205,6 +2546,14 @@ impl qobject::LibraryController {
         });
     }
     pub fn create_recommendation_playlist(mut self:Pin<&mut Self>,name:&QString)->bool{
+        if *self.native_editable(){
+            let Some((path,report))=self.rust().reviewed_recommendation.clone()else{return false};
+            if self.rust().path.as_ref()!=Some(&path)||report.items.len()<2{return false}
+            let members=match native_track_ids(report.items.into_iter().map(|v|v.id).collect()){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+            self.as_mut().rust_mut().get_mut().reviewed_recommendation=None;self.as_mut().set_recommendation_report(q(""));
+            return self.submit_native(rockdock::itl_constructor::NativeEdit::CreatePlaylist{name:name.to_string(),members},true)
+        }
+
         if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some((path,report))=self.rust().reviewed_recommendation.clone()else{return false};
@@ -2243,6 +2592,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn create_local_playlist(mut self: Pin<&mut Self>, name: &QString) {
+        if *self.native_editable(){self.submit_native(rockdock::itl_constructor::NativeEdit::CreatePlaylist{name:name.to_string(),members:vec![]},true);return}
         if *self.direct_readonly(){return}
         let Some(path) = self.rust().path.clone() else {
             return;
@@ -2256,6 +2606,12 @@ impl qobject::LibraryController {
         }
     }
     pub fn copy_current_playlist(mut self: Pin<&mut Self>, name: &QString) {
+        if *self.native_editable(){
+            let (Some(path),Some(id))=(self.rust().path.clone(),self.rust().ordinal)else{return};
+            let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};let name=name.to_string();
+            self.start(move|cancel,_|{let (_,members)=native_ordinary(&path,id)?;native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)});return
+        }
+
         if *self.direct_readonly(){return}
         let r = self.rust();
         let (Some(path), Some(ordinal)) = (r.path.clone(), r.ordinal) else {
@@ -2271,6 +2627,8 @@ impl qobject::LibraryController {
         }
     }
     fn current_edit(mut self: Pin<&mut Self>, action: rockdock::catalog::PlaylistEdit) {
+        if *self.native_editable(){if let Some(id)=self.rust().ordinal{self.submit_native_playlist_action(id,action,true)}return}
+
         let r = self.rust();
         let (Some(path), Some(id)) = (r.path.clone(), r.ordinal) else {
             return;
@@ -2281,22 +2639,22 @@ impl qobject::LibraryController {
         }
     }
     pub fn rename_local_playlist(self: Pin<&mut Self>, name: &QString) {
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         self.current_edit(rockdock::catalog::PlaylistEdit::Rename(name.to_string()))
     }
     pub fn delete_local_playlist(self: Pin<&mut Self>) {
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         self.current_edit(rockdock::catalog::PlaylistEdit::Delete)
     }
     pub fn remove_playlist_members(mut self:Pin<&mut Self>,members:&QString,revision:&QString){
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         let parsed=(||{let members:Vec<rockdock::catalog::PlaylistOccurrence>=serde_json::from_str(&members.to_string()).map_err(|e|e.to_string())?;
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             Ok::<_,String>(rockdock::catalog::PlaylistEdit::RemoveMany{members,expected_revision})})();
         match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
     }
     pub fn move_playlist_members(mut self:Pin<&mut Self>,members:&QString,revision:&QString,direction:i32){
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         let parsed=(||{let members:Vec<rockdock::catalog::PlaylistOccurrence>=serde_json::from_str(&members.to_string()).map_err(|e|e.to_string())?;
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             let direction=i8::try_from(direction).map_err(|_|"Invalid move direction".to_string())?;
@@ -2304,7 +2662,7 @@ impl qobject::LibraryController {
         match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
     }
     pub fn remove_local_member(self: Pin<&mut Self>, position: i32, track_id: &QString) {
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         if let Ok(position) = usize::try_from(position) {
             self.current_edit(rockdock::catalog::PlaylistEdit::Remove {
                 position,
@@ -2313,7 +2671,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn move_local_member(self: Pin<&mut Self>, position: i32, delta: i32, track_id: &QString) {
-        if *self.direct_readonly(){return}
+        if *self.direct_readonly()&&!*self.native_editable(){return}
         if let (Ok(from), Ok(to)) = (
             usize::try_from(position),
             usize::try_from(position.saturating_add(delta)),
@@ -2326,6 +2684,8 @@ impl qobject::LibraryController {
         }
     }
     pub fn add_to_local_playlist(mut self: Pin<&mut Self>, ordinal: i32, track_id: &QString) {
+        if *self.native_editable(){if let Ok(ord)=usize::try_from(ordinal){self.submit_native_playlist_action(ord,rockdock::catalog::PlaylistEdit::Append(track_id.to_string()),true)}return}
+
         if *self.direct_readonly(){return}
         let Some(path) = self.rust().path.clone() else {
             return;
@@ -2370,7 +2730,7 @@ impl qobject::LibraryController {
         let Some(path) = self.rust().path.clone() else {
             return q("");
         };
-        match rockdock::catalog::media_uri(&path, &track_id.to_string()) {
+        match rockdock::catalog::playable_media_uri(&path, &track_id.to_string()) {
             Ok(uri) => q(&uri),
             Err(e) => {
                 self.as_mut().set_status(q(&e));
@@ -2378,7 +2738,15 @@ impl qobject::LibraryController {
             }
         }
     }
+    pub fn book_uri(mut self: Pin<&mut Self>, track_id:&QString)->QString{
+        let Some(path)=self.rust().path.clone()else{return q("")};
+        match rockdock::catalog::readable_book_uri(&path,&track_id.to_string()){
+            Ok(uri)=>q(&uri),
+            Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+        }
+    }
     pub fn cancel(mut self: Pin<&mut Self>) {
+        if *self.import_preview_committed(){self.as_mut().set_status(q("Bibliothèque déjà enregistrée; ouverture en cours…"));return}
         if let Some(c) = &self.rust().cancel {
             c.store(true, Ordering::Relaxed)
         }
@@ -2389,6 +2757,9 @@ impl qobject::LibraryController {
     pub fn poll(mut self: Pin<&mut Self>) {
         // Coalesce progress notifications: a fast 40k import must not
         // artificially wait for thousands of UI timer ticks after completion.
+        self.as_mut().poll_import_preview_art();
+        let mut preview_event=None;
+        let mut preview_published=false;
         let event = match &self.rust().rx {
             Some(rx) => {
                 let mut latest = None;
@@ -2398,6 +2769,8 @@ impl qobject::LibraryController {
                             latest = Some(done);
                             break;
                         }
+                        Ok(Event::ImportPreview(index,n))=>preview_event=Some((index,n)),
+                        Ok(Event::ImportPublished)=>preview_published=true,
                         Ok(progress) => latest = Some(progress),
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
@@ -2410,7 +2783,20 @@ impl qobject::LibraryController {
             }
             None => None,
         };
+        if !matches!(&event,Some(Event::Completed(_))){
+            if let Some((index,n))=preview_event{
+                self.as_mut().rust_mut().get_mut().preview_index=Some(index);
+                self.as_mut().set_import_preview_total(n.min(i32::MAX as usize) as i32);
+                self.as_mut().set_import_preview_message(q(&format!("{n} morceaux reconnus · aperçu non enregistré")));
+                self.as_mut().refresh_import_preview();
+            }
+            if preview_published {
+                self.as_mut().set_import_preview_committed(true);
+                self.as_mut().set_import_preview_message(q("Bibliothèque enregistrée · ouverture de l’index final…"));
+            }
+        }
         match event {
+            Some(Event::ImportPreview(_, _)|Event::ImportPublished)=>unreachable!(),
             Some(Event::TriageProgress(a,b))=>self.as_mut().set_status(q(&format!("Diagnostic local : {a}/{b} référence(s) · aucun fichier audio lu…"))),
             Some(Event::LocationProgress(a,b))=>self.as_mut().set_status(q(&format!("Références examinées : {a}/{b} · aucun média lu…"))),
             Some(Event::SearchProgress(a,b))=>self.as_mut().set_status(q(&format!("Indexation des métadonnées locales : {a}/{b} · aucun fichier audio lu…"))),
@@ -2421,6 +2807,7 @@ impl qobject::LibraryController {
                 "{a} fichiers examinés · {b} morceaux reconnus…"
             ))),
             Some(Event::Completed(result)) => {
+                if *self.import_preview_active(){self.as_mut().clear_import_preview();}
                 let r = self.as_mut().rust_mut().get_mut();
                 r.rx = None;
                 r.cancel = None;
@@ -2429,6 +2816,22 @@ impl qobject::LibraryController {
                     Ok(Outcome::Open(path, message)) => {
                         self.as_mut().open_catalog(&q(&path.to_string_lossy()));
                         self.as_mut().set_status(q(&message));
+                    }
+                    Ok(Outcome::NativeEdited(path,message,pid))=>{
+                        self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
+                        if let Some(pid)=pid{
+                            if let Ok(lists)=serde_json::from_str::<Value>(&self.playlists().to_string()){
+                                if let Some(p)=lists.as_array().and_then(|rows|rows.iter().find(|p|p["persistent_id"].as_str()==Some(&pid))){
+                                    if let Some(ord)=p["ordinal"].as_str().and_then(|s|s.parse::<i32>().ok()){self.as_mut().select_playlist(ord,&q(p["name"].as_str().unwrap_or("Liste")))}
+                                }
+                            }
+                        }
+                        self.as_mut().set_status(q(&message));
+                    }
+                    Ok(Outcome::NativeAppended(path,report))=>{
+                        if self.rust().path.as_ref()!=Some(&path){self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);}
+                        self.as_mut().set_append_report(q(&report.to_string()));
+                        self.as_mut().set_status(q(&format!("{} ajout(s) ITL par référence · {} anciennes références à vérifier · {} avertissements · médias intacts{}",report["added"],report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
                     }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
@@ -2510,6 +2913,7 @@ impl qobject::LibraryController {
                     }
                     Ok(Outcome::ImportedXmlPlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste XML disponible dans le catalogue local, sans recopier les morceaux."));}
                     Ok(Outcome::ImportedNativePlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste copiée dans la bibliothèque locale. Aucun appareil ni fichier audio modifié."));}
+                    Ok(Outcome::IosRouteReport(report))=>{self.as_mut().set_ios_route_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu iPad → bibliothèque → iPod · lecture seule, aucune synchronisation matérielle")); }
                     Ok(Outcome::IosReviewReport(report))=>{self.as_mut().set_ios_review_report(q(&report.to_string()));self.as_mut().set_status(q("Correspondances candidates calculées · vérification indépendante requise"));}
                     Ok(Outcome::IosSnapshotReport(report))=>{self.as_mut().set_ios_snapshot_report(q(&report.to_string()));self.as_mut().set_status(q("Copie Music examinée · aucune identité ni synchronisation matérielle validée"));}
                     Ok(Outcome::SelectionReport(report))=>{self.as_mut().set_selection_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu local calculé · aucun appareil cible ni transfert"));}

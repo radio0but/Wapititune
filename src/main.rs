@@ -13,7 +13,7 @@ fn execute() -> Result<(), String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help") => {
             println!(
-                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\ndirect-itl ITL_OU_DOSSIER CACHE_PRIVÉ [--map ANCIEN=DESTINATION]\ninspect-itunes-folder DOSSIER · proposed-library-folder · aperçus lecture seule\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
+                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\ndirect-itl ITL_OU_DOSSIER CACHE_PRIVÉ [--map ANCIEN=DESTINATION]\ninspect-itunes-folder DOSSIER · proposed-library-folder · aperçus lecture seule\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\npreview-ios-route BASE.sqlite ID_LISTE COPIE_IPAD.sqlite (--wal WAL | --checkpointed) COPIE_IPOD.sqlite (--wal WAL | --checkpointed)\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
 gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture seule sur les sources · aucun accès aux appareils."
             );
             Ok(())
@@ -168,6 +168,27 @@ gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture s
             );
             Ok(())
         }
+        Some("preview-ios-route") => {
+            let catalog=args.next().ok_or("Catalogue requis")?;
+            let playlist=args.next().ok_or("ID de liste requis")?;
+            let ipad=args.next().ok_or("Copie iPad requise")?;
+            let ipad_mode=args.next().ok_or("Précisez --wal ou --checkpointed")?;
+            let ipad_wal=if ipad_mode=="--wal" { Some(args.next().ok_or("Copie WAL requise")?) }
+                else if ipad_mode=="--checkpointed" { None } else { return Err("Précisez --wal ou --checkpointed".into()); };
+            let ipod=args.next().ok_or("Copie iPod requise")?;
+            let ipod_mode=args.next().ok_or("Précisez --wal ou --checkpointed")?;
+            let ipod_wal=if ipod_mode=="--wal" { Some(args.next().ok_or("Copie WAL requise")?) }
+                else if ipod_mode=="--checkpointed" { None } else { return Err("Précisez --wal ou --checkpointed".into()); };
+            if args.next().is_some() { return Err("Arguments inattendus".into()); }
+            use rockdock::ios_snapshot::SnapshotMode;
+            let result=rockdock::ios_snapshot::preview_two_device_route(
+                Path::new(&ipad),ipad_wal.as_ref().map(|p|SnapshotMode::WithWal(Path::new(p))).unwrap_or(SnapshotMode::ConfirmedCheckpointed),
+                playlist.to_str().ok_or("ID de liste invalide")?,
+                Path::new(&ipod),ipod_wal.as_ref().map(|p|SnapshotMode::WithWal(Path::new(p))).unwrap_or(SnapshotMode::ConfirmedCheckpointed),
+                Path::new(&catalog))?;
+            println!("{}",serde_json::to_string_pretty(&result).map_err(|e|e.to_string())?);
+            Ok(())
+        }
         Some("discover-ios") => {
             if args.next().is_some() {
                 return Err("Arguments inattendus".into());
@@ -274,6 +295,24 @@ gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture s
             rockdock::catalog::create_empty_library(Path::new(&dest),&name.to_string_lossy())?;
             println!("Bibliothèque vide créée sans écrasement.");
             Ok(())
+        }
+        Some("itl-editable-copy")=>{
+            let source=args.next().ok_or("Source ITL indépendante requise")?;
+            let dest=args.next().ok_or("Nouveau fichier .itl requis")?;
+            if args.next().is_some(){return Err("Arguments inattendus".into())}
+            let report=rockdock::itl_constructor::create_native_editable_copy(Path::new(&source),Path::new(&dest))?;
+            println!("{}",serde_json::to_string_pretty(&report).map_err(|e|e.to_string())?);Ok(())
+        }
+        Some("itl-edit-copy")=>{
+            let path=args.next().ok_or("Copie ITL éditable requise")?;
+            let revision=args.next().ok_or("SHA-256 exact requis")?;
+            let operation=args.next().ok_or("Fichier JSON de modification requis")?;
+            if args.next().is_some(){return Err("Arguments inattendus".into())}
+            let bytes=std::fs::read(&operation).map_err(|e|e.to_string())?;
+            if bytes.len()>1024*1024{return Err("Modification trop grande".into())}
+            let edit:rockdock::itl_constructor::NativeEdit=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+            let report=rockdock::itl_constructor::edit_native_candidate(Path::new(&path),&revision.to_string_lossy(),edit)?;
+            println!("{}",serde_json::to_string_pretty(&report).map_err(|e|e.to_string())?);Ok(())
         }
         Some("create-itl-experimental")=>{
             let source=args.next().ok_or("Dossier de musique source requis")?;

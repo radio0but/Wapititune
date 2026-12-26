@@ -187,6 +187,7 @@ fn validate_wal(path: &Path, page: usize) -> Result<usize, String> {
     }
     Ok(last_commit as usize)
 }
+#[derive(Clone, Copy)]
 pub enum SnapshotMode<'a> {
     WithWal(&'a Path),
     ConfirmedCheckpointed,
@@ -382,6 +383,15 @@ pub fn inspect(
     mode: SnapshotMode<'_>,
     playlist: Option<&str>,
 ) -> Result<Value, String> {
+    inspect_internal(source, mode, playlist, false)
+}
+
+fn inspect_internal(
+    source: &Path,
+    mode: SnapshotMode<'_>,
+    playlist: Option<&str>,
+    target_inventory: bool,
+) -> Result<Value, String> {
     let capture = capture(source, mode)?;
     let db = Db::open(&capture.stage.0.join("MediaLibrary.sqlitedb"), 1)?;
     let _budget = db.restrict_snapshot();
@@ -475,6 +485,36 @@ pub fn inspect(
         }
         result["selected_playlist"] =
             json!({"identity":list,"members":members,"member_count":n,"verified_mappings":[]});
+    }
+    if target_inventory {
+        // Metadata only; bounded before materializing the join into Rust memory.
+        let join = "FROM item i LEFT JOIN item_extra e ON i.item_pid=e.item_pid LEFT JOIN item_store s ON i.item_pid=s.item_pid LEFT JOIN item_artist a ON i.item_artist_pid=a.item_artist_pid LEFT JOIN album b ON i.album_pid=b.album_pid";
+        let budget = db.prepare(&format!("SELECT COUNT(*), COALESCE(SUM(length(CAST(COALESCE(e.title,'') AS BLOB))+length(CAST(COALESCE(a.item_artist,'') AS BLOB))+length(CAST(COALESCE(b.album,'') AS BLOB))),0) {join}"))?.run(&[],2)?;
+        let row = budget.first().ok_or("Missing target inventory limits")?;
+        if row[0].parse::<usize>().ok() != Some(totals)
+            || row[1]
+                .parse::<u64>()
+                .map_err(|_| "Invalid inventory text size")?
+                > 64 * 1024 * 1024
+        {
+            return Err("Duplicate or oversized target inventory".into());
+        }
+        let rows = db.prepare(&format!("SELECT i.item_pid,COALESCE(s.sync_id,0),COALESCE(e.title,''),COALESCE(a.item_artist,''),COALESCE(b.album,''),COALESCE(e.total_time_ms,''),COALESCE(e.file_size,''),COALESCE(i.in_my_library,0),COALESCE(i.media_type,0) {join} ORDER BY i.item_pid"))?.run(&[],9)?;
+        if rows.len() != totals {
+            return Err("Target inventory row count changed".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut items = Vec::with_capacity(rows.len());
+        for r in rows {
+            let id = pid(&r[0])?;
+            if !seen.insert(id) {
+                return Err("Duplicate target native item ID".into());
+            }
+            items.push(json!({"native_item_pid":id.to_string(),"host_pid_candidate":hex_pid(&r[1])?,
+                "title":text_bounded(&r[2])?,"artist":text_bounded(&r[3])?,"album":text_bounded(&r[4])?,
+                "duration_ms":r[5].parse::<f64>().ok(),"size":r[6].parse::<u64>().ok(),"native_library_song_candidate":r[7]=="1"&&r[8]=="8"}));
+        }
+        result["target_inventory"] = json!(items);
     }
     db.exec("COMMIT")?;
     result["status"] = json!("experimental_readonly");
@@ -584,6 +624,330 @@ mod tests {
     }
 
     #[test]
+    fn copied_two_device_route_is_readonly_and_counts_repeated_occurrences() {
+        let t = Stage::new().unwrap();
+        let ipad = t.0.join("ipad.sqlite");
+        let ipod = t.0.join("ipod.sqlite");
+        let host = t.0.join("host.sqlite");
+        {
+            let db = Db::open(&ipad, 6).unwrap();
+            schema(&db, 2350000);
+            db.exec("DELETE FROM container_item WHERE container_item_pid=4")
+                .unwrap();
+        }
+        {
+            let db = Db::open(&ipod, 6).unwrap();
+            schema(&db, 2410000);
+            db.exec("UPDATE db_info SET db_pid=4321").unwrap();
+            db.exec("DELETE FROM container_item").unwrap();
+            db.exec("DELETE FROM container WHERE container_pid=200")
+                .unwrap();
+            db.exec("DELETE FROM item WHERE item_pid=1").unwrap();
+        }
+        crate::catalog::build_catalog(&json!({"Library Persistent ID":"0011223344556677","Tracks":{
+            "11":{"Track ID":11,"Persistent ID":"FFFFFFFFFFFFFFFF","Name":"Same title","Artist":"Fictional band","Album":"Fictional album","Total Time":2000},
+            "22":{"Track ID":22,"Persistent ID":"000000000000002a","Name":"Same title","Artist":"Fictional band","Album":"Fictional album","Total Time":2000}
+        }}),&host).unwrap();
+        let run = || {
+            preview_two_device_route(
+                &ipad,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                &ipod,
+                SnapshotMode::ConfirmedCheckpointed,
+                &host,
+            )
+            .unwrap()
+        };
+        let initial = (
+            copy_hash(&ipad, None).unwrap(),
+            copy_hash(&ipod, None).unwrap(),
+            copy_hash(&host, None).unwrap(),
+        );
+        let report = run();
+        assert_eq!(report["already_present_occurrences"], 2);
+        assert_eq!(report["not_observed_distinct_candidates"], 1);
+        assert_eq!(report["possible_source_bytes"], 100);
+        assert_eq!(
+            report["rows"][1]["target_review_status"],
+            "not_observed_candidate"
+        );
+        assert_eq!(report["preview_complete_candidates"], true);
+        assert_eq!(report["sync_enabled"], false);
+        assert_eq!(report["hardware_verified"], false);
+        assert_eq!(report["write_enabled"], false);
+        assert_eq!(report["preview_token"], run()["preview_token"]);
+        assert_eq!(
+            initial,
+            (
+                copy_hash(&ipad, None).unwrap(),
+                copy_hash(&ipod, None).unwrap(),
+                copy_hash(&host, None).unwrap()
+            )
+        );
+        assert!(
+            preview_two_device_route(
+                &ipad,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                &ipad,
+                SnapshotMode::ConfirmedCheckpointed,
+                &host
+            )
+            .is_err()
+        );
+        {
+            let db = Db::open(&ipod, 2).unwrap();
+            db.exec("INSERT INTO container VALUES(200,0,'Made on fictional iPad',0,0,0,0,0,0,0)")
+                .unwrap();
+        }
+        assert_eq!(run()["preview_complete_candidates"], false);
+        assert_eq!(
+            run()["target_playlist_conflicts"].as_array().unwrap().len(),
+            1
+        );
+        {
+            let db = Db::open(&ipod, 2).unwrap();
+            db.exec("DELETE FROM container WHERE container_pid=200")
+                .unwrap();
+            db.exec("INSERT INTO item VALUES(4,10,20,1,8)").unwrap();
+            db.exec("INSERT INTO item_extra VALUES(4,'Same title',2000,200)")
+                .unwrap();
+            db.exec("INSERT INTO item_store VALUES(4,42)").unwrap();
+        }
+        assert_eq!(run()["blocked_occurrences"], 2);
+        assert_eq!(
+            run()["rows"][0]["target_review_status"],
+            "target_identity_ambiguous"
+        );
+        {
+            let db = Db::open(&ipod, 2).unwrap();
+            db.exec("DELETE FROM item_store WHERE item_pid=4").unwrap();
+        }
+        assert_eq!(
+            run()["rows"][1]["target_review_status"],
+            "target_unmapped_inventory"
+        );
+        assert_eq!(run()["preview_complete_candidates"], false);
+    }
+
+    #[test]
+    fn reviewed_source_playlist_becomes_native_owned_itl_with_exact_backup() {
+        use crate::itl_constructor::{
+            LibrarySpec, NativeEdit, create_native_editable_copy, edit_native_candidate,
+            write_new_candidate,
+        };
+        let t = Stage::new().unwrap();
+        let original = t.0.join("original-unowned.itl");
+        let owned = t.0.join("owned.itl");
+        let device = t.0.join("synthetic-ipad.sqlite");
+        let spec:LibrarySpec=serde_json::from_value(json!({
+            "name":"Synthetic library","management_uri":"file://localhost/lab/management/",
+            "tracks":[
+                {"source_id":1,"name":"Same title","artist":"Fictional band","album":"Fictional album","location":"file://localhost/lab/media/a.mp3","native_path":"/lab/media/a.mp3","format":"mp3","size":100,"duration":2000},
+                {"source_id":2,"name":"Same title","artist":"Fictional band","album":"Fictional album","location":"file://localhost/lab/media/b.mp3","native_path":"/lab/media/b.mp3","format":"mp3","size":200,"duration":2000}
+            ],"playlists":[{"name":"Keep this list","members":[1,2,1]}]
+        })).unwrap();
+        write_new_candidate(&spec, &original).unwrap();
+        let initial_bytes = fs::read(&original).unwrap();
+        let projection = crate::itl::import_experimental(&original).unwrap();
+        let adoption = create_native_editable_copy(&original, &owned).unwrap();
+        let sha = adoption["sha256"].as_str().unwrap();
+        let mut tracks = projection["Tracks"]
+            .as_object()
+            .unwrap()
+            .values()
+            .collect::<Vec<_>>();
+        tracks.sort_by_key(|r| r["Track ID"].as_u64().unwrap());
+        let a = tracks[0]["Track ID"].as_u64().unwrap();
+        let b = tracks[1]["Track ID"].as_u64().unwrap();
+        let pid = |r: &Value| {
+            i64::from_be_bytes(
+                u64::from_str_radix(r["Persistent ID"].as_str().unwrap(), 16)
+                    .unwrap()
+                    .to_be_bytes(),
+            )
+        };
+        {
+            let db = Db::open(&device, 6).unwrap();
+            schema(&db, 2350000);
+            db.exec("DELETE FROM container_item WHERE container_item_pid=4")
+                .unwrap();
+            db.exec(&format!(
+                "UPDATE item_store SET sync_id={} WHERE item_pid=1",
+                pid(tracks[0])
+            ))
+            .unwrap();
+            db.exec(&format!(
+                "UPDATE item_store SET sync_id={} WHERE item_pid=2",
+                pid(tracks[1])
+            ))
+            .unwrap();
+        }
+        let name = "Imported from iPad";
+        let review = |d: &Path, revision: &str, name: &str| {
+            review_owned_itl_playlist(
+                &device,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                d,
+                revision,
+                name,
+            )
+        };
+        let apply = |d: &Path, revision: &str, name: &str, token: &str, confirm| {
+            import_reviewed_owned_itl_playlist(
+                &device,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                d,
+                revision,
+                name,
+                token,
+                confirm,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+        };
+        assert!(review(&original, sha, name).is_err());
+        let plan = review(&owned, sha, name).unwrap();
+        let token = plan["review_token"].as_str().unwrap();
+        assert_eq!(plan["matching_candidates"], 3);
+        assert_eq!(plan["planned_host_members"][0]["id"], b);
+        assert_eq!(plan["planned_host_members"][1]["id"], a);
+        assert_eq!(plan["planned_host_members"][2]["id"], b);
+        assert_eq!(plan["mapping_verified"], false);
+        assert_eq!(plan["local_import_eligible_after_independent_review"], true);
+        assert_eq!(
+            plan["review_token"],
+            review(&owned, sha, name).unwrap()["review_token"]
+        );
+        assert!(apply(&owned, sha, name, token, false).is_err());
+        assert!(
+            import_reviewed_owned_itl_playlist(
+                &device,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                &owned,
+                sha,
+                name,
+                token,
+                true,
+                &std::sync::atomic::AtomicBool::new(true)
+            )
+            .is_err()
+        );
+        let existing_pid = i64::from_be_bytes(
+            u64::from_str_radix(
+                projection["Playlists"][14]["Playlist Persistent ID"]
+                    .as_str()
+                    .unwrap(),
+                16,
+            )
+            .unwrap()
+            .to_be_bytes(),
+        );
+        {
+            let db = Db::open(&device, 2).unwrap();
+            db.exec(&format!(
+                "UPDATE container SET sync_id={existing_pid} WHERE container_pid=200"
+            ))
+            .unwrap();
+        }
+        let linked = review(&owned, sha, "Different name").unwrap();
+        assert_eq!(linked["playlist_conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            linked["local_import_eligible_after_independent_review"],
+            false
+        );
+        {
+            let db = Db::open(&device, 2).unwrap();
+            db.exec("UPDATE container SET sync_id=0 WHERE container_pid=200")
+                .unwrap();
+        }
+
+        assert!(apply(&owned, sha, "Renamed unreviewed", token, true).is_err());
+        assert!(apply(&original, sha, name, token, true).is_err());
+        assert_eq!(
+            review(&owned, sha, " keep this list ").unwrap()["local_import_eligible_after_independent_review"],
+            false
+        );
+        // A source metadata change invalidates token and prevents local edit.
+        {
+            let db = Db::open(&device, 2).unwrap();
+            db.exec("UPDATE item_extra SET title='Different' WHERE item_pid=2")
+                .unwrap();
+        }
+        assert!(apply(&owned, sha, name, token, true).is_err());
+        assert_eq!(review(&owned, sha, name).unwrap()["unresolved"], 2);
+        {
+            let db = Db::open(&device, 2).unwrap();
+            db.exec("UPDATE item_extra SET title='Same title' WHERE item_pid=2")
+                .unwrap();
+        }
+        let plan = review(&owned, sha, name).unwrap();
+        let token = plan["review_token"].as_str().unwrap();
+        let src_before = copy_hash(&device, None).unwrap();
+        let report = apply(&owned, sha, name, token, true).unwrap();
+        assert_eq!(report["physical_sync_enabled"], false);
+        assert_eq!(
+            fs::read(report["backup"].as_str().unwrap()).unwrap(),
+            initial_bytes
+        );
+        assert_eq!(fs::read(&original).unwrap(), initial_bytes);
+        assert_eq!(copy_hash(&device, None).unwrap(), src_before);
+        let after = crate::itl::import_experimental(&owned).unwrap();
+        assert_eq!(after["Tracks"], projection["Tracks"]);
+        assert_eq!(
+            &after["Playlists"].as_array().unwrap()
+                [..projection["Playlists"].as_array().unwrap().len()],
+            projection["Playlists"].as_array().unwrap()
+        );
+        let last = after["Playlists"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["Name"], name);
+        assert_eq!(last["Playlist Persistent ID"], report["playlist_pid"]);
+        assert_eq!(
+            last["Playlist Items"],
+            json!([{"Track ID":b},{"Track ID":a},{"Track ID":b}])
+        );
+        let next = report["sha256"].as_str().unwrap();
+        assert!(apply(&owned, sha, name, token, true).is_err());
+        assert_eq!(
+            review(&owned, next, name).unwrap()["local_import_eligible_after_independent_review"],
+            false
+        );
+        let other = review(&owned, next, "Second reviewed list").unwrap();
+        let next_edit = edit_native_candidate(
+            &owned,
+            next,
+            NativeEdit::CreatePlaylist {
+                name: "Concurrent unrelated edit".into(),
+                members: vec![],
+            },
+        )
+        .unwrap();
+        assert!(
+            apply(
+                &owned,
+                next,
+                "Second reviewed list",
+                other["review_token"].as_str().unwrap(),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &owned,
+                next_edit["sha256"].as_str().unwrap(),
+                "Second reviewed list",
+                other["review_token"].as_str().unwrap(),
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn explicit_review_local_import_exact_pid_no_title_guess_and_replay() {
         let t = Stage::new().unwrap();
         let native = t.0.join("native.sqlite");
@@ -635,14 +999,44 @@ mod tests {
         assert_eq!(review["rows"][2]["host_track_id"], "22");
         let token = review["review_token"].as_str().unwrap();
         // Local removal cannot resurrect a track by importing an older iPad playlist.
-        let selection=vec!["22".into()];let removal=crate::catalog::preview_track_removal(&host,&selection).unwrap();
-        crate::catalog::remove_library_tracks(&host,&selection,removal["token"].as_str().unwrap()).unwrap();
-        let blocked=review_candidates(&native,SnapshotMode::ConfirmedCheckpointed,"200",&host).unwrap();
-        assert_eq!(blocked["rows"][0]["review_status"],"host_track_removed");assert_eq!(blocked["rows"][2]["review_status"],"host_track_removed");
-        assert_eq!(blocked["local_import_eligible_after_independent_review"],false);
-        assert!(import_independently_reviewed(&native,SnapshotMode::ConfirmedCheckpointed,"200",&host,token,"Review",true).is_err());
-        let batch=crate::catalog::last_track_removal(&host).unwrap().unwrap().0;crate::catalog::undo_track_removal(&host,batch).unwrap();
-        assert_eq!(review_candidates(&native,SnapshotMode::ConfirmedCheckpointed,"200",&host).unwrap()["review_token"],token);
+        let selection = vec!["22".into()];
+        let removal = crate::catalog::preview_track_removal(&host, &selection).unwrap();
+        crate::catalog::remove_library_tracks(
+            &host,
+            &selection,
+            removal["token"].as_str().unwrap(),
+        )
+        .unwrap();
+        let blocked =
+            review_candidates(&native, SnapshotMode::ConfirmedCheckpointed, "200", &host).unwrap();
+        assert_eq!(blocked["rows"][0]["review_status"], "host_track_removed");
+        assert_eq!(blocked["rows"][2]["review_status"], "host_track_removed");
+        assert_eq!(
+            blocked["local_import_eligible_after_independent_review"],
+            false
+        );
+        assert!(
+            import_independently_reviewed(
+                &native,
+                SnapshotMode::ConfirmedCheckpointed,
+                "200",
+                &host,
+                token,
+                "Review",
+                true
+            )
+            .is_err()
+        );
+        let batch = crate::catalog::last_track_removal(&host)
+            .unwrap()
+            .unwrap()
+            .0;
+        crate::catalog::undo_track_removal(&host, batch).unwrap();
+        assert_eq!(
+            review_candidates(&native, SnapshotMode::ConfirmedCheckpointed, "200", &host).unwrap()
+                ["review_token"],
+            token
+        );
         assert!(
             import_independently_reviewed(
                 &native,
@@ -761,7 +1155,9 @@ pub fn review_candidates(
         } else {
             match candidate.map(Vec::as_slice) {
                 None | Some([]) => "host_pid_absent",
-                Some([(_, raw)]) if raw["RockDock Temporary Removal Candidate"]==true => "host_track_removed",
+                Some([(_, raw)]) if raw["RockDock Temporary Removal Candidate"] == true => {
+                    "host_track_removed"
+                }
                 Some([(id, raw)]) => {
                     row["host_track_id"] = json!(id);
                     row["host_title"] = json!(raw["Name"]);
@@ -858,4 +1254,377 @@ pub fn import_independently_reviewed(
             .ok_or("Host library identity missing")?,
         &items,
     )
+}
+
+/// Compare two independently supplied copied Music snapshots with the currently
+/// selected local catalog. Never writes even to the host. Matching candidates
+/// are not certified identities; no absent candidate is a permission to copy.
+pub fn preview_two_device_route(
+    ipad: &Path,
+    ipad_mode: SnapshotMode<'_>,
+    ipad_playlist: &str,
+    ipod: &Path,
+    ipod_mode: SnapshotMode<'_>,
+    catalog: &Path,
+) -> Result<Value, String> {
+    let source = review_candidates(ipad, ipad_mode, ipad_playlist, catalog)?;
+    let target = inspect_internal(ipod, ipod_mode, None, true)?;
+    if target["status"] != "experimental_readonly" {
+        return Err("Target Music schema not qualified for copied inventory review".into());
+    }
+    if source["native_db_sha256"] == target["db_sha256"]
+        && source["native_wal_sha256"] == target["wal_sha256"]
+    {
+        return Err("Source and target copies are identical; distinct devices required".into());
+    }
+    let source_db = source["native_db_pid_candidate"].as_str();
+    let target_db = target["native_db_pid_candidate"].as_str();
+    let distinct_db_candidates =
+        source_db.is_some() && target_db.is_some() && source_db != target_db;
+    let inventory = target["target_inventory"]
+        .as_array()
+        .ok_or("Missing target inventory")?;
+    let mut target_by_pid: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    let mut without_pid = 0;
+    for item in inventory {
+        if item["native_library_song_candidate"] != true {
+            continue;
+        }
+        if let Some(pid) = item["host_pid_candidate"].as_str() {
+            target_by_pid.entry(pid).or_default().push(item);
+        } else {
+            without_pid += 1;
+        }
+    }
+    let members = source["rows"]
+        .as_array()
+        .ok_or("Missing source review rows")?;
+    let mut rows = Vec::with_capacity(members.len());
+    let mut present = 0;
+    let mut unmatched = BTreeSet::new();
+    let mut blocked = 0;
+    let mut seen_unmatched = BTreeSet::new();
+    let mut possible_bytes = 0u64;
+    let mut missing_size = 0usize;
+    for member in members {
+        let mut row = member.clone();
+        let candidate_pid = member["host_pid_candidate"].as_str().unwrap_or("");
+        let status = if member["review_status"] != "candidate_agrees" {
+            "source_identity_unresolved"
+        } else {
+            match target_by_pid.get(candidate_pid).map(Vec::as_slice) {
+                Some([item]) => {
+                    let metadata_agrees = ["title", "artist", "album"]
+                        .iter()
+                        .all(|key| member[*key] == item[*key])
+                        && member["duration_ms"]
+                            .as_f64()
+                            .zip(item["duration_ms"].as_f64())
+                            .is_some_and(|(a, b)| a > 0.0 && b > 0.0 && (a - b).abs() <= 2.0);
+                    row["target_native_item_pid"] = item["native_item_pid"].clone();
+                    if metadata_agrees {
+                        present += 1;
+                        "already_present_candidate"
+                    } else {
+                        "target_metadata_mismatch"
+                    }
+                }
+                Some(_) => "target_identity_ambiguous",
+                None if without_pid > 0 => "target_unmapped_inventory",
+                None => {
+                    unmatched.insert(candidate_pid.to_owned());
+                    if seen_unmatched.insert(candidate_pid) {
+                        if let Some(size) = member["size"].as_u64() {
+                            possible_bytes = possible_bytes
+                                .checked_add(size)
+                                .ok_or("Transfer size overflow")?;
+                        } else {
+                            missing_size += 1;
+                        }
+                    }
+                    "not_observed_candidate"
+                }
+            }
+        };
+        if !matches!(
+            status,
+            "already_present_candidate" | "not_observed_candidate"
+        ) {
+            blocked += 1;
+        }
+        row["target_review_status"] = json!(status);
+        rows.push(row);
+    }
+    let source_name = source["native_playlist"]["name"]
+        .as_str()
+        .ok_or("Source list name unavailable")?;
+    let conflicts = target["containers"]
+        .as_array()
+        .ok_or("Missing target lists")?
+        .iter()
+        .filter(|c| {
+            c["name"]
+                .as_str()
+                .is_some_and(|n| n.trim().to_lowercase() == source_name.trim().to_lowercase())
+                || source["native_playlist"]["sync_pid_candidate"]
+                    .as_str()
+                    .is_some_and(|p| c["sync_pid_candidate"].as_str() == Some(p))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut report = json!({
+        "format":"rockdock-two-copy-route-preview-v1",
+        "source_review_token":source["review_token"],"source_playlist":source["native_playlist"],
+        "target_db_sha256":target["db_sha256"],"target_wal_sha256":target["wal_sha256"],
+        "target_db_pid_candidate":target["native_db_pid_candidate"],"distinct_db_candidates":distinct_db_candidates,
+        "host_library_pid":source["host_library_pid"],
+        "member_count":members.len(),"already_present_occurrences":present,
+        "not_observed_distinct_candidates":unmatched.len(),"possible_source_bytes":possible_bytes,
+        "not_observed_unknown_source_size":missing_size,"target_capacity_verified":false,
+        "blocked_occurrences":blocked,"target_unmapped_local_songs":without_pid,"target_playlist_conflicts":conflicts,
+        "rows":rows,"hardware_verified":false,"mapping_verified":false,"sync_enabled":false,"write_enabled":false,
+        "read_only":true,"preview_complete_candidates":distinct_db_candidates && blocked==0 && conflicts.is_empty()
+            && source["local_import_eligible_after_independent_review"]==true
+    });
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&report).map_err(|e| e.to_string())?)
+    );
+    report["preview_token"] = json!(digest);
+    Ok(report)
+}
+
+// An explicitly owned ITL is still experimental. Unlike the generic SQLite
+// overlay import, this route maps directly to the ownership-checked native
+// graph and uses the existing transactional native CreatePlaylist operation.
+/// Preview an ordinary playlist into a selected *owned* editable ITL. The
+/// exact current index revision, source DB/WAL, ownership marker, requested
+/// name and ordered host PIDs/IDs form the review token. No automatic identity
+/// verification is implied by matching metadata.
+pub fn review_owned_itl_playlist(
+    source: &Path,
+    mode: SnapshotMode<'_>,
+    playlist: &str,
+    destination: &Path,
+    expected_destination_sha: &str,
+    name: &str,
+) -> Result<Value, String> {
+    crate::itl_constructor::checked_label(name)?;
+    let revision = crate::itl_constructor::owned_native_revision(destination)?;
+    if revision.sha256 != expected_destination_sha {
+        return Err("Destination ITL revision changed; reload before review".into());
+    }
+    let native = inspect(source, mode, Some(playlist))?;
+    let list = native
+        .get("selected_playlist")
+        .ok_or("Native schema or selected playlist not qualified")?;
+    let members = list["members"]
+        .as_array()
+        .ok_or("Missing native playlist members")?;
+    let library = &revision.projection;
+    let library_pid = library["Library Persistent ID"]
+        .as_str()
+        .filter(|v| {
+            v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit()) && *v != "0000000000000000"
+        })
+        .ok_or("Owned ITL library identity missing")?;
+    let mut by_pid: BTreeMap<String, Vec<(u32, &Value)>> = BTreeMap::new();
+    let mut seen_ids = BTreeSet::new();
+    for raw in library["Tracks"]
+        .as_object()
+        .ok_or("Missing owned ITL tracks")?
+        .values()
+    {
+        let id = raw["Track ID"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n != 0)
+            .ok_or("Invalid native host track ID")?;
+        if !seen_ids.insert(id) {
+            return Err("Duplicate native host numeric track ID".into());
+        }
+        if let Some(pid) = raw["Persistent ID"].as_str().filter(|v| {
+            v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit()) && *v != "0000000000000000"
+        }) {
+            by_pid
+                .entry(pid.to_ascii_uppercase())
+                .or_default()
+                .push((id, raw));
+        }
+    }
+    let wanted = name.trim().to_lowercase();
+    let source_list_pid = list["identity"]["sync_pid_candidate"].as_str();
+    let conflicts = library["Playlists"]
+        .as_array()
+        .ok_or("Missing owned ITL lists")?
+        .iter()
+        .filter(|p| {
+            p["Name"]
+                .as_str()
+                .is_some_and(|n| n.trim().to_lowercase() == wanted)
+                || source_list_pid.is_some_and(|source_pid| {
+                    p["Playlist Persistent ID"]
+                        .as_str()
+                        .is_some_and(|host_pid| host_pid.eq_ignore_ascii_case(source_pid))
+                })
+        })
+        .map(|p| json!({"name":p["Name"],"host_playlist_pid":p["Playlist Persistent ID"]}))
+        .collect::<Vec<_>>();
+    let mut rows = Vec::with_capacity(members.len());
+    let mut planned = Vec::with_capacity(members.len());
+    let mut exact = 0usize;
+    for m in members {
+        let mut row = m.clone();
+        let source_pid = m["host_pid_candidate"].as_str();
+        let status = if m["native_library_song_candidate"] != true {
+            "not_local_library_song"
+        } else if let Some(pid) = source_pid {
+            match by_pid.get(&pid.to_ascii_uppercase()).map(Vec::as_slice) {
+                Some([(id, raw)]) => {
+                    row["host_track_id"] = json!(id.to_string());
+                    row["host_title"] = raw["Name"].clone();
+                    row["host_artist"] = raw["Artist"].clone();
+                    row["host_album"] = raw["Album"].clone();
+                    let title = raw["Name"]
+                        .as_str()
+                        .zip(m["title"].as_str())
+                        .is_some_and(|(a, b)| !a.is_empty() && a == b);
+                    let artist = raw["Artist"]
+                        .as_str()
+                        .zip(m["artist"].as_str())
+                        .is_some_and(|(a, b)| !a.is_empty() && a == b);
+                    let album =
+                        raw["Album"].as_str().unwrap_or("") == m["album"].as_str().unwrap_or("");
+                    let duration = raw["RockDock Metadata Duration Verified"] != false
+                        && raw["Total Time"]
+                            .as_f64()
+                            .zip(m["duration_ms"].as_f64())
+                            .is_some_and(|(a, b)| a > 0.0 && b > 0.0 && (a - b).abs() <= 2.0);
+                    if title && artist && album && duration {
+                        let fingerprint = crate::catalog::metadata_sha(raw);
+                        row["host_metadata_sha256"] = json!(fingerprint);
+                        planned.push(json!({"id":id,"persistent_id":pid.to_ascii_uppercase(),"metadata_sha256":fingerprint}));
+                        exact += 1;
+                        "candidate_agrees"
+                    } else {
+                        "metadata_mismatch"
+                    }
+                }
+                Some(_) => "ambiguous_host_pid",
+                None => "host_pid_absent",
+            }
+        } else {
+            "no_host_pid"
+        };
+        row["review_status"] = json!(status);
+        row["mapping_verified"] = json!(false);
+        rows.push(row);
+    }
+    let unresolved = members.len() - exact;
+    let canonical = revision
+        .source
+        .to_str()
+        .ok_or("Destination ITL path must be UTF-8")?;
+    let mut report = json!({"format":"rockdock-owned-itl-ios-review-v1","native_db_sha256":native["db_sha256"],"native_wal_sha256":native["wal_sha256"],
+        "native_playlist":list["identity"],"native_db_pid_candidate":native["native_db_pid_candidate"],
+        "destination_itl":canonical,"destination_sha256":revision.sha256,"destination_owner_marker_sha256":revision.marker_sha256,
+        "host_library_pid":library_pid,"requested_name":name,"member_count":members.len(),"matching_candidates":exact,"unresolved":unresolved,
+        "rows":rows,"planned_host_members":planned,"playlist_conflicts":conflicts,
+        "host_owned_itl":true,"host_experimental_itl":true,"mapping_verified":false,"hardware_verified":false,
+        "local_import_eligible_after_independent_review":!members.is_empty()&&unresolved==0&&conflicts.is_empty(),"sync_enabled":false});
+    report["review_token"] = json!(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&report).map_err(|e| e.to_string())?)
+    ));
+    Ok(report)
+}
+
+/// Explicit independent review only. Rebuild all matching evidence from the
+/// copied DB/WAL and destination ITL; then use the marker/hash-bound native
+/// transaction, which creates a verified previous-revision backup and never
+/// writes audio, the copied Music database or an Apple device.
+pub fn import_reviewed_owned_itl_playlist(
+    source: &Path,
+    mode: SnapshotMode<'_>,
+    playlist: &str,
+    destination: &Path,
+    expected_destination_sha: &str,
+    name: &str,
+    token: &str,
+    confirmed: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Value, String> {
+    use std::sync::atomic::Ordering;
+    if !confirmed {
+        return Err("Independent identity/order review not confirmed".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Native playlist import cancelled".into());
+    }
+
+    let report = review_owned_itl_playlist(
+        source,
+        mode,
+        playlist,
+        destination,
+        expected_destination_sha,
+        name,
+    )?;
+    if report["review_token"].as_str() != Some(token) {
+        return Err("Review changed; preview again".into());
+    }
+    if report["local_import_eligible_after_independent_review"] != true {
+        return Err("Unresolved identity or playlist collision; native import refused".into());
+    }
+    // Revalidate the supplied snapshot bytes just before the host transaction.
+    if fs::symlink_metadata(sibling(source, "-journal")).is_ok() {
+        return Err("Source rollback journal appeared; preview again".into());
+    }
+    if report["native_db_sha256"].as_str() != Some(copy_hash(source, None)?.0.as_str()) {
+        return Err("Source database changed; preview again".into());
+    }
+    match mode {
+        SnapshotMode::WithWal(wal)
+            if report["native_wal_sha256"].as_str() != Some(copy_hash(wal, None)?.0.as_str()) =>
+        {
+            return Err("Source WAL changed; preview again".into());
+        }
+        SnapshotMode::ConfirmedCheckpointed
+            if fs::symlink_metadata(sibling(source, "-wal")).is_ok() =>
+        {
+            return Err("New source WAL; preview again".into());
+        }
+        _ => {}
+    }
+    let members = report["planned_host_members"]
+        .as_array()
+        .ok_or("Missing reviewed members")?
+        .iter()
+        .map(|v| {
+            v["id"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("Invalid reviewed member ID".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let path = Path::new(
+        report["destination_itl"]
+            .as_str()
+            .ok_or("Missing reviewed destination path")?,
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Native playlist import cancelled before commit".into());
+    }
+    let mut result = crate::itl_constructor::edit_native_candidate(
+        path,
+        expected_destination_sha,
+        crate::itl_constructor::NativeEdit::CreatePlaylist {
+            name: name.to_owned(),
+            members,
+        },
+    )?;
+    result["source_review_token"] = json!(token);
+    result["source_untouched"] = json!(true);
+    result["physical_sync_enabled"] = json!(false);
+    Ok(result)
 }

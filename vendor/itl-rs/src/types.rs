@@ -429,6 +429,38 @@ impl Track {
         &mut self.data_fields
     }
 
+    /// iTunes 12.10.11.2 only, exact 756-byte mith record. Verified using
+    /// controlled genuine iTunes imports of otherwise matching synthetic
+    /// videos with season 1 -> 7 and episode order 1 -> 13. Offsets here
+    /// exclude the 8-byte record prefix. Callers must verify ITL version and
+    /// video Kind before using these observed numeric fields.
+    pub fn video_episode_order_1210(&self) -> Option<u32> {
+        if self.raw_header.len()!=748{return None}
+        let value=u32::from_le_bytes(self.raw_header[260..264].try_into().unwrap());
+        (value>0).then_some(value)
+    }
+    pub fn video_season_1210(&self) -> Option<u32> {
+        if self.raw_header.len()!=748{return None}
+        let value=u32::from_le_bytes(self.raw_header[264..268].try_into().unwrap());
+        (value>0).then_some(value)
+    }
+
+    /// Exact 12.10.11.2 H.264 video descriptor observed in subtype 0x24.
+    /// Controlled genuine 160x96 -> 224x144 fixtures verified the first
+    /// payload words are height then width. Do not interpret other codec
+    /// descriptors or unknown lengths; this accessor is read-only.
+    pub fn video_dimensions_1210(&self) -> Option<(u32,u32)> {
+        if self.raw_header.len()!=748{return None}
+        let mut descriptors=self.data_fields.iter().filter(|f|f.subtype==0x24);
+        let field=descriptors.next()?;if descriptors.next().is_some(){return None}
+        let DataContent::RawData(bytes)=&field.content else{return None};
+        if bytes.len()!=84||bytes.get(12..16)!=Some(b"1cva"){return None}
+        let height=u32::from_le_bytes(bytes[..4].try_into().ok()?);
+        let width=u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        if !(16..=16384).contains(&width)||!(16..=16384).contains(&height){return None}
+        Some((width,height))
+    }
+
     /// Size of the source audio file, in bytes. Layout: bytes 28..32 of
     /// the mhit header, little-endian. 0 when absent.
     pub fn size_bytes(&self) -> u32 {

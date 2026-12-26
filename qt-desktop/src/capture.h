@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#pragma once
+#ifndef WAPITITUNE_CAPTURE_H
+#define WAPITITUNE_CAPTURE_H
 #include <QGuiApplication>
 #include <QImage>
 #include <QQuickWindow>
@@ -134,3 +135,5 @@ inline bool simulate_native_url_drop(double x,double y,const QString& payload,bo
     QCoreApplication::sendEvent(window,&drop);QCoreApplication::processEvents();
     return drop.isAccepted()&&drop.dropAction()==Qt::CopyAction;
 }
+
+#endif // WAPITITUNE_CAPTURE_H

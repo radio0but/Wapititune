@@ -19,18 +19,29 @@ lists the working scope and the evidence/remaining gate.
 | Feature | Implemented | Tested |
 |---|---|---|
 | Native Linux Qt6 desktop | Yes: catalog, filters, artwork, menus, playlists | Real Qt tests on isolated desktop, 19-track iTunes export and 40,000 synthetic tracks; physical desktop acceptance ongoing |
-| Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop; bounded MP3 fallback recovery | Native Qt synthetic folder/drop/append and byte-preservation tests. Actual earlier read-only collection 31,996 imported, 781 rejected then; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
+| Folder import and incremental additions | Yes in local legacy catalogs: references or explicitly chosen staged copies. New owned ITLs: initial folder scan and later transactional reference-only file/folder/drop append; copy-organized append explicitly refused | Native Qt folder/drop/append, duplicate no-op, prior ITL backup and source SHA tests. Actual earlier 31,996 imported, 781 then rejected; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
+| Progressive import preview | Yes: temporary bounded track/artist/album view, lazy local artwork, explicit playback, cancellation before atomic final ITL/ownership publish; not the master | Actual offscreen isolated Qt synthetic: first row ~112 ms; album/art and explicit muted playback ~192 ms; cancel leaves target empty, successful owner marker mode 0600 and SHA exact. No cold real-library speed claim; preview play stops when closed. |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
-| Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty and 19-track ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; historic actual 40k library unverified |
+| Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty and 19-track ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; owned 40k warm marker A/B 4.411→1.127s median (variable samples, same source/index, no media scan); historical actual 40k library unverified |
+| Native binary ITL editing | Experimental: owned new independent 12.10.11.2 ITLs only; ordinary playlist create/rename/delete/order/duplicates, selected metadata fields, transactional backup; local recommendation playlist | Genuine iTunes 12.10.11.2 accepted five successive edits on 24 synthetic tracks; 24/24 persistent IDs, 20/20 checked field categories, exact six repeated playlist occurrences and all 12 common lists. Original preserved; stale hash/external edit protected. Actual Qt native editing, repeated occurrence move/remove, metadata/recommendation, source hashes, and fresh localized OOBE with matching ownership marker passed. Other ITLs, unsupported metadata, smart/folder playlists, arbitrary concurrent writers and native hardware sync remain blocked. |
 | Binary ITL write / new ITL master | Experimental independent 12.10.11.2 constructor, new-file scan and new-copy repair of its earlier shared-string-table bug; no general in-place writer | Genuine iTunes accepted empty and mixed-format synthetic candidates, then 24 shuffled multi-artist/album tracks with exact metadata, PIDs and repeated playlist items after correction. Private 32,755-track corrected-copy re-export: all track PIDs, locations and core metadata matched, 74 comments normalized/truncated by native XML, Date Added +5h in Wine; all 11 exposed playlist memberships exact. Rust synthetic 40k build/read-back 6.614s debug. Full historical version coverage, general in-place edits, recovery and Apple device sync not certified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
 | Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
-| KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
-| Device administration | Yes: inventory/preview, read-only copied database inspection, explicit simulated laboratory | Synthetic and isolated test data only; actual Apple hardware, native playlist acquisition and bidirectional USB sync not verified |
+| Other local media | Read-only category views for video, podcasts, audiobooks and books; local playback where supported; guarded PDF/EPUB references; version-gated observed ITL fields | Genuine synthetic iTunes export/category oracle and actual isolated virtual Wayland video frame, audiobook playback and guarded PDF; native non-music ITL creation/append and actual device playback not verified. |
+| Album browsing performance | Index album and effective album artist in newly built disposable/optimizable catalogs | 40k synthetic warm Rust facet median 107.503→11.617 ms, exact group/page/search/Unicode results; existing readonly cache never modified on read. |
+| Android / Musicolet | Experimental local/mounted folder adapter with selected music, relative M3U8, explicit preview/confirmation and owned subdirectory | Actual isolated Qt synthetic playlist selection/exclusion, worker and confirmation cancellation, confirmed local A+C copies byte-for-byte, M3U8 A+A, unrelated destination file unchanged. Physical Android, USB-MTP and actual Musicolet acceptance not verified. |
+| CD import | Guarded local CDDA extraction, selected tracks, metadata, MP3/FLAC/ALAC/WAV encoding, atomic album publication, Qt interface | Actual isolated Qt synthetic TOC mock, metadata/FLAC selection, dry-run, confirmation and worker cancellation, real verified FLAC output/tags. Core synthetic PCM/encoding tests; actual physical reader and disc not tested. |
+| KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland app-id/icon and shadow create/unset/create, visible compact 900×600 layout with footer and transparent corners. Automated coordinate assertion remains code227 despite correct captured control placement; physical Plasma widget/drag and X11 need acceptance |
+| USB discovery / model and version | Read-only explicit USB lookup through installed distro tools; no pairing, physical writes or automatic acquisition | Local unavailable/empty/error paths and synthetic model-version gates; no actual Apple hardware verified |
+| Copied Music database / iPad-created playlists | Experimental strict read-only DB/WAL inspection of supported recent schema versions; ordered candidate host comparison, explicit independent-review local playlist import | Synthetic DB/WAL, duplicate/order and unchanged source hashes tested. iOS 15.x target schema and real iPad playlists remain unverified |
+| Optional existing-trust AFC capture laboratory | Separate opt-in example, standard USB AFC read-only, private double-read DB/WAL consistency and schema gate; not in default app | Synthetic transport and linked helper tests; **no actual iOS 15 or physical AFC test**, no pairing or media writes |
+| Reviewed copied Music playlist → owned experimental ITL | Local-only reviewed import by exact PID/metadata/Track ID into an explicitly owned native ITL; hash-bound transaction and previous revision backup, no overlay-only edit | Synthetic A–B–A, source/backup hashes, stale/collision/ownership checks; historical Apple-authored original and physical iOS sync remain unverified |
+| iPad → library → iPod route | Copy-only candidate inventory comparison and conflict/size preview; Qt controls are experimental; never a physical commit | Synthetic two-device A–B–A route, missing/duplicate/unmapped candidates and target playlist conflicts; no real device or capacity validated |
+| Device transaction laboratory | Fictional profiles with capacity, data integrity, interruption/recovery, stale-plan checks; synthetic bytes only | Offline synthetic tests; not an Apple protocol or evidence of compatibility |
 | USB device writing, Apple Music/iPod synchronization | **Not implemented for production** | **Not tested on physical Apple hardware**. Never erase or reset devices. |
 | Public distribution across Linux distributions | Source under AGPLv3-only; no stable binaries | Built on one Linux/Qt toolchain; portability and packaging on other distributions not yet certified |
 
-No stable release is available. Wapititune is the project formerly developed
+No stable release is available. There is no Apple Store/account or cloud service implementation. Wapititune is the project formerly developed
 under the working name RockDock. Internal crate, CLI (`rockdock`),
 catalog data fields and existing paths are transitional compatibility names;
 they are intentionally retained so existing test catalogs keep working. Keep original libraries, devices and backups
@@ -77,6 +88,44 @@ binary writing of ordinary edits, full fidelity and permanent ITL master
 operation remain separate acceptance gates. The laboratory playlist-write experiment is
 not enabled in this reader.
 
+## Add tracks to an existing owned editable ITL (experimental)
+
+The **Ajouter des fichiers… / Ajouter un dossier…** menus and local drag/drop
+can append references to a library that Wapititune generated and marked as
+editable, or to a separately admitted independent test copy. Historical and
+unowned ITL sources remain read-only. The active index must have no Windows
+path mapping; the existing library and native records otherwise retain their
+persistent IDs and original track/order metadata. A revision hash and marker
+are checked before and after scanning, and the previous ITL is preserved by
+the existing atomic backup transaction. Old native track records and ordinary
+playlist records are verified unchanged byte-for-byte; the three constructor
+system lists keep their previous occurrence records and gain only new ones.
+Unsupported native formats, ambiguous references, invalid ownership or stale
+revisions are rejected instead of rewriting the library. Repeated paths are
+reported/skipped; same-size historical references without source fingerprints
+are not certified unchanged. New references are independently read back;
+no-op additions do not rewrite the ITL or create a backup. No media data is
+modified, copied or moved.
+
+**Copy/organize preference is not silently ignored.** Managed-copy mode for a
+native ITL is disabled until durable source-identity provenance can be verified.
+A drop in that mode is refused without changing the preference, while the file
+or folder dialog offers an explicit choice to reference in place or cancel.
+Copy-organize functionality for the legacy local catalog is separate.
+
+Validation: synthetic native constructor tests cover two successive appends,
+existing track/list PIDs and A–B–A occurrence order, duplicate/no-op, cancellation,
+unsupported selections, stale ownership and original silence-file SHA/bytes.
+A genuine isolated iTunes Legacy 12.10.11.2 re-export of a synthetic four-track
+base plus two successive two-track additions preserved all eight persistent
+track IDs and the library ID, twenty projected metadata categories (including
+normalized locations), and all thirteen common playlist PIDs and ordered
+member PIDs, including two repeated three-item ordinary lists. iTunes
+renumbered transient numeric track IDs, omitted three empty internal system
+categories, and exported Date Added five hours ahead in the same Wine-timezone
+scenario. These are known limitations, not adjustments or a historic-library
+compatibility claim. The native Qt append smoke remains a separate gate.
+
 ## Create a new experimental ITL from a music folder
 
 On normal first launch Wapititune creates an empty
@@ -89,8 +138,7 @@ also supports earlier SQLite previews). The only existing ITL eligible for
 the first fill is an exact Wapititune-generated empty candidate with matching
 identity and hash. The first fill is staged and atomically exchanged, retaining
 the identical original empty ITL as a separate hidden backup and the same
-library persistent ID. No other ITL is overwritten. No copying, moving,
-playing or altering media.
+library persistent ID. No other ITL is overwritten. Media are referenced, not copied or moved; no automatic playback or modification. During the scan an explicitly marked disposable preview lets you browse recognized tracks/albums and deliberately play an inspected local file.
 The scan reports progress and cancellation before publication; an existing ITL
 is never overwritten. Recognized but unvalidated formats block creation with
 counts. Scanner failures and omitted metadata fields are reported separately,
@@ -113,9 +161,7 @@ rewritten. Earlier generated candidates are not fully interoperable until
 repaired; do not overwrite original libraries.
 The current laboratory scope validates MP3, AAC/ALAC in MP4, FLAC, WAV, AIFF,
 Vorbis and Opus metadata records, not all possible containers or codec variants.
-No arbitrary ITL version or native playback promise is made. The resulting ITL
-opens in direct read-only mode; its private disposable search index is not the
-master. In-place edits and syncing remain blocked. For scripted tests only:
+No arbitrary ITL version or native playback promise is made. The new independent populated file receives an exact hash/PID ownership marker after verified creation. Supported ordinary playlist, metadata and reference append operations then use the native ITL transaction and preserve previous revision backups. Its disposable search index remains read-only and is never the master. Earlier/arbitrary iTunes ITLs remain read-only unless an independently generated graph is explicitly adopted as a NEW editing copy. Native copy-organized media append is currently refused rather than silently switching to references; actual Apple device writing remains blocked. For scripted tests only:
 
 ```sh
 rockdock create-itl-experimental SOURCE_MUSIC_FOLDER NEW_SEPARATE_FOLDER/library.itl
@@ -372,25 +418,32 @@ cargo build --release --offline -j1
 python3 scripts/package-local-preview.py /absolute/new/preview-directory --build-commit "$(git rev-parse HEAD)"
 ```
 
-The package contains a relative-path launcher `./RockDock` and both native
+The package contains a relative-path launcher `./Wapititune` and both native
 optimized binaries, AGPL source archive/license, Cargo third-party notices and
 lock-checksum-verified cached archives for active build dependencies, a runtime
-dependency report, and SHA-256 manifest. The registry index/system SDK are
-not bundled; this is not a standalone offline build environment. It never installs system
+dependency report, and SHA-256 manifest. The bundle includes only the public sparse-index metadata for locked crate names
+and additional checksum-verified resolver archives. Both lockfiles were resolved
+in a fresh offline Cargo home. System Qt/SDK and compiler are not bundled; this
+is not a complete standalone build environment. On the intended Linux PC, run
+`./rebuild-native --check` to verify the prerequisites and offline resolution, then
+`./rebuild-native --build NEW_DIRECTORY` to compile a native private copy with the
+local Qt6 SDK. The script never installs a system package, fetches online, or
+modifies media/device data. A full target build and device acceptance still need testing. It never installs system
 packages, bundles private catalogs/media or publishes a release. It uses
 the host-installed Qt and dynamic libraries, so its Linux distribution
 compatibility must be tested on the target machine; it is **not** a universal
 static Linux build. The source archive is a tracked Git snapshot, not an
 archive of the development or music folders.
 
-Start `./RockDock [path/to/new-catalog.sqlite]`; maintain original iTunes
+Run `./Wapititune --check-runtime` before opening the library, then start
+`./Wapititune [path/to/COPY.itl]` or `./Wapititune --choose-library`; maintain original iTunes
 library and VM. For a copied ITL, prefer corresponding original XML for full
 metadata and date fidelity; see DEVICE_SYNC.md. No physical synchronization.
 
 An optional genuine release smoke uses bubblewrap to exclude home folders,
 media mounts, the desktop session, physical USB and network. Supply only a
 previously authorized **copy** of an ITL; the copied metadata and new catalog
-are verified by SHA-256 and the native Qt window is rendered offscreen:
+are verified by SHA-256 and a read-only ITL index is opened in the native Qt window offscreen:
 
 ```sh
 python3 scripts/test-local-preview.py /path/to/preview /path/to/COPY.itl --expected-tracks 19

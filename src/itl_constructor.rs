@@ -53,12 +53,13 @@ fn text(kind:u32,intern:u32,value:&str,uri:bool)->Vec<u8>{
 }
 #[derive(Default)]
 struct Interns(HashMap<u32,HashMap<String,u32>>);
+fn intern_namespace(kind:u32)->u32{match kind{0x12c=>3,0x190=>4,0x12d|0x12e|0x1b|0xc=>4,_=>kind}}
 impl Interns{
     fn id(&mut self,kind:u32,v:&str)->u32{
         // Native iTunes shares the text table between tracks and their
         // album/artist association records. Separate fresh numbering for
         // each mhoh subtype is invalid when order differs.
-        let namespace=match kind{0x12c=>3,0x190=>4,0x12d|0x12e|0x1b|0xc=>4,_=>kind};
+        let namespace=intern_namespace(kind);
         let m=self.0.entry(namespace).or_default();let n=m.len() as u32+1;
         *m.entry(v.to_owned()).or_insert(n)
     }
@@ -237,22 +238,11 @@ fn verify_projection(spec:&LibrarySpec, report:&Value, parsed:&Value)->Result<()
     Ok(())
 }
 
-/// Folder scan to a new, experimental ITL, preserving external references.
-pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
-    scan_to_new_itl_inner(source,dest,None,false,cancel,progress)
-}
-fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owned_empty:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
+/// Convert only supported container/codec rows to the independently verified
+/// native representation. Scanner-generated IDs are retained for initial
+/// creation; append allocates fresh IDs from the existing native graph.
+fn scan_track_specs(scan:&crate::folder::ScanResult,retain_pid:bool,cancel:&std::sync::atomic::AtomicBool)->Result<(Vec<TrackSpec>,BTreeMap<String,usize>),String>{
     use std::sync::atomic::Ordering;
-    if dest.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("Choose a new .itl file".into())}
-    if fs::symlink_metadata(dest).is_ok(){return Err("Choose a new file; existing library will not be overwritten".into())}
-    let parent=dest.parent().ok_or("Missing ITL destination folder")?.canonicalize().map_err(|e|e.to_string())?;
-    let source=source.canonicalize().map_err(|e|e.to_string())?;
-    if source.starts_with(&parent){return Err("Choose music outside the management directory".into())}
-    if !owned_empty && parent.starts_with(&source) && fs::read_dir(&parent).map_err(|e|e.to_string())?.next().is_some(){
-        return Err("When scanning the parent music directory, the new management directory must be empty".into())
-    }
-    let scan=crate::folder::scan(&source,cancel,|a,b|progress(a,b))?;
-    if cancel.load(Ordering::Relaxed){return Err("Scan cancelled; no ITL created".into())}
     let rows=scan.library["Tracks"].as_object().ok_or("Missing scanned tracks")?;
     let mut counts=BTreeMap::<String,usize>::new();
     let mut omitted_fields=BTreeMap::<String,usize>::new();
@@ -276,13 +266,13 @@ fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owne
             ("Opus","opus"|"ogg"|"oga")=>"opus",("Aiff","aiff"|"aif"|"aifc")=>"aiff",
             _=>{*counts.entry(format!("{kind}/{ext}/{}",row["RockDock MP4 Codec"].as_str().unwrap_or("?"))).or_default()+=1;continue}
         };
-        if number("Size")>u32::MAX as u64||number("Total Time")>u32::MAX as u64||number("Track ID")>u32::MAX as u64{
+        if ["Size","Total Time","Track ID","Sample Rate","Play Count"].iter().any(|k|number(k)>u32::MAX as u64)||["Year","Track Number","Track Count","Disc Number","Disc Count","Bit Rate"].iter().any(|k|number(k)>u16::MAX as u64)||number("Rating")>100{
             *counts.entry("metadata exceeds native field capacity".into()).or_default()+=1;continue
         }
         for k in row.as_object().ok_or("Invalid scan row")?.keys(){
             if !represented.contains(&k.as_str())&&!k.starts_with("RockDock "){*omitted_fields.entry(k.clone()).or_default()+=1;}
         }
-        tracks.push(TrackSpec{source_id:number("Track ID") as u32,persistent_id:row["Persistent ID"].as_str().map(str::to_owned),
+        tracks.push(TrackSpec{source_id:number("Track ID") as u32,persistent_id:if retain_pid{row["Persistent ID"].as_str().map(str::to_owned)}else{None},
             name:field("Name"),artist:field("Artist"),album:field("Album"),album_artist:field("Album Artist"),genre:field("Genre"),composer:field("Composer"),comments:field("Comments"),
             location:loc,native_path:path.to_str().ok_or("Non-UTF8 media path is not yet supported by this ITL writer")?.to_owned(),format:fmt.into(),size:number("Size") as u32,duration:number("Total Time") as u32,
             year:u16::try_from(number("Year")).unwrap_or(0),track:u16::try_from(number("Track Number")).unwrap_or(0),track_count:u16::try_from(number("Track Count")).unwrap_or(0),
@@ -290,6 +280,38 @@ fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owne
             play_count:number("Play Count") as u32,rating:number("Rating") as u8,date_added:None});
     }
     if !counts.is_empty(){return Err(format!("{} tracks scanned; no ITL written because these formats/fields are unverified: {}",scan.imported,json!(counts)))}
+    if !retain_pid{tracks.sort_by_key(|t|t.source_id);}
+    Ok((tracks,omitted_fields))
+}
+
+/// Folder scan to a new, experimental ITL, preserving external references.
+pub fn scan_to_new_itl(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    scan_to_new_itl_observed(source,dest,cancel,progress,|_|Ok(()))
+}
+pub fn scan_to_new_itl_observed(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
+    if fs::symlink_metadata(edit_marker(dest)?).is_ok(){return Err("Destination has an existing ownership marker".into())}
+    let mut report=scan_to_new_itl_inner(source,dest,None,false,cancel,progress,observe)?;
+    // A failed marker can never grant edit access. Keep a newly generated
+    // valid ITL as read-only with an explicit diagnostic; no silent loss.
+    match mark_new_native_library(dest){
+        Ok(())=>report["native_editable"]=json!(true),
+        Err(e)=>{report["native_editable"]=json!(false);report["native_edit_warning"]=json!(e);}
+    }
+    Ok(report)
+}
+fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owned_empty:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    if dest.extension().and_then(|v|v.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("Choose a new .itl file".into())}
+    if fs::symlink_metadata(dest).is_ok(){return Err("Choose a new file; existing library will not be overwritten".into())}
+    let parent=dest.parent().ok_or("Missing ITL destination folder")?.canonicalize().map_err(|e|e.to_string())?;
+    let source=source.canonicalize().map_err(|e|e.to_string())?;
+    if source.starts_with(&parent){return Err("Choose music outside the management directory".into())}
+    if !owned_empty && parent.starts_with(&source) && fs::read_dir(&parent).map_err(|e|e.to_string())?.next().is_some(){
+        return Err("When scanning the parent music directory, the new management directory must be empty".into())
+    }
+    let scan=crate::folder::scan_observed(&source,cancel,|a,b|progress(a,b),observe)?;
+    if cancel.load(Ordering::Relaxed){return Err("Scan cancelled; no ITL created".into())}
+    let (tracks,omitted_fields)=scan_track_specs(&scan,true,cancel)?;
     if tracks.is_empty(){return Err("No recognized media; no ITL created".into())}
     let management_uri=format!("{}/",crate::media_map::uri(&parent).replacen("file:///","file://localhost/",1).trim_end_matches('/'));
     let spec=LibrarySpec{name:if owned_empty{"Wapititune Library".into()}else{dest.file_stem().and_then(|v|v.to_str()).unwrap_or("Wapititune Preview").into()},library_persistent_id:library_pid,management_uri,tracks,playlists:vec![]};
@@ -302,11 +324,17 @@ fn scan_to_new_itl_inner(source:&Path,dest:&Path,library_pid:Option<String>,owne
 /// Default OOBE path. Create the directory only after confirmation; if the
 /// operation fails remove only empty directories that this operation created.
 pub fn scan_to_default_itl(source:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<(std::path::PathBuf,Value),String>{
+    scan_to_default_itl_observed(source,cancel,progress,|_|Ok(()))
+}
+pub fn scan_to_default_itl_observed(source:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<(std::path::PathBuf,Value),String>{
     let dest=crate::itunes_folder::default_itl_path()?;
-    if is_owned_empty(&dest){fill_owned_default(source,&dest,cancel,progress).map(|v|(dest,v))}
-    else{scan_to_default_path(source,&dest,cancel,progress).map(|v|(dest,v))}
+    if is_owned_empty(&dest){fill_owned_default_observed(source,&dest,cancel,progress,observe).map(|v|(dest,v))}
+    else{scan_to_default_path_observed(source,&dest,cancel,progress,observe).map(|v|(dest,v))}
 }
 pub fn scan_to_default_path(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    scan_to_default_path_observed(source,dest,cancel,progress,|_|Ok(()))
+}
+fn scan_to_default_path_observed(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed){return Err("Scan cancelled; no folder created".into())}
     let folder=dest.parent().ok_or("Missing default folder")?;
@@ -314,7 +342,7 @@ pub fn scan_to_default_path(source:&Path,dest:&Path,cancel:&std::sync::atomic::A
     let mut created=Vec::new();
     let result=(||{
         prepare_default_folder(folder,&mut created)?;
-        scan_to_new_itl(source,dest,cancel,progress)
+        scan_to_new_itl_observed(source,dest,cancel,progress,observe)
     })();
     if result.is_err()&&!dest.exists(){for p in created.iter().rev(){let _=fs::remove_dir(p);}}
     result
@@ -389,17 +417,29 @@ pub fn create_empty_at(dest:&Path)->Result<std::path::PathBuf,String>{
 /// displaced original as a separately named backup. Linux atomic exchange
 /// means even a concurrent external replacement is never silently destroyed.
 pub fn fill_owned_default(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize))->Result<Value,String>{
+    fill_owned_default_observed(source,dest,cancel,progress,|_|Ok(()))
+}
+pub fn fill_owned_default_observed(source:&Path,dest:&Path,cancel:&std::sync::atomic::AtomicBool,progress:impl FnMut(usize,usize),observe:impl FnMut(Option<&Value>)->Result<(),String>)->Result<Value,String>{
     use std::{ffi::CString,os::unix::ffi::OsStrExt,sync::atomic::Ordering};
     let pid=owned_empty_pid(dest)?;let old_hash=file_hash(dest)?;
     let mut ids=Pids::new()?;
     let token=ids.create()?;
     let candidate=dest.with_file_name(format!(".wapititune-initial-fill-{token:016x}.itl"));
+    let marker_stage=dest.with_file_name(format!(".wapititune-initial-owner-{token:016x}.json"));
+    let owner=edit_marker(dest)?;
+    if fs::symlink_metadata(&owner).is_ok(){return Err("Existing edit ownership marker prevents initial fill".into())}
     let lock=dest.with_file_name(".wapititune-initial-fill.lock");
     let _guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Another initial import is in progress")?;
     let result=(||{
-        let report=scan_to_new_itl_inner(source,&candidate,Some(pid.clone()),true,cancel,progress)?;
+        let report=scan_to_new_itl_inner(source,&candidate,Some(pid.clone()),true,cancel,progress,observe)?;
         if cancel.load(Ordering::Relaxed){return Err("Import cancelled; initial library intact".into())}
         if owned_empty_pid(dest)?!=pid||file_hash(dest)?!=old_hash{return Err("Initial library changed; candidate not installed".into())}
+        let raw=regular_bytes(&candidate)?;NativeGraph::parse(&raw)?;
+        let projection=crate::itl::import_experimental_bytes(&raw)?;
+        write_exclusive(&marker_stage,marker_data(&raw,&projection).to_string().as_bytes())?;
+        if cancel.load(Ordering::Relaxed){return Err("Import cancelled; initial library intact".into())}
+        if owned_empty_pid(dest)?!=pid||file_hash(dest)?!=old_hash{return Err("Initial library changed; candidate not installed".into())}
+
         let a=CString::new(candidate.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
         let b=CString::new(dest.as_os_str().as_bytes()).map_err(|_|"Invalid destination")?;
         let exchange=||if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())};
@@ -408,12 +448,19 @@ pub fn fill_owned_default(source:&Path,dest:&Path,cancel:&std::sync::atomic::Ato
             exchange().map_err(|e|format!("Unexpected concurrent change; recover both files: {e}"))?;
             return Err("Initial library changed concurrently; original restored".into())
         }
+        if let Err(e)=fs::hard_link(&marker_stage,&owner){
+            // Never overwrite a marker. The original empty ITL can be
+            // restored if both names still match the verified transaction.
+            if regular_bytes(dest).ok().as_deref()==Some(raw.as_slice()){exchange().map_err(|r|format!("Edit ownership installation failed: {e}; rollback failed: {r}"))?;}
+            return Err(format!("Edit ownership installation failed; original preserved: {e}"))
+        }
         // The original survives at the unique hidden candidate path. No
         // deletion is attempted after a successful exchange.
         let _=fs::remove_file(marker(dest));
         fs::File::open(dest.parent().ok_or("Missing parent")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
-        Ok(report)
+        let mut report=report;report["native_editable"]=json!(true);Ok(report)
     })();
+    let _=fs::remove_file(&marker_stage);
     let _=fs::remove_file(&lock);
     if result.is_err(){
         // Avoid deleting the displaced original on an ambiguous exchange.
@@ -636,4 +683,598 @@ mod shared_table_tests {
         assert_ne!(i.id(4,"Z"),i.id(0x1b,"Various"));
         assert_eq!(i.id(3,"Album"),i.id(0x12c,"Album"));
     }
+}
+
+// ── Explicitly adopted independent test copies: transactional native edits ──
+// Unknown sections and unmodified record bytes are preserved. No historical
+// library, even one with a recognized version, is writable without a marker
+// issued for a NEW independent copy by this module.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(tag="op",rename_all="snake_case")]
+pub enum NativeEdit {
+    CreatePlaylist {name:String, members:Vec<u32>},
+    RenamePlaylist {pid:String,name:String},
+    ReplacePlaylistMembers {pid:String, expected:Vec<u32>, members:Vec<u32>},
+    DeletePlaylist {pid:String},
+    ReorderOccurrences {pid:String, expected:Vec<u32>, positions:Vec<usize>},
+    TrackMetadata {ids:Vec<u32>, patch:Value},
+    AppendTracks {tracks:Vec<TrackSpec>},
+}
+struct NativeGraph {
+    header:[u8;144],
+    sections:Vec<(u32,Vec<u8>,Vec<u8>)>,
+    track_master:Vec<u8>, tracks:Vec<Vec<u8>>,
+    playlist_master:Vec<u8>, lists:Vec<Vec<u8>>,
+    next:u32,pids:Pids,
+}
+fn regular_bytes(path:&Path)->Result<Vec<u8>,String>{
+    let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(|e|e.to_string())?;
+    let md=f.metadata().map_err(|e|e.to_string())?;
+    if !md.is_file()||md.len()>128*1024*1024{return Err("Invalid ITL file".into())}
+    let mut raw=Vec::new();f.take(128*1024*1024+1).read_to_end(&mut raw).map_err(|e|e.to_string())?;
+    if raw.len() as u64!=md.len(){return Err("ITL changed while reading".into())}Ok(raw)
+}
+fn native_sha(raw:&[u8])->String{use sha2::{Sha256,Digest};format!("{:x}",Sha256::digest(raw))}
+fn write_exclusive(path:&Path,raw:&[u8])->Result<(),String>{
+    let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e|e.to_string())?;
+    f.write_all(raw).and_then(|_|f.sync_all()).map_err(|e|e.to_string())
+}
+fn edit_marker(path:&Path)->Result<std::path::PathBuf,String>{
+    let name=path.file_name().ok_or("Missing library filename")?.to_str().ok_or("Non UTF-8 library name")?;
+    Ok(path.with_file_name(format!(".{name}.wapititune-edit-owner.json")))
+}
+fn marker_data(raw:&[u8],projection:&Value)->Value{
+    json!({"schema":1,"sha256":native_sha(raw),"library_persistent_id":projection["Library Persistent ID"],"format":"independent-1210-test-copy"})
+}
+fn read_native_marker(path:&Path)->Result<Value,String>{
+    let mark=edit_marker(path)?;
+    let f=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(mark).map_err(|_|"Not an explicitly created Wapititune editing copy")?;
+    if !f.metadata().map_err(|e|e.to_string())?.is_file(){return Err("Invalid ownership marker".into())}
+    let mut s=String::new();f.take(4097).read_to_string(&mut s).map_err(|e|e.to_string())?;
+    if s.len()>4096{return Err("Invalid marker size".into())}
+    serde_json::from_str(&s).map_err(|_|"Invalid ownership marker".into())
+}
+fn validate_marker(path:&Path,raw:&[u8],projection:&Value)->Result<(),String>{
+    if read_native_marker(path)?!=marker_data(raw,projection){return Err("ITL or ownership marker changed externally; reopen read-only".into())}
+    Ok(())
+}
+/// UI capability hint for a just-read/hashed ITL revision. No ITL parsing
+/// or decompression here. Never authorize a transaction using this hint:
+/// native editing re-reads the actual file, validates the full projection,
+/// graph, marker and requested expected SHA before writing.
+pub fn is_native_editable_revision(path:&Path,sha:&str,library_pid:&str)->bool{
+    if sha.len()!=64||library_pid.len()!=16||!sha.bytes().all(|b|b.is_ascii_hexdigit())||!library_pid.bytes().all(|b|b.is_ascii_hexdigit()){return false}
+    let expected=json!({"schema":1,"sha256":sha,"library_persistent_id":library_pid,"format":"independent-1210-test-copy"});
+    read_native_marker(path).ok().as_ref()==Some(&expected)
+}
+fn playlist_parts(r:&[u8])->Result<(Vec<(usize,u32)>,usize,Vec<Vec<u8>>),String>{
+    let (fields,start)=field_offsets(r,3500)?;let count=get32(r,16)? as usize;
+    if count>250_000||start.checked_add(count*84)!=Some(r.len()){return Err("Unexpected occurrence layout".into())}
+    let mut entries=Vec::with_capacity(count);
+    for chunk in r[start..].chunks_exact(84){
+        if chunk.get(..4)!=Some(b"mtph")||get32(chunk,4)?!=84||get32(chunk,8)?!=84{return Err("Unknown occurrence".into())}
+        entries.push(chunk.to_vec());
+    }Ok((fields,start,entries))
+}
+fn check_ordinary(r:&[u8])->Result<(),String>{
+    let (fields,_,_)=playlist_parts(r)?;
+    if get32(r,20)?!=0||get32(r,24)?!=0x10001||get32(r,568)?!=0||
+       fields.iter().map(|(_,k)|*k).collect::<Vec<_>>()!=[0x64,0x6c]||get32(r,12)?!=2{
+        return Err("Not a supported ordinary independent playlist".into())
+    }Ok(())
+}
+impl NativeGraph{
+    fn parse(raw:&[u8])->Result<Self,String>{
+        let (header,inner)=itl_rs::unwrap_1210_candidate_experimental(raw).map_err(|e|e.to_string())?;
+        if header[64..68]!=[2,2,0,1]||header[80..84]!=[0,56,1,0]{return Err("Not an independent Wapititune 12.10.11.2 graph".into())}
+        let mut sections=Vec::new();let mut pos=0;
+        while pos<inner.len(){
+            let h=inner.get(pos..).ok_or("Missing section")?;
+            if h.get(..4)!=Some(b"msdh")||get32(h,4)?!=96{return Err("Unsupported section".into())}
+            let n=get32(h,8)? as usize;if n<96||pos.checked_add(n).is_none_or(|end|end>inner.len()){return Err("Truncated section".into())}
+            sections.push((get32(h,12)?,h[..96].to_vec(),h[96..n].to_vec()));pos+=n;
+        }
+        if sections.iter().map(|s|s.0).collect::<Vec<_>>()!=[16,12,9,11,1,13,23,2,14,21,4]{return Err("Unexpected independent section ordering".into())}
+        let (track_master,tracks)=split_records(&sections[4].2,b"mlth",92,b"mith",756)?;
+        let (playlist_master,lists)=split_records(&sections[7].2,b"mlph",92,b"miph",3500)?;
+        let (_,albums)=split_records(&sections[2].2,b"mlah",92,b"miah",88)?;
+        let (_,artists)=split_records(&sections[3].2,b"mlih",100,b"miih",100)?;
+        for (i,(kind,tag,n)) in [(5,b"mlth",92usize),(6,b"stsh",96),(8,b"mlph",92),(9,b"mlsh",44)].into_iter().enumerate(){
+            let body=&sections[kind].2;
+            if body.len()!=n||body.get(..4)!=Some(tag)||get32(body,8)?!=0{return Err(format!("Unexpected auxiliary section {i}"))}
+        }
+        if lists.len()<SYSTEM.len(){return Err("Missing system playlists".into())}
+        let mut pids=Pids::new()?;let mut next=112u32;
+        let libpid=u64::from_be_bytes(header[52..60].try_into().unwrap());
+        if libpid==0||!pids.used.insert(libpid){return Err("Invalid library PID".into())}
+        let mut seen_tracks=HashSet::new();
+        for t in &tracks{
+            let (fields,end)=field_offsets(t,756)?;
+            if end!=t.len(){return Err("Unexpected track trailing data".into())}
+            // Restrict editable copies to constructor-authored metadata layout;
+            // arbitrary imported records, even same version, remain read-only.
+            if fields.iter().any(|(_,k)|!matches!(k,2|4|0x1b|3|5|6|0xc|8|0xd|0xb)){return Err("Unsupported track metadata layout".into())}
+            let id=get32(t,16)?;if id==0||!seen_tracks.insert(id){return Err("Duplicate track ID".into())}
+            next=next.max(id).max(get32(t,500)?);
+            let pid=get64(t,128)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate track PID".into())}
+        }
+        // Verify shared namespaces and association references before
+        // adoption, so an older graph with conflicting intern IDs cannot
+        // accidentally become an editable (but misdisplayed) library.
+        let mut id_text=HashMap::<(u32,u32),String>::new();
+        let mut text_id=HashMap::<(u32,String),u32>::new();
+        let mut verify_interns=|r:&[u8],size:usize|->Result<(),String>{
+            let (fields,_)=field_offsets(r,size)?;
+            for (at,k) in fields{
+                if !matches!(k,3|4|0xc|0x1b|0x12c|0x12d|0x12e|0x190){continue}
+                let ns=match k{0x12c=>3,0x190|0x12d|0x12e|0x1b|0xc=>4,_=>k};
+                let v=field_text(r,at)?;let id=get32(r,at+16)?;
+                if id==0||id_text.get(&(ns,id)).is_some_and(|x|*x!=v)||text_id.get(&(ns,v.clone())).is_some_and(|x|*x!=id){
+                    return Err("Inconsistent shared metadata table; repair a new copy before editing".into())
+                }
+                id_text.insert((ns,id),v.clone());text_id.insert((ns,v),id);
+            }Ok(())
+        };
+        let mut album_map=HashMap::new();let mut artist_map=HashMap::new();
+        for a in &albums{
+            verify_interns(a,88)?;let(f,_)=field_offsets(a,88)?;
+            let album=text_kind(a,&f,0x12c)?.ok_or("Missing album association")?;
+            let artist=text_kind(a,&f,0x12d)?.ok_or("Missing album artist association")?;
+            if let Some(explicit)=text_kind(a,&f,0x12e)?{if explicit!=artist{return Err("Album artist association mismatch".into())}}
+            if album_map.insert(get32(a,16)?,(album,artist)).is_some(){return Err("Duplicate album association ID".into())}
+        }
+        for a in &artists{
+            verify_interns(a,100)?;let(f,_)=field_offsets(a,100)?;
+            let artist=text_kind(a,&f,0x190)?.ok_or("Missing artist association")?;
+            if artist_map.insert(get32(a,16)?,artist).is_some(){return Err("Duplicate artist association ID".into())}
+        }
+        for t in &tracks{
+            verify_interns(t,756)?;let(f,_)=field_offsets(t,756)?;
+            let artist=text_kind(t,&f,4)?.unwrap_or_default();let aa=text_kind(t,&f,0x1b)?.unwrap_or_default();
+            let effective=if aa.is_empty(){artist}else{aa};
+            let album=text_kind(t,&f,3)?.unwrap_or_default();
+            if album_map.get(&get32(t,220)?)!=Some(&(album,effective.clone()))||artist_map.get(&get32(t,480)?)!=Some(&effective){
+                return Err("Broken association reference; repair a new copy before editing".into())
+            }
+        }
+        for a in albums.iter().chain(artists.iter()){
+            next=next.max(get32(a,16)?);let pid=get64(a,20)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate association PID".into())}
+        }
+        for (i,l) in lists.iter().enumerate(){
+            let (fields,_,entries)=playlist_parts(l)?;
+            if i<SYSTEM.len(){
+                if text_kind(l,&fields,0x64)?.as_deref()!=Some(SYSTEM[i].1)||get32(l,3392)?!=SYSTEM[i].0||get32(l,24)?!=SYSTEM[i].2||get32(l,568)?!=SYSTEM[i].3{return Err("System playlist layout mismatch".into())}
+            }else{check_ordinary(l)?}
+            next=next.max(get32(l,3392)?);let pid=get64(l,440)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate playlist PID".into())}
+            for e in entries{
+                next=next.max(get32(&e,16)?).max(get32(&e,32)?);
+                let pid=get64(&e,68)?;if pid==0||!pids.used.insert(pid)||!seen_tracks.contains(&get32(&e,24)?){return Err("Invalid playlist occurrence".into())}
+            }
+        }
+        Ok(Self{header,sections,track_master,tracks,playlist_master,lists,next,pids})
+    }
+    fn next_id(&mut self)->Result<u32,String>{self.next=self.next.checked_add(1).ok_or("Numeric ID overflow")?;Ok(self.next)}
+    fn new_occurrence(&mut self,id:u32)->Result<Vec<u8>,String>{let next=self.next_id()?;Ok(occurrence(id,next,self.pids.create()?))}
+    fn target(&self,pid:&str)->Result<usize,String>{
+        if pid.len()!=16{return Err("Invalid playlist PID".into())}
+        let pid=u64::from_str_radix(pid,16).map_err(|_|"Invalid playlist PID")?;
+        let i=self.lists.iter().position(|r|get64(r,440).ok()==Some(pid)).ok_or("Unknown playlist")?;
+        if i<SYSTEM.len(){return Err("System playlist is protected".into())}
+        check_ordinary(&self.lists[i])?;Ok(i)
+    }
+    fn members_valid(&self,ids:&[u32])->Result<(),String>{
+        if ids.len()>250_000{return Err("Playlist too large".into())}
+        let present:HashSet<_>=self.tracks.iter().map(|t|get32(t,16)).collect::<Result<_,_>>()?;
+        if ids.iter().any(|id|!present.contains(id)){return Err("Unknown playlist track".into())}Ok(())
+    }
+    fn rebuild_associations(&mut self)->Result<(),String>{
+        let (album_master,albums)=split_records(&self.sections[2].2,b"mlah",92,b"miah",88)?;
+        let (artist_master,artists)=split_records(&self.sections[3].2,b"mlih",100,b"miih",100)?;
+        let mut old_albums=BTreeMap::new();let mut old_artists=BTreeMap::new();
+        for r in albums {
+            let (f,end)=field_offsets(&r,88)?;
+            if end!=r.len()||f.iter().any(|(_,k)|!matches!(k,0x12c|0x12d|0x12e)){return Err("Unknown album association field".into())}
+            let key=(text_kind(&r,&f,0x12c)?.ok_or("Missing album association name")?,text_kind(&r,&f,0x12d)?.ok_or("Missing album association artist")?);
+            if old_albums.insert(key,r).is_some(){return Err("Duplicate album association".into())}
+        }
+        for r in artists {
+            let (f,end)=field_offsets(&r,100)?;
+            if end!=r.len()||f.len()!=1||f[0].1!=0x190{return Err("Unknown artist association field".into())}
+            let key=text_kind(&r,&f,0x190)?.ok_or("Missing artist association name")?;
+            if old_artists.insert(key,r).is_some(){return Err("Duplicate artist association".into())}
+        }
+        let mut groups=BTreeMap::<(String,String),bool>::new();let mut track_groups=Vec::new();let mut artist_names=std::collections::BTreeSet::new();
+        for t in &self.tracks {
+            let (f,_)=field_offsets(t,756)?;
+            let artist=text_kind(t,&f,4)?.unwrap_or_default();let aa=text_kind(t,&f,0x1b)?.unwrap_or_default();
+            let effective=if aa.is_empty(){artist}else{aa.clone()};
+            let album=text_kind(t,&f,3)?.unwrap_or_default();
+            let key=(album,effective.clone());groups.entry(key.clone()).and_modify(|v|*v|=!aa.is_empty()).or_insert(!aa.is_empty());
+            artist_names.insert(effective);track_groups.push(key);
+        }
+        let mut interns=Interns::default();let mut album_ids=BTreeMap::new();let mut artist_ids=BTreeMap::new();let mut new_albums=Vec::new();let mut new_artists=Vec::new();
+        for (key,explicit) in groups {
+            let fields=[text(0x12c,interns.id(0x12c,&key.0),&key.0,false),text(0x12d,interns.id(0x12d,&key.1),&key.1,false)];
+            let mut r=if let Some(mut old)=old_albums.remove(&key){old.truncate(88);old}else{association(b"miah",88,self.next_id()?,self.pids.create()?,vec![],0x10002)};
+            let mut n=2;for f in fields{r.extend(f)}
+            if explicit{r.extend(text(0x12e,interns.id(0x12e,&key.1),&key.1,false));n+=1}
+            let len=r.len() as u32;put(&mut r,8,len);put(&mut r,12,n);album_ids.insert(key,get32(&r,16)?);new_albums.push(r);
+        }
+        for name in artist_names {
+            let mut r=if let Some(mut old)=old_artists.remove(&name){old.truncate(100);old}else{association(b"miih",100,self.next_id()?,self.pids.create()?,vec![],2)};
+            r.extend(text(0x190,interns.id(0x190,&name),&name,false));let len=r.len() as u32;put(&mut r,8,len);put(&mut r,12,1);
+            artist_ids.insert(name,get32(&r,16)?);new_artists.push(r);
+        }
+        for (t,key) in self.tracks.iter_mut().zip(&track_groups) {
+            put(t,220,album_ids[key]);put(t,480,artist_ids[&key.1]);
+            let (f,_)=field_offsets(t,756)?;patch_interns(t,&f,&mut interns)?;
+        }
+        let na=new_albums.len() as u32;let nr=new_artists.len() as u32;
+        self.sections[2].2=join_records(album_master,new_albums);self.sections[3].2=join_records(artist_master,new_artists);
+        self.header[76..80].copy_from_slice(&na.to_be_bytes());self.header[84..88].copy_from_slice(&nr.to_be_bytes());
+        put(&mut self.sections[0].2,76,na);put(&mut self.sections[0].2,84,nr);Ok(())
+    }
+    fn append_references(&mut self, specs:&[TrackSpec],before:&Value,expected:&mut [Value])->Result<Vec<(u32,u64)>,String>{
+        if specs.is_empty()||self.tracks.len().saturating_add(specs.len())>MAX_TRACKS{return Err("Invalid native append size".into())}
+        let management=std::str::from_utf8(&self.sections[10].2).map_err(|_|"Invalid management URI")?;
+        if !management.starts_with("file://localhost/")||!management.ends_with('/') {return Err("Unsupported management URI".into())}
+        let mut locations=HashSet::new();
+        for row in before["Tracks"].as_object().ok_or("Missing native tracks")?.values(){
+            let location=row["Location"].as_str().ok_or("Missing existing track location")?;
+            let path=crate::catalog::decode_local_file_uri(location)?;
+            if !locations.insert(path){return Err("Existing duplicate paths; manual review required before append".into())}
+        }
+        let management_path=crate::catalog::decode_local_file_uri(management)?;
+        let mut src_ids=HashSet::new();
+        for t in specs{
+            let path=crate::catalog::decode_local_file_uri(&t.location)?;
+            if t.source_id==0||!src_ids.insert(t.source_id)||t.persistent_id.is_some()||t.name.trim().is_empty()||t.size==0||t.rating>100||
+               !t.location.starts_with("file://localhost/")||path!=Path::new(&t.native_path)||!path.is_absolute()||path.starts_with(&management_path)||
+               path.components().any(|p|matches!(p,std::path::Component::ParentDir|std::path::Component::CurDir))||!locations.insert(path)||format(&t.format).is_none()||
+               [&t.name,&t.artist,&t.album,&t.album_artist,&t.genre,&t.composer,&t.comments,&t.location,&t.native_path].iter().any(|v|v.len()>16_384||v.contains('\0'))||t.native_path.contains(['\n','\r'])||t.location.contains(['\n','\r']){
+                return Err("Invalid/duplicate/unsupported native reference; no ITL edited".into())
+            }
+        }
+        let (album_master,mut albums)=split_records(&self.sections[2].2,b"mlah",92,b"miah",88)?;
+        let (artist_master,mut artists)=split_records(&self.sections[3].2,b"mlih",100,b"miih",100)?;
+        // Reserve the existing intern assignments rather than renumbering
+        // prior tracks or associations. Unknown/sparse/conflicting tables
+        // fail closed: no existing record may be silently rewritten.
+        let mut interns=Interns::default();let mut reverse=HashMap::<(u32,u32),String>::new();
+        for (record,size) in albums.iter().map(|r|(r,88)).chain(artists.iter().map(|r|(r,100))).chain(self.tracks.iter().map(|r|(r,756))){
+            let (fields,_)=field_offsets(record,size)?;
+            for (at,k) in fields{
+                if !matches!(k,2|3|4|5|6|8|0xc|0x1b|0x12c|0x12d|0x12e|0x190){continue}
+                let ns=intern_namespace(k);let id=get32(record,at+16)?;let value=field_text(record,at)?;
+                if id==0||reverse.get(&(ns,id)).is_some_and(|v|v!=&value)||interns.0.get(&ns).and_then(|m|m.get(&value)).is_some_and(|n|*n!=id){return Err("Conflicting existing intern assignments; append refused".into())}
+                reverse.insert((ns,id),value.clone());interns.0.entry(ns).or_default().insert(value,id);
+            }
+        }
+        for m in interns.0.values(){if m.values().copied().max()!=Some(m.len() as u32){return Err("Sparse existing intern assignments; append refused".into())}}
+        let mut album_map=HashMap::new();let mut artist_map=HashMap::new();
+        for (i,r) in albums.iter().enumerate(){let (f,_)=field_offsets(r,88)?;let key=(text_kind(r,&f,0x12c)?.ok_or("Missing album name")?,text_kind(r,&f,0x12d)?.ok_or("Missing album artist")?);if album_map.insert(key,i).is_some(){return Err("Duplicate album group".into())}}
+        for (i,r) in artists.iter().enumerate(){let (f,_)=field_offsets(r,100)?;let key=text_kind(r,&f,0x190)?.ok_or("Missing artist name")?;if artist_map.insert(key,i).is_some(){return Err("Duplicate artist group".into())}}
+        let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
+        let old_ids=self.tracks.iter().map(|t|get32(t,16)).collect::<Result<Vec<_>,_>>()?;
+        let mut assigned=Vec::with_capacity(specs.len());
+        for t in specs{
+            let effective=if t.album_artist.is_empty(){&t.artist}else{&t.album_artist};let key=(t.album.clone(),effective.clone());
+            let ai=if let Some(&index)=album_map.get(&key){
+                let r=&mut albums[index];let (f,_)=field_offsets(r,88)?;
+                if !t.album_artist.is_empty()&&text_kind(r,&f,0x12e)?.is_none(){
+                    r.extend(text(0x12e,interns.id(0x12e,effective),effective,false));let len=r.len() as u32;let n=get32(r,12)?+1;put(r,8,len);put(r,12,n);
+                }
+                get32(r,16)?
+            }else{
+                let id=self.next_id()?;let pid=self.pids.create()?;
+                let mut fields=vec![text(0x12c,interns.id(0x12c,&t.album),&t.album,false),text(0x12d,interns.id(0x12d,effective),effective,false)];
+                if !t.album_artist.is_empty(){fields.push(text(0x12e,interns.id(0x12e,effective),effective,false));}
+                album_map.insert(key,albums.len());albums.push(association(b"miah",88,id,pid,fields,0x10002));id
+            };
+            let ar=if let Some(&index)=artist_map.get(effective){get32(&artists[index],16)?}else{
+                let id=self.next_id()?;let pid=self.pids.create()?;
+                artist_map.insert(effective.clone(),artists.len());artists.push(association(b"miih",100,id,pid,vec![text(0x190,interns.id(0x190,effective),effective,false)],2));id
+            };
+            let id=self.next_id()?;let pid=self.pids.create()?;let secondary=self.next_id()?;
+            self.tracks.push(track(t,id,pid,ai,ar,secondary,date,&mut interns)?);assigned.push((id,pid));
+        }
+        // Original system memberships must exactly contain the prior
+        // tracks in native order. Every old occurrence/PID remains intact.
+        for i in 0..3{
+            let (_,_,entries)=playlist_parts(&self.lists[i])?;
+            let actual=entries.iter().map(|e|get32(e,24)).collect::<Result<Vec<_>,_>>()?;
+            if actual!=old_ids{return Err("Unexpected system membership; append refused".into())}
+            let mut changed=self.lists[i].clone();
+            for (id,_) in &assigned{changed.extend(self.new_occurrence(*id)?);}
+            let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,(actual.len()+assigned.len()) as u32);self.lists[i]=changed;
+            let mut members=actual;members.extend(assigned.iter().map(|&(id,_)|id));
+            expected[i]["Playlist Items"]=json!(members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());
+        }
+        let na=albums.len() as u32;let nr=artists.len() as u32;
+        self.sections[2].2=join_records(album_master,albums);self.sections[3].2=join_records(artist_master,artists);
+        self.header[76..80].copy_from_slice(&na.to_be_bytes());self.header[84..88].copy_from_slice(&nr.to_be_bytes());
+        put(&mut self.sections[0].2,76,na);put(&mut self.sections[0].2,84,nr);
+        Ok(assigned)
+    }
+    fn finish(mut self)->Result<Vec<u8>,String>{
+        let count=self.lists.len() as u32;let tracks=self.tracks.len() as u32;
+        self.sections[4].2=join_records(self.track_master,self.tracks);
+        self.sections[7].2=join_records(self.playlist_master,self.lists);
+        let total=self.sections.iter().try_fold(0usize,|n,s|n.checked_add(96+s.2.len()).ok_or("Section overflow"))?;
+        let h=&mut self.sections[0].2;if h.len()!=144||h.get(..4)!=Some(b"mfdh"){return Err("Invalid inner header".into())}
+        put(h,8,(total+144).try_into().map_err(|_|"Total overflow")?);put(h,68,tracks);put(h,72,count);
+        self.header[68..72].copy_from_slice(&tracks.to_be_bytes());self.header[72..76].copy_from_slice(&count.to_be_bytes());
+        let mut data=Vec::with_capacity(total);
+        for (_,mut h,body) in self.sections{put(&mut h,8,(96+body.len()).try_into().map_err(|_|"Section overflow")?);data.extend(h);data.extend(body)}
+        itl_rs::wrap_1210_candidate_experimental(self.header,&data).map_err(|e|e.to_string())
+    }
+}
+pub(crate) fn checked_label(name:&str)->Result<(),String>{
+    if name.trim().is_empty()||name.len()>16_384||name.contains('\0'){return Err("Invalid playlist name".into())}Ok(())
+}
+fn native_projection_lists(before:&Value)->Result<Vec<Value>,String>{before["Playlists"].as_array().cloned().ok_or("Missing lists".into())}
+fn matches_projection(after:&Value,before:&Value,mut expected:Vec<Value>,tracks:&Value)->Result<(),String>{
+    for (i,p) in expected.iter_mut().enumerate(){p["RockDock ITL Playlist Ordinal"]=json!(i)}
+    if after["Tracks"]!=*tracks||after["Playlists"]!=json!(expected)||after["Library Persistent ID"]!=before["Library Persistent ID"]||after["Application Version"]!=before["Application Version"]||after["RockDock ITL Warnings"]!=before["RockDock ITL Warnings"]{
+        return Err("Candidate projection changed outside requested fields; no write".into())
+    }Ok(())
+}
+fn verify_append_track(t:&TrackSpec,id:u32,pid:u64,row:&Value)->Result<(),String>{
+    for (label,ok) in [("Track ID",row["Track ID"]==id),("Persistent ID",row["Persistent ID"]==format!("{pid:016X}")),("Location",same_reference(&row["Location"],&t.location)),("Original Location",row["RockDock Original Location"]==t.native_path||same_reference(&row["RockDock Original Location"],&t.location)),("Name",row["Name"]==t.name),("Size",row["Size"]==t.size),("Total Time",row["Total Time"]==t.duration),("Kind",row["Kind"]==format(&t.format).ok_or("Unknown appended kind")?.kind),("Date Added",row["Date Added"].get("value").and_then(Value::as_str).is_some())]{if !ok{return Err(format!("Appended {label} failed readback"))}}
+
+    for (field,wanted) in [("Artist",&t.artist),("Album",&t.album),("Album Artist",&t.album_artist),("Genre",&t.genre),("Composer",&t.composer),("Comments",&t.comments)]{if row[field].as_str().unwrap_or("")!=wanted{return Err(format!("Appended {field} fails readback"))}}
+    for (field,wanted) in [("Year",t.year as u64),("Track Number",t.track as u64),("Track Count",t.track_count as u64),("Disc Number",t.disc as u64),("Disc Count",t.disc_count as u64),("Bit Rate",t.bitrate as u64),("Sample Rate",t.sample_rate as u64),("Play Count",t.play_count as u64),("Rating",t.rating as u64)]{if row[field].as_u64().unwrap_or(0)!=wanted{return Err(format!("Appended {field} fails readback"))}}
+    Ok(())
+}
+fn edit_native_bytes(raw:&[u8],edit:NativeEdit)->Result<(Vec<u8>,Value),String>{
+    let before=crate::itl::import_experimental_bytes(raw)?;
+    let mut g=NativeGraph::parse(raw)?;
+    let mut expected=native_projection_lists(&before)?;
+    let mut tracks=before["Tracks"].clone();
+    let mut report=json!({});
+    let (old_raw_tracks,old_raw_lists)=if matches!(&edit,NativeEdit::AppendTracks{..}){(g.tracks.clone(),g.lists.clone())}else{(Vec::new(),Vec::new())};
+    let mut appended:Option<(Vec<TrackSpec>,Vec<(u32,u64)>)>=None;
+    match edit{
+        NativeEdit::AppendTracks{tracks:specs}=>{
+            let assigned=g.append_references(&specs,&before,&mut expected)?;
+            report["added"]=json!(assigned.len());report["mode"]=json!("native-reference");report["media_copied"]=json!(false);
+            appended=Some((specs,assigned));
+        }
+        NativeEdit::CreatePlaylist{name,members}=>{
+            checked_label(&name)?;g.members_valid(&members)?;
+            if g.lists.len()>=2014{return Err("Playlist limit exceeded".into())}
+            let pid=g.pids.create()?;let id=g.next_id()?;
+            let mut items=Vec::with_capacity(members.len());
+            for &track in &members{items.push(g.new_occurrence(track)?)}
+            let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
+            g.lists.push(playlist(pid,id,&name,0x10001,0,4,date,items,false));
+            let pid=format!("{pid:016X}");report["playlist_pid"]=json!(pid);
+            expected.push(json!({"Name":name,"Playlist Persistent ID":pid,"Playlist Items":members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>() }));
+        }
+        NativeEdit::RenamePlaylist{pid,name}=>{
+            checked_label(&name)?;let i=g.target(&pid)?;let r=&g.lists[i];
+            let (fields,_,_)=playlist_parts(r)?;let at=fields[0].0;let n=get32(r,at+8)? as usize;
+            let mut changed=r[..at].to_vec();changed.extend(text(0x64,get32(r,at+16)?,&name,false));changed.extend(&r[at+n..]);
+            let len=changed.len() as u32;put(&mut changed,8,len);g.lists[i]=changed;expected[i]["Name"]=json!(name);report["playlist_pid"]=json!(pid);
+        }
+        NativeEdit::ReplacePlaylistMembers{pid,expected:old,members}=>{
+            let i=g.target(&pid)?;g.members_valid(&members)?;
+            let (_,start,entries)=playlist_parts(&g.lists[i])?;
+            let actual=entries.iter().map(|r|get32(r,24)).collect::<Result<Vec<_>,_>>()?;
+            if actual!=old{return Err("Playlist revision differs; reload before editing".into())}
+            let mut pools:HashMap<u32,std::collections::VecDeque<Vec<u8>>>=HashMap::new();
+            for (id,r) in actual.into_iter().zip(entries){pools.entry(id).or_default().push_back(r)}
+            let mut changed=g.lists[i][..start].to_vec();
+            for &id in &members{
+                let entry=if let Some(r)=pools.get_mut(&id).and_then(|q|q.pop_front()){r}else{g.new_occurrence(id)?};
+                changed.extend(entry);
+            }
+            let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,members.len() as u32);g.lists[i]=changed;
+            expected[i]["Playlist Items"]=json!(members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());report["playlist_pid"]=json!(pid);
+        }
+        NativeEdit::ReorderOccurrences{pid,expected:old,positions}=>{
+            let i=g.target(&pid)?;let (_,start,entries)=playlist_parts(&g.lists[i])?;
+            let actual=entries.iter().map(|r|get32(r,24)).collect::<Result<Vec<_>,_>>()?;
+            if actual!=old{return Err("Playlist occurrence revision differs; reload".into())}
+            let unique:HashSet<_>=positions.iter().copied().collect();
+            if unique.len()!=positions.len()||positions.iter().any(|p|*p>=entries.len()){return Err("Invalid occurrence positions".into())}
+            let mut changed=g.lists[i][..start].to_vec();let mut members=Vec::new();
+            for p in positions{changed.extend(&entries[p]);members.push(actual[p]);}
+            let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,members.len() as u32);g.lists[i]=changed;
+            expected[i]["Playlist Items"]=json!(members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());report["playlist_pid"]=json!(pid);
+        }
+        NativeEdit::DeletePlaylist{pid}=>{let i=g.target(&pid)?;g.lists.remove(i);expected.remove(i);report["deleted_playlist_pid"]=json!(pid);}
+        NativeEdit::TrackMetadata{ids,patch}=>{
+            if ids.is_empty()||ids.len()>1000{return Err("Select 1–1000 tracks".into())}
+            let wanted:HashSet<_>=ids.iter().copied().collect();if wanted.len()!=ids.len(){return Err("Duplicate selected tracks".into())}
+            g.members_valid(&ids)?;
+            let fields=patch.as_object().ok_or("Invalid metadata patch")?;
+            if fields.is_empty()||fields.keys().any(|k|!matches!(k.as_str(),"Name"|"Artist"|"Album"|"Album Artist"|"Composer"|"Genre"|"Comments"|"Rating"|"Play Count"|"Year"|"Track Number"|"Track Count"|"Disc Number"|"Disc Count")){
+                return Err("Unsupported native ITL field; supported audio metadata fields only".into())
+            }
+            let mut modified=0;
+            for t in &mut g.tracks{
+                let id=get32(t,16)?;if !wanted.contains(&id){continue}
+                let (offsets,end)=field_offsets(t,756)?;if end!=t.len(){return Err("Unexpected track bytes".into())}
+                let mut replace=BTreeMap::new();let mut new=t[..756].to_vec();
+                let projection=tracks.get_mut(id.to_string()).and_then(Value::as_object_mut).ok_or("Missing projected track")?;
+                for (k,v) in fields{
+                    if let Some(kind)=match k.as_str(){"Name"=>Some(2),"Artist"=>Some(4),"Album"=>Some(3),"Album Artist"=>Some(0x1b),"Composer"=>Some(0xc),"Genre"=>Some(5),"Comments"=>Some(8),_=>None}{
+                        let value=if v.is_null(){""}else{v.as_str().ok_or("Text required")?};
+                        if value.len()>16_384||value.contains('\0')||(kind==2&&value.trim().is_empty()){return Err("Invalid text".into())}
+                        replace.insert(kind,value.to_owned());
+                        if value.is_empty(){projection.remove(k);}else{projection.insert(k.clone(),json!(value));}
+                    }else{
+                        let n=if v.is_null(){0}else{v.as_u64().ok_or("Unsigned integer required")?};
+                        if k=="Rating"{if n>100{return Err("Rating exceeds 100".into())}new[108]=n as u8;}
+                        else if k=="Play Count"{put(&mut new,76,n.try_into().map_err(|_|"Play count overflow")?);}
+                        else {let o=match k.as_str(){"Year"=>52,"Track Number"=>44,"Track Count"=>48,"Disc Number"=>104,"Disc Count"=>106,_=>unreachable!()};put16(&mut new,o,n.try_into().map_err(|_|"Numeric metadata overflow")?);}
+                        if n==0&&!matches!(k.as_str(),"Rating"|"Play Count"){projection.remove(k);}else{projection.insert(k.clone(),json!(n));}
+                    }
+                }
+                let mut count=0;
+                for (at,kind) in offsets{
+                    let n=get32(t,at+8)? as usize;
+                    if let Some(value)=replace.remove(&kind){
+                        if !value.is_empty(){new.extend(text(kind,1,&value,false));count+=1;}
+                    }else{new.extend(&t[at..at+n]);count+=1;}
+                }
+                for (kind,value) in replace{if !value.is_empty(){new.extend(text(kind,1,&value,false));count+=1;}}
+                let len=new.len() as u32;put(&mut new,8,len);put(&mut new,12,count);*t=new;modified+=1;
+            }
+            // Recompute only the edited independent text intern namespaces;
+            // shared artist/album/composer associations remain byte-identical.
+            let mut interns=Interns::default();
+            for t in &mut g.tracks{let (f,_)=field_offsets(t,756)?;for (at,k) in f{if (k==2&&fields.contains_key("Name"))||(k==5&&fields.contains_key("Genre"))||(k==8&&fields.contains_key("Comments")){
+                let v=field_text(t,at)?;put(t,at+16,interns.id(k,&v));
+            }}}
+            if fields.keys().any(|k|matches!(k.as_str(),"Album"|"Artist"|"Album Artist"|"Composer")){g.rebuild_associations()?;}
+            report["modified_tracks"]=json!(modified);
+        }
+    }
+    let out=g.finish()?;let after=crate::itl::import_experimental_bytes(&out)?;
+    let parsed=NativeGraph::parse(&out)?;
+    if let Some((specs,assigned))=appended{
+        if parsed.tracks.get(..old_raw_tracks.len())!=Some(old_raw_tracks.as_slice())||parsed.lists.get(3..)!=old_raw_lists.get(3..){return Err("Existing track/ordinary playlist record changed; no append".into())}
+        for i in 0..3{let (_,_,old)=playlist_parts(&old_raw_lists[i])?;let (_,_,new)=playlist_parts(&parsed.lists[i])?;if new.get(..old.len())!=Some(old.as_slice()){return Err("Existing system occurrences changed; no append".into())}}
+        if after["Tracks"].as_object().map(|v|v.len())!=Some(old_raw_tracks.len()+specs.len()){return Err("Native append count mismatch".into())}
+        for (spec,(id,pid)) in specs.iter().zip(assigned){
+            let row=&after["Tracks"][id.to_string()];
+            verify_append_track(spec,id,pid,row)?;
+            if tracks.get(id.to_string()).is_some(){return Err("New track ID collides".into())}
+            tracks[id.to_string()]=row.clone();
+        }
+    }
+    matches_projection(&after,&before,expected,&tracks)?;
+    report["library_persistent_id"]=after["Library Persistent ID"].clone();
+    report["tracks"]=json!(after["Tracks"].as_object().unwrap().len());report["playlists"]=json!(after["Playlists"].as_array().unwrap().len());
+    Ok((out,report))
+}
+/// The source remains unchanged. Only an explicitly selected NEW copy can
+/// become editable; a genuine Apple-authored or historical ITL is rejected.
+pub fn create_native_editable_copy(source:&Path,dest:&Path)->Result<Value,String>{
+    if dest.extension().and_then(|s|s.to_str()).map(str::to_ascii_lowercase).as_deref()!=Some("itl"){return Err("New .itl filename required".into())}
+    if fs::symlink_metadata(dest).is_ok()||fs::symlink_metadata(edit_marker(dest)?).is_ok(){return Err("Destination already exists".into())}
+    let raw=regular_bytes(source)?;NativeGraph::parse(&raw)?;
+    let projection=crate::itl::import_experimental_bytes(&raw)?;
+    if !projection["RockDock ITL Warnings"].as_array().is_some_and(|v|v.is_empty()){return Err("Library warnings prevent editing".into())}
+    write_exclusive(dest,&raw)?;
+    if let Err(err)=write_exclusive(&edit_marker(dest)?,marker_data(&raw,&projection).to_string().as_bytes()){
+        // A failed marker must leave an ordinary read-only copy, never
+        // remove a file possibly acquired by another process.
+        return Err(format!("New copy is read-only: {err}"))
+    }
+    fs::File::open(dest.parent().ok_or("Missing directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    Ok(json!({"library_persistent_id":projection["Library Persistent ID"],"sha256":native_sha(&raw),"editable_copy":true}))
+}
+fn mark_new_native_library(path:&Path)->Result<(),String>{
+    let raw=regular_bytes(path)?;NativeGraph::parse(&raw)?;
+    let projection=crate::itl::import_experimental_bytes(&raw)?;
+    let mark=edit_marker(path)?;
+    if fs::symlink_metadata(&mark).is_ok(){return Err("Ownership marker already exists".into())}
+    let token=Pids::new()?.create()?;let stage=path.with_file_name(format!(".wapititune-owner-{token:016x}.json"));
+    let result=(||{
+        write_exclusive(&stage,marker_data(&raw,&projection).to_string().as_bytes())?;
+        if regular_bytes(path)?!=raw{return Err("Library changed before ownership".into())}
+        fs::hard_link(&stage,&mark).map_err(|e|e.to_string())?;
+        fs::File::open(path.parent().ok_or("Missing library directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;Ok(())
+    })();
+    let _=fs::remove_file(&stage);result
+}
+/// Exact read-only revision of an explicitly owned editable native ITL. The
+/// marker confirms ownership and current bytes, not Apple/device compatibility.
+pub(crate) struct OwnedNativeRevision {
+    pub source:std::path::PathBuf,
+    pub sha256:String,
+    pub marker_sha256:String,
+    pub projection:Value,
+}
+pub(crate) fn owned_native_revision(path:&Path)->Result<OwnedNativeRevision,String>{
+    let raw=regular_bytes(path)?;
+    NativeGraph::parse(&raw)?;
+    let projection=crate::itl::import_experimental_bytes(&raw)?;
+    validate_marker(path,&raw,&projection)?;
+    if !projection["RockDock ITL Warnings"].as_array().is_some_and(|v|v.is_empty()){
+        return Err("Owned ITL has projection warnings; import refused".into())
+    }
+    let source=path.canonicalize().map_err(|e|e.to_string())?;
+    // Validate the exact canonical file again before binding the preview.
+    if regular_bytes(&source)?!=raw{return Err("ITL changed during revision review".into())}
+    validate_marker(&source,&raw,&projection)?;
+    let marker_sha256=native_sha(marker_data(&raw,&projection).to_string().as_bytes());
+    Ok(OwnedNativeRevision{source,sha256:native_sha(&raw),marker_sha256,projection})
+}
+pub fn is_native_editable(path:&Path)->bool{
+    if edit_marker(path).ok().and_then(|p|fs::symlink_metadata(p).ok()).is_none(){return false}
+    (||{let raw=regular_bytes(path)?;let projection=crate::itl::import_experimental_bytes(&raw)?;validate_marker(path,&raw,&projection)})().is_ok()
+}
+/// Hash-bound optimistic transaction. The original bytes survive as a
+/// unique backup, and a crash or external change invalidates the marker.
+pub fn edit_native_candidate(path:&Path,expected_sha:&str,edit:NativeEdit)->Result<Value,String>{
+    use std::{ffi::CString,os::unix::ffi::OsStrExt};
+    let mark=edit_marker(path)?;
+    let mut pids=Pids::new()?;let token=pids.create()?;
+    let backup=path.with_file_name(format!(".wapititune-edit-backup-{token:016x}.itl"));
+    let next_mark=path.with_file_name(format!(".wapititune-edit-marker-{token:016x}.json"));
+    let lock=mark.with_extension("lock");
+    let guard=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&lock).map_err(|_|"Library edit already in progress; inspect stale lock after a crash")?;
+    let result=(||{
+        let raw=regular_bytes(path)?;let before=crate::itl::import_experimental_bytes(&raw)?;
+        validate_marker(path,&raw,&before)?;
+        if native_sha(&raw)!=expected_sha{return Err("Library revision changed; reload before editing".into())}
+        let (candidate,mut report)=edit_native_bytes(&raw,edit)?;
+        let after=crate::itl::import_experimental_bytes(&candidate)?;
+        write_exclusive(&backup,&candidate)?;
+        write_exclusive(&next_mark,marker_data(&candidate,&after).to_string().as_bytes())?;
+        if regular_bytes(&backup)?!=candidate||regular_bytes(path)?!=raw{ return Err("Library changed before installation".into())}
+        validate_marker(path,&raw,&before)?;
+        let exchange=|a:&Path,b:&Path|->Result<(),String>{
+            let a=CString::new(a.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;let b=CString::new(b.as_os_str().as_bytes()).map_err(|_|"Invalid path")?;
+            if unsafe{libc::renameat2(libc::AT_FDCWD,a.as_ptr(),libc::AT_FDCWD,b.as_ptr(),libc::RENAME_EXCHANGE)}==0{Ok(())}else{Err(std::io::Error::last_os_error().to_string())}
+        };
+        exchange(&backup,path)?;
+        if regular_bytes(&backup).ok().as_deref()!=Some(raw.as_slice()){
+            exchange(&backup,path).map_err(|e|format!("Concurrent change: preserve both files, rollback error {e}"))?;
+            return Err("Concurrent library replacement was restored".into())
+        }
+        // Exchange marker rather than overwriting. If failure leaves owner
+        // hash stale, the candidate is read-only and original is recoverable.
+        if let Err(e)=exchange(&next_mark,&mark){
+            if regular_bytes(path).ok().as_deref()==Some(candidate.as_slice()){let _=exchange(&backup,path);}
+            return Err(format!("Ownership transaction failed; keep backup: {e}"))
+        }
+        fs::File::open(path.parent().ok_or("Missing directory")?).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+        report["sha256"]=json!(native_sha(&candidate));report["backup"]=json!(backup);report["previous_marker_backup"]=json!(next_mark);
+        Ok(report)
+    })();
+    drop(guard);let _=fs::remove_file(&lock);result
+}
+
+/// Explicit local additions to a Wapititune-owned editable native ITL.
+/// Historical/foreign libraries and changed ownership markers are excluded.
+/// Only references are recorded; no media file is modified or copied.
+pub fn append_native_references(dest:&Path,expected_sha:&str,paths:&[std::path::PathBuf],recursive:bool,cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize,usize))->Result<Value,String>{
+    use std::sync::atomic::Ordering;
+    let check=||->Result<Value,String>{
+        if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; originaux intacts".into())}
+        let raw=regular_bytes(dest)?;let before=crate::itl::import_experimental_bytes(&raw)?;
+        validate_marker(dest,&raw,&before)?;
+        if native_sha(&raw)!=expected_sha{return Err("Library revision changed; reload before adding media".into())}
+        Ok(before)
+    };
+    let before=check()?;
+    let mut known=HashMap::new();
+    for row in before["Tracks"].as_object().ok_or("Missing native tracks")?.values(){
+        let p=crate::catalog::decode_local_file_uri(row["Location"].as_str().ok_or("Missing existing reference")?)?;
+        if known.insert(p,crate::folder::KnownMedia{fingerprint:None,size:row["Size"].as_u64()}).is_some(){return Err("Existing duplicate references; append refused".into())}
+    }
+    let scan=if recursive{if paths.len()!=1{return Err("Choose one recursive folder".into())}crate::folder::scan_with_known(&paths[0],cancel,&known,|a,b|progress(a,b))?}
+        else{let files=crate::folder::expand_dropped_paths(paths,cancel)?;crate::folder::scan_files_with_known(&files,cancel,&known,|a,b|progress(a,b))?};
+    check()?;
+    let (specs,omitted)=scan_track_specs(&scan,false,cancel)?;
+    let mut report=if specs.is_empty(){json!({"added":0,"sha256":expected_sha,"no_op":true,"mode":"native-reference","media_copied":false,"tracks":known.len()})}
+        else{if cancel.load(Ordering::Relaxed){return Err("Ajout ITL annulé; no write".into())}edit_native_candidate(dest,expected_sha,NativeEdit::AppendTracks{tracks:specs})?};
+    report["library_count"]=report["tracks"].clone();report["unchanged"]=json!(scan.existing_unchanged);report["changed"]=json!(scan.existing_changed);report["unverified"]=json!(scan.existing_unverified);
+    report["warning_count"]=json!(scan.warnings.len());report["warnings"]=json!(scan.warnings.into_iter().take(100).collect::<Vec<_>>());report["omitted_metadata_fields"]=json!(omitted);
+    Ok(report)
 }

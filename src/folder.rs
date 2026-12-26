@@ -36,7 +36,7 @@ pub struct SourceFingerprint {
     pub dev:u64,pub ino:u64,pub size:u64,pub mtime:i64,pub mtime_nsec:i64,pub ctime:i64,pub ctime_nsec:i64,
 }
 impl SourceFingerprint {
-    fn from_metadata(m:&Metadata)->Self{Self{dev:m.dev(),ino:m.ino(),size:m.len(),mtime:m.mtime(),mtime_nsec:m.mtime_nsec(),ctime:m.ctime(),ctime_nsec:m.ctime_nsec()}}
+    pub(crate) fn from_metadata(m:&Metadata)->Self{Self{dev:m.dev(),ino:m.ino(),size:m.len(),mtime:m.mtime(),mtime_nsec:m.mtime_nsec(),ctime:m.ctime(),ctime_nsec:m.ctime_nsec()}}
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct KnownMedia {
@@ -97,12 +97,14 @@ fn supported(path: &Path) -> bool {
         "mp3"
             | "flac"
             | "m4a"
+            | "m4b"
             | "aac"
             | "alac"
             | "wav"
             | "wave"
             | "aif"
             | "aiff"
+            | "aifc"
             | "ape"
             | "mpc"
             | "wv"
@@ -531,7 +533,18 @@ pub fn scan(
 /// cheap identity/time/size metadata; do not update existing catalog tags.
 pub fn scan_with_known(
     root:&Path,cancel:&AtomicBool,known:&HashMap<PathBuf,KnownMedia>,
-    mut progress:impl FnMut(usize,usize),
+    progress:impl FnMut(usize,usize),
+)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,known,progress,|_|Ok(()),false)}
+/// Observe accepted rows only after metadata, fingerprint and stable IDs have
+/// passed validation. Errors abort the scan; None is a successful terminal
+/// barrier before any caller may publish an authoritative library.
+pub fn scan_observed(
+    root:&Path,cancel:&AtomicBool,progress:impl FnMut(usize,usize),
+    observe:impl FnMut(Option<&Value>)->Result<(),String>,
+)->Result<ScanResult,String>{scan_with_known_observed(root,cancel,&HashMap::new(),progress,observe,true)}
+fn scan_with_known_observed(
+    root:&Path,cancel:&AtomicBool,known:&HashMap<PathBuf,KnownMedia>,
+    mut progress:impl FnMut(usize,usize),mut observe:impl FnMut(Option<&Value>)->Result<(),String>,eager_first:bool,
 )->Result<ScanResult,String>{
     if fs::symlink_metadata(root)
         .map_err(|e| e.to_string())?
@@ -573,7 +586,7 @@ pub fn scan_with_known(
                         m.insert("Date Added".into(), json!({"$type":"date","value":date}));
                     }
                     m.insert("Persistent ID".into(), json!(pid));
-                    tracks.insert(id.to_string(), Value::Object(m));
+                    let row=Value::Object(m);observe(Some(&row))?;tracks.insert(id.to_string(),row);
                 }
                 Err(e) => warnings.push(json!({"path":item.path.to_string_lossy(),"reason":e})),
             }
@@ -659,13 +672,17 @@ pub fn scan_with_known(
                 progress(inspected,tracks.len());continue;
             }
             batch.push(PendingMedia{path,meta,inspected});
-            if batch.len()>=METADATA_BATCH { flush!(); }
+            // Let the live preview see a first healthy row without waiting
+            // for 32 cold HDD reads; keep ordinary/fallback batches intact.
+            if batch.len()>=METADATA_BATCH || (eager_first&&tracks.is_empty()&&inspected<=4) { flush!(); }
         }
     }
     flush!();
     if cancel.load(Ordering::Relaxed) {
         return Err("Import annulé; aucun catalogue créé".into());
     }
+    observe(None)?;
+    if cancel.load(Ordering::Relaxed){return Err("Import annulé; aucun catalogue créé".into())}
     let imported = tracks.len();
     let recovered = tracks
         .values()
@@ -692,10 +709,17 @@ pub fn import_managed(
     media_dest: &Path,
     catalog_dest: &Path,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(&str, usize, usize),
+    progress: impl FnMut(&str, usize, usize),
 ) -> Result<ScanResult, String> {
+    import_managed_observed(source,media_dest,catalog_dest,cancel,progress,|_|Ok(()))
+}
+pub fn import_managed_observed(
+    source:&Path,media_dest:&Path,catalog_dest:&Path,cancel:&AtomicBool,
+    mut progress:impl FnMut(&str,usize,usize),
+    observe:impl FnMut(Option<&Value>)->Result<(),String>,
+)->Result<ScanResult,String>{
     use std::os::unix::fs::DirBuilderExt;
-    let mut scan = scan(source, cancel, |a, b| progress("scan", a, b))?;
+    let mut scan = scan_observed(source, cancel, |a, b| progress("scan", a, b),observe)?;
     if scan.imported == 0 {
         return Err("Aucun fichier audio reconnu à copier".into());
     }

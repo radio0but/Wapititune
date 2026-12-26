@@ -313,3 +313,95 @@ playlist persistent IDs and ordered memberships matched. iTunes omits
 three empty internal media categories. No personal files, media, XML,
 screenshots, paths or detailed raw records are distributed. This bounded
 new-copy repair does not authorize in-place writing or physical syncing.
+
+## Owned independent native ITL editing (experimental, 12.10.11.2)
+
+The direct index remains disposable and read-only. Native editing is
+available only when an independently generated ITL has a versioned
+ownership marker matching its library persistent ID and exact SHA-256,
+created upon verified initial folder fill or when a user explicitly
+creates a **new** editing copy. Existing/family/externally changed files
+remain read-only. Fresh empty default libraries continue to allow initial
+folder fill; the marker is created for the populated result. The editor
+validates each graph's known sections, shared string intern namespaces,
+album/artist associations, system playlists, track IDs and persistent IDs.
+It rejects unsupported layouts, smart/folder/system playlist edits and
+unknown fields rather than rewriting an arbitrary historical library.
+
+Supported edits: ordinary playlists create, rename, delete, append,
+remove and reorder individual occurrences (including deliberate duplicate
+tracks). Occurrence positions are checked against the previous exact
+membership; existing occurrence records and PIDs survive moves. Metadata:
+title, artist, album, album artist, genre, composer, comments, rating,
+play count, year, track/disc numbers and counts. Album and effective
+artist associations are rebuilt only when required, retaining existing
+matching association IDs/PIDs and all unmodified sections. Unsupported
+metadata, smart playlists/folders, artwork and physical-media writing
+are not silently emulated by the binary writer. Local recommendations can
+be materialized as an ordinary ITL playlist from reviewed local suggestions
+or opt-in available ListenBrainz results; refreshing the recommendation
+source/limit after reopening an ITL is not yet implemented. Native sync
+is still blocked.
+
+Each edit checks the exact prior hash and marker, validates the new
+projection against the requested fields/memberships, writes a same-folder
+exclusive stage, syncs it, and exchanges it atomically using Linux
+renameat2 RENAME_EXCHANGE. The previous ITL and marker are retained under
+unique backup names. Missing/invalid markers, stale hashes and unknown
+layouts fail closed. A crash between the file and marker exchanges may
+leave a valid candidate whose marker does not match; it remains
+read-only, with the previous bytes preserved. This is not unrestricted
+multi-application concurrent editing or automatic crash recovery.
+
+### Genuine iTunes oracle
+
+A 24-track disposable synthetic silent library had five operations:
+create a transient three-occurrence list, rename an existing six-occurrence
+list, reorder its six exact occurrence positions with a repeated track,
+edit one track's title/artist/album artist/album/composer/genre/comment/
+rating/play count/year/track number/count/disc number/count, then remove
+the transient playlist. Wapititune's independently parsed read-back and
+genuine legacy iTunes **12.10.11.2** exported XML had 24/24 matching
+track persistent IDs and identical library persistent ID. All 20 checked
+track fields (title, artist, album, album artist, genre, composer, comment,
+kind, size, duration, year, track number/count, disc number/count,
+play count, rating, bitrate, sample rate and location) matched exactly.
+The renamed list's persistent ID and all six ordered/repeated occurrences
+matched exactly, the removed list was absent, and all 12 common playlists
+matched. Three empty internal system categories were omitted by iTunes'
+XML as observed in prior native references. Original synthetic source
+bytes and previous revision backups were verified. This proves that
+specific generated 12.10.11.2 representation, not arbitrary historical
+versions, Apple hardware synchronization, Apple decoding, or all
+unimplemented metadata fields. No personal media was accessed or played.
+
+Native Qt runtime smoke (`ROCKDOCK_QT_CAPTURE_MODE=native-itl-edit` on
+six local synthetic silent files): create an explicit editable copy,
+create a playlist, append A/B/A/C, move and remove one exact repeated
+occurrence, rename while retaining playlist PID, update title/artist/album/
+rating, remove the test list, and create a six-track local recommendation
+playlist. The actual Qt launcher completed successfully with every
+original media and library SHA-256 unchanged. The derived index is
+read-only; the new list persists in the binary ITL. No physical playback,
+online recommendation request or actual device connection was performed.
+
+### Owned ITL warm-open optimization
+
+An owned ITL was being decompressed/projected twice solely to decide
+whether to enable editing, after the disposable index had already read
+and hashed the actual source. The UI capability hint now compares the
+small bounded owner marker to the freshly read source SHA and library
+persistent ID. Every actual editing transaction still re-reads and validates
+the source, ownership marker, expected hash, complete projected graph and
+requested changes; the capability hint never authorizes a write.
+
+Actual native Qt first-populated-frame warm-cache A/B with the same
+40,000-track fabricated independent owned ITL, identical derived index key
+and file SHA-256: before 4,383.88 / 4,590.66 / 4,410.95 ms (median
+4,410.95 ms); after 524.37 / 1,127.43 / 1,557.91 ms (median 1,127.43 ms).
+These are initialization-to-first-frame debug measurements, about 74.4%
+lower median with variability in the after samples. No physical audio,
+media scan or cold-disk claim. Both source and owned ITL SHA-256 unchanged.
+The index remains disposable/read-only. Native playlist edits also read
+only their selected playlist projection rather than exporting the full
+40,000-track cache to discover its previous membership.

@@ -89,7 +89,7 @@ fn devices() -> Result<Vec<String>, String> {
     parse_list(&command(ID, &["--list"])?)
 }
 fn fingerprint(udid: &str) -> String {
-    format!("{:x}", Sha256::digest(udid.as_bytes()))
+    format!("{:x}", Sha256::digest(udid.to_ascii_lowercase().as_bytes()))
 }
 pub fn discover() -> Value {
     match devices() {
@@ -115,6 +115,34 @@ fn parse_information(text: &str, key: &str) -> Result<String, String> {
     }
     Ok(text.to_owned())
 }
+/// Product type/OS is an observation, never permission or compatibility.
+fn model_gate(product: &str, os: &str) -> Value {
+    let family = if product.starts_with("iPod") {
+        "iPod touch"
+    } else if product.starts_with("iPad") {
+        "iPad"
+    } else if product.starts_with("iPhone") {
+        "iPhone"
+    } else {
+        "Appareil inconnu"
+    };
+    let version: Option<Vec<u16>> = os.split('.').map(|part| part.parse::<u16>().ok()).collect();
+    let major = version
+        .as_ref()
+        .filter(|v| (1..=4).contains(&v.len()))
+        .and_then(|v| v.first())
+        .copied();
+    // Exact target pair only as a test priority (not write eligibility).
+    let target = match (product, major) {
+        ("iPod9,1", Some(15)) => "target_ipod_touch_ios15_unverified",
+        (_, Some(26)) if family != "Appareil inconnu" => "new_ios_schema_unverified",
+        (_, Some(_)) if family != "Appareil inconnu" => "other_model_or_os_unverified",
+        _ => "unknown_model_or_version",
+    };
+    json!({"product_family":family,"test_gate":target,"hardware_verified":false,"pairing_allowed":false,
+        "native_catalog_acquisition_supported":false,"native_sync_enabled":false,"write_enabled":false})
+}
+
 /// Only after an explicit user click. A refreshed USB list must still match
 /// the selected fingerprint. Calls --simple, avoiding the default auto-pair.
 pub fn inspect_model(selected: &str) -> Result<Value, String> {
@@ -131,13 +159,41 @@ pub fn inspect_model(selected: &str) -> Result<Value, String> {
         &command(INFO, &["--simple", "--udid", id, "--key", "ProductVersion"])?,
         "Version",
     )?;
-    Ok(
-        json!({"product_type":product,"os_version":os,"connection":"USB","pairing":false,"sync_enabled":false}),
-    )
+    let mut result = model_gate(&product, &os);
+    result["product_type"] = json!(product);
+    result["os_version"] = json!(os);
+    result["connection"] = json!("USB");
+    result["pairing"] = json!(false);
+    result["sync_enabled"] = json!(false);
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_version_gate_never_certifies_physical_sync() {
+        for (product, os, expected) in [
+            ("iPod9,1", "15.8.2", "target_ipod_touch_ios15_unverified"),
+            ("iPod9,1", "16.0", "other_model_or_os_unverified"),
+            ("iPod1,1", "3.1.3", "other_model_or_os_unverified"),
+            ("iPad13,1", "26.1", "new_ios_schema_unverified"),
+            ("iPhone17,2", "26.1", "new_ios_schema_unverified"),
+            ("iPhone17,2", "abc", "unknown_model_or_version"),
+            ("Other", "26.1", "unknown_model_or_version"),
+        ] {
+            let report = model_gate(product, os);
+            assert_eq!(report["test_gate"], expected);
+            for key in [
+                "hardware_verified",
+                "pairing_allowed",
+                "native_catalog_acquisition_supported",
+                "native_sync_enabled",
+                "write_enabled",
+            ] {
+                assert_eq!(report[key], false);
+            }
+        }
+    }
     #[test]
     fn list_is_strict_dedup_and_no_serial_in_report() {
         let old = "0123456789abcdef0123456789abcdef01234567";
@@ -148,6 +204,7 @@ mod tests {
         assert!(parse_list("../private").is_err());
         assert!(parse_list("").unwrap().is_empty());
         assert_ne!(fingerprint(old), old);
+        assert_eq!(fingerprint(old), fingerprint(&old.to_ascii_uppercase()));
         assert_eq!(fingerprint(old).len(), 64);
         assert!(parse_information("iPod9,1", "model").is_ok());
         assert!(parse_information("15.8.2", "os").is_ok());

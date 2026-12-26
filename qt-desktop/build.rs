@@ -10,13 +10,13 @@ fn main() {
     let kde_lib= ["/usr/lib/libKF6WindowSystem.so","/usr/lib64/libKF6WindowSystem.so","/usr/lib/x86_64-linux-gnu/libKF6WindowSystem.so"]
         .iter().any(|p|std::path::Path::new(p).is_file());
     let native_shadow=std::env::var("WAPITITUNE_KDE_SHADOW").as_deref()!=Ok("0")&&kde_include.join("KWindowShadow").is_file()&&kde_lib;
-    let builder=CxxQtBuilder::new_qml_module(QmlModule::new("life.rockdock.desktop").qml_file("qml/main.qml").qml_file("qml/GlobalMenuBridge.qml"))
+    let builder=CxxQtBuilder::new_qml_module(QmlModule::new("life.rockdock.desktop").qml_file("qml/main.qml").qml_file("qml/GlobalMenuBridge.qml").qml_file("qml/AndroidSync.qml").qml_file("qml/CdImport.qml"))
         .qt_module("Network")
         .qt_module("DBus")
         .qt_module("Quick")
         .qrc("assets/wapititune.qrc")
         .include_dir("src")
-        .files(["src/backend.rs"]);
+        .files(["src/backend.rs","src/android_backend.rs","src/cd_backend.rs"]);
     let builder=if native_shadow{
         println!("cargo:rustc-link-lib=KF6WindowSystem");
         // Extend the C++ compilation only with the optional public header.

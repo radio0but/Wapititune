@@ -226,7 +226,12 @@ fn has_search_text(db:&Db)->Result<bool,String>{
 
 fn ensure_search_indexes(db:&Db)->Result<(),String>{
     db.exec(r#"CREATE INDEX IF NOT EXISTS tracks_reference_order ON tracks((CASE WHEN substr(sort_artist,1,1) GLOB '[0-9]' THEN 1 ELSE 0 END),sort_artist,sort_album,CAST(COALESCE(json_extract(raw,'$."Disc Number"'),'') AS INTEGER),CAST(COALESCE(json_extract(raw,'$."Track Number"'),'') AS INTEGER),sort_title,track_id)"#)?;
-    db.exec("CREATE INDEX IF NOT EXISTS tracks_title_order ON tracks(sort_title,track_id)")
+    db.exec("CREATE INDEX IF NOT EXISTS tracks_title_order ON tracks(sort_title,track_id)")?;
+    // Album identity is a pair (title, album artist, falling back to artist).
+    // This expression index avoids reparsing all raw JSON twice per facet page.
+    // Fresh derived caches and explicit optimize_catalog_search only; legacy
+    // read-only catalogs retain their original schema and use the same query.
+    db.exec(r#"CREATE INDEX IF NOT EXISTS tracks_album_group ON tracks(album,COALESCE(NULLIF(json_extract(raw,'$."Album Artist"'),''),artist),track_id)"#)
 }
 /// Explicit metadata-only upgrade for older RockDock catalogs. The source
 /// media, imported XML/ITL, identifiers and playlist records are untouched.
@@ -907,6 +912,13 @@ fn display_row(row: &[String], ordered: bool) -> Value {
         "date_added":raw.get("Date Added").and_then(|v|v.get("value").or(Some(v))),
         "last_played":raw.get("Play Date UTC").and_then(|v|v.get("value").or(Some(v))),
         "kind":raw.get("Kind"),"size":raw.get("Size"),"bit_rate":raw.get("Bit Rate"),"sample_rate":raw.get("Sample Rate")});
+    let (category,evidence)=crate::media_categories::category(&raw);
+    value["media_category"]=json!(category);value["media_category_evidence"]=json!(evidence);
+    value["media_protected"]=json!(crate::media_categories::protected(&raw));
+    value["show"]=json!(raw.get("Series").or_else(||raw.get("Show")));value["episode_id"]=json!(raw.get("Episode").or_else(||raw.get("Episode ID")));
+    value["season"]=json!(raw.get("Season"));value["episode_number"]=json!(raw.get("Episode Order").or_else(||raw.get("Episode Number")));
+    value["description"]=json!(raw.get("Description"));
+    value["video_width"]=json!(raw.get("Video Width"));value["video_height"]=json!(raw.get("Video Height"));
     if ordered {
         value["position"] = json!(row[6]);
     }
@@ -925,18 +937,46 @@ pub fn media_uri(path: &Path, track_id: &str) -> Result<String, String> {
         .and_then(|r| r.first())
         .ok_or("Track not found")?;
     let meta: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    media_uri_from_record(&meta)
+}
+fn media_uri_from_record(meta:&Value)->Result<String,String>{
     let uri = meta
         .get("Location")
         .and_then(Value::as_str)
         .ok_or("No local media path")?;
     let local = decode_local_file_uri(uri)?;
     if !local.is_file() {
-        return Err("Local audio file unavailable".into());
+        return Err("Local media file unavailable".into());
     }
     // Qt/FFmpeg backends treat file://localhost differently on some
     // systems. Canonicalize the URI's local authority to empty, retaining
     // the encoded absolute Linux path.
     Ok(uri.replacen("file://localhost/", "file:///", 1))
+}
+/// Playback and external book viewing operate only on selected local regular
+/// references. Protected indications are refused rather than circumvented.
+fn access_media_record(path:&Path,track_id:&str)->Result<Value,String>{
+    let db=Db::open(path,1)?;verify_catalog(&db)?;
+    let rows=db.prepare(&format!("SELECT raw FROM tracks t WHERE track_id=? AND {}",active_clause(&db,"t.track_id")?))?.run(&[track_id],1)?;
+    let raw:Value=serde_json::from_str(rows.first().and_then(|r|r.first()).ok_or("Track not found")?).map_err(|e|e.to_string())?;
+    if crate::media_categories::protected(&raw){return Err("Protected media: playback and opening not supported".into())}
+    Ok(raw)
+}
+pub fn playable_media_uri(path:&Path,track_id:&str)->Result<String,String>{
+    let raw=access_media_record(path,track_id)?;
+    if crate::media_categories::category(&raw).0=="books"{return Err("Use Open Book for a selected local document".into())}
+    media_uri_from_record(&raw)
+}
+pub fn readable_book_uri(path:&Path,track_id:&str)->Result<String,String>{
+    let raw=access_media_record(path,track_id)?;
+    if crate::media_categories::category(&raw).0!="books"{return Err("Not a book reference".into())}
+    let uri=media_uri_from_record(&raw)?;
+    let local=decode_local_file_uri(&uri)?;
+    let meta=fs::symlink_metadata(&local).map_err(|e|e.to_string())?;
+    if !meta.file_type().is_file()||meta.file_type().is_symlink()||local.canonicalize().ok().as_deref()!=Some(&local){return Err("Local regular file path required; links are not followed".into())}
+    if !local.extension().is_some_and(|e|e.eq_ignore_ascii_case("pdf")||e.eq_ignore_ascii_case("epub")){return Err("Only local PDF and EPUB documents can be opened".into())}
+    crate::media_categories::validate_book_signature(&local)?;
+    Ok(uri)
 }
 /// For the explicit "open containing folder" action, resolve exactly one
 /// selected local regular reference. Do not launch an explorer here.
@@ -1193,6 +1233,13 @@ fn imported_items(raw:&Value)->Result<Vec<Value>,String>{
 }
 fn imported_track_ids(raw:&Value)->Result<Vec<String>,String>{
     Ok(imported_items(raw)?.iter().map(|item|number(item,"Track ID")).collect())
+}
+/// Read just the imported playlist projection for a native ITL operation;
+/// don't reconstruct every track in a large disposable catalogue.
+pub fn imported_playlist_snapshot(path:&Path,ordinal:usize)->Result<Value,String>{
+    let db=Db::open(path,1)?;verify_catalog(&db)?;
+    if ordinal>=LOCAL_PLAYLIST_OFFSET{return Err("Not an imported playlist".into())}
+    Ok(imported_baseline(&db,ordinal)?.raw)
 }
 pub fn playlist_editable(path:&Path,ordinal:usize)->Result<bool,String>{
     let db=Db::open(path,1)?;
@@ -2361,6 +2408,7 @@ fn track_selection(
             "albums" => ("t.album".into(), ALBUM_ARTIST_SQL.into()),
             "genres" => (raw_col("Genre"), "''".into()),
             "composers" => (raw_col("Composer"), "''".into()),
+            "media" if crate::media_categories::CATEGORIES.contains(&key) => (crate::media_categories::sql_expression(), "''".into()),
             _ => return Err("Invalid facet".into()),
         };
         where_terms.push(format!("({f})=? AND ({s})=?"));
@@ -3200,4 +3248,68 @@ pub fn refresh_recommendation_playlist(path:&Path,ordinal:usize,expected_revisio
     local_write(&db,id,&p)?;
     put_recommendation_info(&db,id,&report.seed_id,&report.source,report.limit)?;
     db.exec("COMMIT")
+}
+
+#[cfg(test)]
+mod album_index_tests {
+    use super::*;
+    #[test]
+    fn indexed_album_facets_match_legacy_read_only_catalog() {
+        let d=std::env::temp_dir().join(format!("wapititune-album-index-{}",std::process::id()));
+        fs::create_dir(&d).unwrap();
+        let path=d.join("catalog.sqlite");
+        let lib=json!({"Tracks":{
+            "1":{"Track ID":1,"Artist":"Solo Z","Album Artist":"Collectif É","Album":"Compilation","Name":"Lune"},
+            "2":{"Track ID":2,"Artist":"Solo A","Album Artist":"Collectif É","Album":"Compilation","Name":"Écho"},
+            "3":{"Track ID":3,"Artist":"Étoile","Album Artist":"","Album":"Compilation","Name":"Nuit"},
+            "4":{"Track ID":4,"Artist":"Étoile","Album":"Compilation","Name":"Jour"},
+            "5":{"Track ID":5,"Name":"Inconnu"},
+            "6":{"Track ID":6,"Artist":"Zed","Album":"À venir","Name":"Soleil"},
+            "7":{"Track ID":7,"Artist":"Zed","Album":"Alpha","Name":"Soleil"}
+        }});
+        build_catalog(&lib,&path).unwrap();
+        let db=Db::open(&path,1).unwrap();
+        let plan=db.prepare(&format!("EXPLAIN QUERY PLAN SELECT album,{ALBUM_ARTIST_SQL},COUNT(*),MIN(track_id) FROM tracks t GROUP BY album,{ALBUM_ARTIST_SQL}")).unwrap().run(&[],4).unwrap();
+        assert!(plan.iter().any(|row|row[3].contains("tracks_album_group")),"{plan:?}");
+        drop(db);
+        let indexed=facets(&path,"albums",100,0,"").unwrap();
+        let pages=(facets(&path,"albums",2,2,"").unwrap(),facets(&path,"albums",2,500,"").unwrap(),facets(&path,"albums",100,0,"écho").unwrap());
+        assert_eq!(indexed["count"],5);
+        assert!(indexed["rows"].as_array().unwrap().iter().any(|v|v["name"]=="Inconnu"&&v["count"]=="1"));
+        assert!(indexed["rows"].as_array().unwrap().iter().any(|v|v["secondary"]=="Collectif É"&&v["count"]=="2"));
+        assert!(indexed["rows"].as_array().unwrap().iter().any(|v|v["secondary"]=="Étoile"&&v["count"]=="2"));
+        let db=Db::open(&path,2).unwrap();db.exec("DROP INDEX tracks_album_group").unwrap();drop(db);
+        let old_bytes=fs::read(&path).unwrap();
+        assert_eq!(indexed,facets(&path,"albums",100,0,"").unwrap());
+        assert_eq!(pages,(facets(&path,"albums",2,2,"").unwrap(),facets(&path,"albums",2,500,"").unwrap(),facets(&path,"albums",100,0,"écho").unwrap()));
+        assert_eq!(old_bytes,fs::read(&path).unwrap());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    #[ignore="synthetic exact app album browse benchmark"]
+    fn benchmark_album_group_index() {
+        let d=std::env::temp_dir().join(format!("wapititune-album-bench-{}",std::process::id()));
+        fs::create_dir(&d).unwrap();let path=d.join("catalog.sqlite");
+        let mut tracks=serde_json::Map::new();
+        for i in 1..=40_000u64{
+            tracks.insert(i.to_string(),json!({"Track ID":i,"Name":format!("Fictional title {i}"),"Artist":format!("Artist {}",i%500),"Album":format!("Album {:04}",i%5000),"Album Artist":if i%2==1{format!("Artist {}",i%500)}else{String::new()},"Comments":"F".repeat(400)}));
+        }
+        build_catalog(&json!({"Tracks":tracks}),&path).unwrap();
+        let measure=||{
+            let expected=facets(&path,"albums",100,100,"").unwrap();let mut times=Vec::new();
+            for _ in 0..9{
+                let t=std::time::Instant::now();let actual=facets(&path,"albums",100,100,"").unwrap();times.push(t.elapsed().as_secs_f64()*1000.0);
+                assert_eq!(actual,expected);
+            }
+            times.sort_by(f64::total_cmp);(times[4],expected)
+        };
+        let (indexed,a)=measure();
+        let db=Db::open(&path,2).unwrap();db.exec("DROP INDEX tracks_album_group").unwrap();drop(db);
+        let (baseline,b)=measure();assert_eq!(a,b);
+        let db=Db::open(&path,2).unwrap();let t=std::time::Instant::now();ensure_search_indexes(&db).unwrap();let build=t.elapsed().as_secs_f64()*1000.0;drop(db);
+        let (rebuilt,c)=measure();assert_eq!(a,c);
+        println!("40k warm actual facets: baseline {baseline:.3} ms, indexed {indexed:.3} ms, rebuilt {rebuilt:.3} ms; index build {build:.3} ms");
+        fs::remove_dir_all(d).unwrap();
+    }
 }

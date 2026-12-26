@@ -1,0 +1,48 @@
+Première ouverture Wapititune — essai privé sous Linux
+
+1. Conserver Windows/iTunes et la VM fonctionnels. Débrancher les appareils
+   Apple. Avec l'accord du propriétaire, fermer iTunes et copier le dossier
+   iTunes complet (ITL, XML, .itdb, Album Artwork et Previous iTunes Libraries).
+   Sauvegarder aussi les médias référencés; vérifier qu'un échantillon s'ouvre.
+   Garder les originaux intacts et une copie de travail indépendante. Exporter
+   la bibliothèque XML dans iTunes pour comparer les métadonnées et compter
+   les listes. Conserver un second iPod intact comme référence éventuelle.
+2. Extraire le paquet dans un dossier neuf. Dans le terminal de ce dossier :
+     sha256sum -c SHA256SUMS
+     ./Wapititune --check-runtime
+   Si des dépendances ou une version Qt diffèrent, arrêter et faire recompiler
+   avec les Qt/SDK natifs de cet environnement; ne pas forcer de mise à jour
+   partielle du système. Le paquet n'embarque ni Qt, ni glibc, ni les autres
+   bibliothèques système. Copier celles de CachyOS n'est pas un contournement
+   sûr : certaines exigent un glibc plus récent et des instructions CPU x86-64-v3.
+   Si les outils de développement natifs sont déjà présents, utiliser :
+     ./rebuild-native --check
+     ./rebuild-native --build Nouveau-Wapititune
+   Le script vérifie les dépendances hors ligne et compile dans un nouveau
+   dossier indépendant, avec un seul travail de compilation à la fois. Il
+   n'installe aucun paquet et ne modifie aucune bibliothèque musicale.
+   Si le prévol signale Rust/SDK absent ou une résolution impossible, arrêter.
+   Le code exact et les deux lockfiles restent disponibles pour une compilation
+   assistée. Un téléchargement Cargo ultérieur (`cargo fetch --locked` dans les
+   deux répertoires source) ne doit être fait qu'avec accord et sans modifier les
+   lockfiles. Ne pas effectuer de mise à jour partielle de Manjaro.
+3. Démarrer avec le chemin de la copie de travail, ou choisir le dossier :
+     ./Wapititune --choose-library
+   Bibliothèque iTunes historique : ouvrir directement sa COPIE en lecture
+   seule; l'ITL original de 2008 reste intact. Une nouvelle bibliothèque
+   Wapititune éditable, créée dans un dossier indépendant, est une étape
+   distincte; ne pas la confondre avec l'ouverture de la copie iTunes. Les
+   fonctions d'édition ITL restent limitées aux formats réellement validés.
+   Utiliser le mode références et l'association explicite des chemins Windows
+   aux chemins Linux déjà accessibles; ne pas réorganiser les originaux.
+   Vérifier la quantité, métadonnées, pochettes, dossiers de listes, ordre,
+   répétitions et identités persistantes; comparer l'XML correspondant. Un
+   import ITL historique de 2008 n'est pas garanti : conserver l'XML disponible.
+4. Ne pas autoriser de transfert USB ou modification système dans cette première
+   séance. L'inventaire en lecture seule des appareils nécessite une session
+   séparée, accord du propriétaire, modèle/firmware et sauvegarde vérifiée.
+   Ne jamais choisir Effacer et synchroniser / Remove and Sync, ne jamais
+   restaurer ou mettre à jour iOS pendant ces essais. Une sauvegarde iOS ne
+   remplace pas la sauvegarde des fichiers de musique synchronisés.
+5. Conserver la VM tant que le transfert réel iPad → Linux → iPod, avec listes
+   exactes et restauration démontrée, n'est pas validé sur ses appareils.

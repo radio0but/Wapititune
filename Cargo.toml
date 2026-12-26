@@ -22,6 +22,13 @@ strip = "symbols"
 
 [features]
 gtk4 = ["dep:gtk4"]
+trusted-afc-lab = []
 
 [dev-dependencies]
 flate2 = "=1.1.11"
+
+# Optional laboratory helper only; default app remains free of these
+# system-library dependencies and cannot capture from a physical device.
+[[example]]
+name = "trusted_afc_capture"
+required-features = ["trusted-afc-lab"]
