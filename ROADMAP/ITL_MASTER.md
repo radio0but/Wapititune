@@ -54,6 +54,133 @@ source-byte preservation. This is not production ITL creation, broad
 format support or a device-sync test. Do not open experimental output in
 a real library. Keep the original and backups.
 
+## Independent constructor exploration, 26 December 2026
+
+A genuine isolated iTunes instance imported two fabricated silent files,
+producing native zero/one/two-track record-graph references. The one-track
+library had one album/artist and 14 built-in playlists; the two-track
+library retained one album/artist. No source media was copied into this
+repository. An entirely synthesized two-track ITL (new library, album,
+artist, track, playlist and occurrence persistent identities, A–B–A)
+was accepted by our parser but **rejected as damaged by genuine iTunes**.
+A minimal synthetic empty envelope passed the parser but genuine iTunes
+also rejected it as damaged, confirming the independent constructor
+failure precedes track insertion. Mandatory system playlist/ancillary-record
+semantics require further tests; do not take parser self-consistency as
+proof of Apple interoperability.
+
+A separate identity-control copy was derived from the genuine two-track
+synthetic reference, replacing all 25 known persistent identities with
+new unique ones while preserving its opaque required record graph.
+True iTunes accepted the resulting library, displayed both silent-track
+metadata records, and saved its own newly created one-item playlist,
+preserving the new library identity and producing 15 ITL playlists.
+Wapititune read that saved binary, appended the other track using the
+version-gated Rust laboratory function, and true iTunes reopened the
+result showing both tracks in order A, B. This is a genuine two-way
+playlist-edit cycle on the **seed-derived** laboratory control, not a
+clean constructor or permission to use/distribute a genuine seed.
+No seed/reference file is shipped.
+
+Two controlled empty-library bisections then succeeded independently:
+replacing only native section 12 (synthesized mhgh library-info fields)
+or only native section 21 (empty synthesized auxiliary list) was accepted
+by genuine iTunes. This narrows the clean-constructor failure to
+other sections/header/default system-playlist structure or their
+cross-references. It does not prove that replacing both together works.
+
+Priority shifted to practical direct reading of a real existing ITL.
+Wapititune now offers a private read-only hash-keyed derived index for
+opening source ITL files/folders without scanning music. A genuine 19-track
+and synthetic 40k input opened in native Qt with successful A–B–A playlist
+selection and read-only mutation guards, source SHA unchanged. Cached
+reopening is based on the source hash and explicit mapping, not a stale
+standalone catalog. The current native writer remains laboratory-only.
+
+Further narrow laboratory progress: genuine iTunes accepted a variable-
+length synthetic existing-track title/path rewrite and, separately, a new
+third synthetic track inserted into a genuine two-track reference graph.
+Earlier attempts incorrectly zeroed mhoh metadata intern identifiers;
+preserving the native header tail, using the existing artist/album/kind
+intern IDs and assigning a new title intern ID (3) resolved the rejection.
+Genuine iTunes Songs displayed all three tracks with their expected
+metadata/durations. This is not yet integrated into a production writer,
+nor does it constitute a fully independent library constructor.
+
+## Library location and hierarchy
+
+For a newly created native library, propose `XDG_MUSIC_DIR/Wapititune`
+using the actual localized user-dirs value, with management files only
+unless the user explicitly chooses media copying. Reference already
+existing media in place (including separately used media stores) by
+default. Existing iTunes folders on local/external/mounted drives should
+open in their existing location. Keep ITL, optional XML, Album Artwork,
+Previous iTunes Libraries, Extras/Genius and preference/state records
+distinct from optional iTunes Media/iTunes Music and its artist/album/
+track hierarchy. Playlists are logical ITL data, not filesystem folders;
+do not move, duplicate or erase source media. Unknown files/cache formats
+must be preserved, not rewritten. Symlinks and ambiguous candidate ITLs
+require explicit resolution. The read-only hierarchy inspector and
+localized default-path proposal work on fabricated and genuine isolated
+folder structures. They do not create/load a production ITL.
+
+Interoperability gate: independently create a Wapititune ITL, open it in
+genuine iTunes, edit and save the playlist/metadata there, reopen in
+Wapititune, edit again, and repeat with real binary and XML comparisons.
+Check persistent identities, occurrences, order, path mapping, opaque
+records and rollback/crash behavior in all supported versions. Unknown
+versions remain fail-closed. The successful narrow append experiment is
+not yet this complete two-way gate.
+
+## Native media capabilities versus interoperability
+
+Wapititune should support Linux-native audio formats beyond iTunes
+(e.g. FLAC, Ogg Vorbis/Opus, ALAC, MP3/AAC, WAV, and other tested formats).
+Future dedicated passes should cover video/container/codec and book/
+audiobook workflows, with explicit capability matrices. A playable native
+Linux format is not necessarily importable or playable in legacy iTunes
+or a specific Apple device. Preserve original paths and unsupported
+references, mark them clearly, and never silently transcode, omit, copy,
+rename or delete media to force compatibility. If an explicit derivative
+conversion is ever requested, preserve the original and validate the
+target codec/device before use. ITL metadata interoperability, native
+local playback, and physical-device sync are three separate acceptance
+gates.
+
+## FLAC reference experiment (not codec support)
+
+An independent fabricated silent FLAC was used in the isolated iTunes
+12.10.11.2 test. Adding a third fully reconstructed FLAC track record
+passed our parser but genuine iTunes rejected that ITL as damaged.
+Matched full-record replacement trials with both MP3 and FLAC also
+failed, so those failures cannot be attributed specifically to FLAC.
+
+A much narrower exact-length edit preserved the original record shape,
+all IDs/counts and playlist graph. Genuine iTunes accepted both an MP3
+filename-only control and a FLAC variant containing the real fabricated
+FLAC path and FLAC kind/four-character metadata. Both tracks remained
+visible, and native iTunes Export Library retained the FLAC URI and
+`Kind=FLAC audio file`. However the unchanged second MP3's XML Kind was
+also reported as FLAC despite retaining its MP3 URI. This exposes a
+shared type/kind mapping or other metadata coupling still to resolve.
+The minimal experiment does not prove a valid mixed-format constructor,
+complete metadata fidelity, FLAC decoding/playback or Apple-device sync;
+no audio playback was attempted. All files were disposable laboratory
+copies. Preserve unsupported references and media untouched; production
+writing remains disabled.
+
+Native mixed-media follow-up: genuine iTunes-created MP3, AAC and ALAC
+records use distinct interned Kind identifiers in the subtype-6 mhoh
+record's 24-byte common header, at offset 16: 1 for both MP3s, 2 for
+AAC, 3 for ALAC. This explains why the earlier FLAC experiment reused
+the MP3 kind identifier and mislabeled an unrelated MP3 on re-export.
+Changing the separate mith offset80 candidate alone did not resolve
+it (AAC stayed correct; MP3 remained mislabeled). Independently assigning
+a fresh valid FLAC kind identity is a future bounded test; do not infer
+decoder support. The father workflow does not depend on legacy iTunes
+decoding FLAC; focus direct metadata opening and separately support
+native Linux playback.
+
 ## Design and release gates
 
 1. Clean constructor: implement a tested version-specific record graph

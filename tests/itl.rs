@@ -401,3 +401,30 @@ fn experimental_1210_append_preserves_raw_shape_and_ids(){
     let mut old=itl_rs::ItlFile::from_bytes(&fixture()).unwrap();
     assert!(old.append_1210_occurrence_experimental(0x222,42,0x7777).is_err());
 }
+
+#[test]
+fn direct_itl_index_reuses_fingerprint_and_never_edits_source(){
+    use std::{sync::atomic::AtomicBool,os::unix::fs::PermissionsExt};
+    let d=std::env::temp_dir().join(format!("wapititune-direct-test-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let src=d.join("iTunes Library.itl");let cache=d.join("private-cache");
+    let data=fixture_1210();fs::write(&src,&data).unwrap();
+    let cancel=AtomicBool::new(false);
+    let rule=rockdock::media_map::Rule{source:"C:/Music".into(),destination:"/mnt/test-music".into()};
+    let a=rockdock::itl::direct_index(&d,&cache,&[rule.clone()],&cancel).unwrap();
+    assert_eq!(a["cache_hit"],false);assert_eq!(a["mapped"],3);
+    let b=rockdock::itl::direct_index(&src,&cache,&[rule],&cancel).unwrap();
+    assert_eq!(b["cache_hit"],true);assert_eq!(a["catalog"],b["catalog"]);
+    let db=std::path::Path::new(b["catalog"].as_str().unwrap());
+    assert_eq!(fs::metadata(db).unwrap().permissions().mode()&0o777,0o400);
+    let query=rockdock::catalog::page(db,100,0,"").unwrap();assert_eq!(query["library_count"],3);
+    let c=rockdock::itl::direct_index(&src,&cache,&[],&cancel).unwrap();
+    assert_eq!(c["cache_hit"],false);assert_ne!(a["catalog"],c["catalog"]);
+    assert_eq!(fs::read(&src).unwrap(),data);
+    fs::set_permissions(db,fs::Permissions::from_mode(0o600)).unwrap();
+    let original_rule=rockdock::media_map::Rule{source:"C:/Music".into(),destination:"/mnt/test-music".into()};
+    assert!(rockdock::itl::direct_index(&src,&cache,&[original_rule],&cancel).is_err());
+    let mut invalid=data.clone();invalid[17]=b'9';fs::write(&src,&invalid).unwrap();
+    assert!(rockdock::itl::direct_index(&src,&cache,&[],&cancel).is_err());
+    fs::remove_dir_all(d).unwrap();
+}

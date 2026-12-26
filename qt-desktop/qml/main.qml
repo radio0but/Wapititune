@@ -894,8 +894,23 @@ ApplicationWindow {
     property bool selectionExplicit:false
     property int selectionAnchor:-1
     onSelectedTrackIdsChanged:if(!root.synchronizingSelection){root.selectedOccurrenceKeys=[];root.selectionExplicit=false}
+    property bool directFirstData:false
+    property bool directFirstFrame:false
+    Connections{
+        target:root
+        function onFrameSwapped(){
+            if(backend.smokeCaptureMode.indexOf("direct-itl")===0&&root.trackRows.length&&!root.directFirstFrame){
+                root.directFirstFrame=true
+                backend.smokeLog("Direct ITL first rendered frame: "+backend.smokeMonotonicMs().toFixed(2)+" ms since backend initialization")
+            }
+        }
+    }
     onTrackRowsChanged:{
         root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionAnchor=-1;root.selectionExplicit=false
+        if(backend.smokeCaptureMode.indexOf("direct-itl")===0&&root.trackRows.length&&!root.directFirstData){
+            root.directFirstData=true
+            backend.smokeLog("Direct ITL first page data: "+backend.smokeMonotonicMs().toFixed(2)+" ms since backend initialization")
+        }
         if((backend.smokeCaptureMode==="large-library"||backend.smokeCaptureMode==="large-library-optimize"||backend.smokeCaptureMode==="large-library-page400")&&root.trackRows.length&&!largeLibrarySmoke.firstReady){
             largeLibrarySmoke.firstReady=true;backend.smokeLog("First page data ready: "+backend.smokeMonotonicMs().toFixed(2)+" ms since backend initialization")
         }
@@ -1871,6 +1886,21 @@ ApplicationWindow {
         running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
+            if(backend.smokeCaptureMode.indexOf("direct-itl")===0){
+                if(!backend.directReadonly||!backend.experimentalItl||backend.localEditable||root.trackRows.length<2||backend.appendDroppedPaths("[]")||backend.editTrackInfo('["1"]','{"Name":"must not write"}')){Qt.exit(241);return}
+                if(backend.smokeCaptureMode==="direct-itl-mapped"){
+                    const raw=JSON.parse(backend.trackInfo(String(root.trackRows[0].track_id)))
+                    if(!String(raw.Location||"").includes("/mnt/fictional/")){Qt.exit(242);return}
+                }
+                const ordinary=root.playlistRows.find(p=>!p.system&&!p.folder&&!p.smart)
+                if(!ordinary){Qt.exit(243);return}
+                root.openPlaylist(Number(ordinary.ordinal),ordinary.name)
+                if(backend.localEditable||root.trackRows.length<2){Qt.exit(244);return}
+                if(backend.smokeCaptureMode!=="direct-itl-real"&&
+                   (root.trackRows.length<3||String(root.trackRows[0].track_id)!==String(root.trackRows[2].track_id)||String(root.trackRows[0].track_id)===String(root.trackRows[1].track_id))){Qt.exit(245);return}
+                backend.smokeLog("Direct ITL read-only playlist selection and repeated item order; rows="+root.trackRows.length)
+                Qt.callLater(function(){root.endSmoke()});return
+            }
             if(backend.smokeCaptureMode==="external-drop"){
                 if(root.externalDropSmokeStarted)return
                 root.externalDropSmokeStarted=true
@@ -3009,6 +3039,16 @@ ApplicationWindow {
         id:libraryChooser;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(445,root.height-35)
         title:"Choisir une bibliothèque"
         onRejected:backend.dismissLibraryChooser()
+        onOpened:{
+            if(backend.smokeCaptureMode==="direct-itl-mapped"&&backend.smokeCapture.length){
+                backend.smokeLog("Direct mapping smoke: chooser visible")
+                Qt.callLater(function(){
+                    root.directItlSource=backend.smokeFolderChoice()
+                    libraryChooser.close()
+                    directItlOptions.open()
+                })
+            }
+        }
         ColumnLayout{
             anchors.fill:parent;spacing:8
             Label{text:"Bibliothèques récentes";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
@@ -3031,7 +3071,8 @@ ApplicationWindow {
                 Button{text:"Créer une bibliothèque vide…";Layout.fillWidth:true;onClicked:{libraryChooser.close();newLibraryDialog.open()}}
                 Button{text:"Importer un dossier…";Layout.fillWidth:true;onClicked:{libraryChooser.close();folderPicker.open()}}
                 Button{text:"Importer XML…";Layout.fillWidth:true;onClicked:{libraryChooser.close();xmlPicker.open()}}
-                Button{text:"Importer une copie ITL…";Layout.fillWidth:true;onClicked:{libraryChooser.close();itlPicker.open()}}
+                Button{text:"Ouvrir ITL directement…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlPicker.open()}}
+                Button{text:"Ouvrir un dossier iTunes…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlFolderPicker.open()}}
                 Button{text:"Annuler";Layout.fillWidth:true;onClicked:{libraryChooser.close();backend.dismissLibraryChooser()}}
             }
             Label{text:"Chaque bibliothèque a son propre catalogue. Les fichiers audio et les bibliothèques d’origine restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
@@ -3055,8 +3096,53 @@ ApplicationWindow {
     FileDialog {
         id: catalogPicker
         title: "Ouvrir une bibliothèque Wapititune"
-        nameFilters: ["Catalogue SQLite (*.sqlite *.db)", "Tous les fichiers (*)"]
+        nameFilters: ["Bibliothèques iTunes / Wapititune (*.itl *.ITL *.sqlite *.db)", "Tous les fichiers (*)"]
         onAccepted: { backend.openCatalog(selectedFile.toString()); root.deviceView = false }
+    }
+    property string directItlSource:""
+    Connections{
+        target:backend
+        function onStatusChanged(){
+            if(backend.smokeCaptureMode==="direct-itl-mapped"&&backend.smokeCapture.length)backend.smokeLog("Direct mapping smoke status: "+backend.status)
+        }
+    }
+    FileDialog{
+        id:directItlPicker
+        title:"Ouvrir un ITL directement (lecture seule)"
+        nameFilters:["Bibliothèque iTunes (*.itl *.ITL)","Tous les fichiers (*)"]
+        onAccepted:{root.directItlSource=selectedFile.toString();directItlOptions.open()}
+    }
+    FolderDialog{
+        id:directItlFolderPicker
+        title:"Ouvrir un dossier iTunes existant (lecture seule)"
+        onAccepted:{root.directItlSource=selectedFolder.toString();directItlOptions.open()}
+    }
+    Dialog{
+        id:directItlOptions;anchors.centerIn:parent;modal:true;width:Math.min(580,root.width-32)
+        title:"Bibliothèque ITL — consultation directe";standardButtons:Dialog.Ok|Dialog.Cancel
+        ColumnLayout{
+            width:parent.width
+            Label{text:"Le fichier ITL reste intact. Un index local temporaire et réutilisable accélère les recherches. Aucune musique n’est copiée ni analysée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Association facultative de chemins Windows vers le disque Linux monté. Laissez les deux champs vides pour consulter seulement les métadonnées.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextField{id:directOld;placeholderText:"Ex. C:/Music";Layout.fillWidth:true}
+            TextField{id:directNew;placeholderText:"Ex. /mnt/music";Layout.fillWidth:true}
+        }
+        onOpened:{
+            directOld.text="";directNew.text=""
+            if(backend.smokeCaptureMode==="direct-itl-mapped"&&backend.smokeCapture.length){
+                backend.smokeLog("Direct mapping smoke: actual options dialog visible")
+                directOld.text="C:/Music";directNew.text="/mnt/fictional"
+                Qt.callLater(function(){
+                    backend.smokeLog("Direct mapping smoke: accepting options")
+                    const button=directItlOptions.standardButton(Dialog.Ok)
+                    if(button){button.clicked()}else{directItlOptions.accept()}
+                })
+            }
+        }
+        onAccepted:{
+            if(backend.smokeCaptureMode==="direct-itl-mapped")backend.smokeLog("Direct mapping smoke accepted, source="+root.directItlSource+" prefix="+directOld.text+" target="+directNew.text)
+            backend.openItlDirect(root.directItlSource,directOld.text,directNew.text);root.deviceView=false
+        }
     }
     FileDialog {
         id: saveCatalog
@@ -3404,12 +3490,14 @@ ApplicationWindow {
                 Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!backend.busy;onTriggered:folderPicker.open()}
                 Action {text:"Ouvrir une bibliothèque…";enabled:!backend.busy;onTriggered:catalogPicker.open()}
                 Action {text:"Importer une liste / bibliothèque XML…";enabled:!backend.busy;onTriggered:xmlPicker.open()}
+                Action {text:"Ouvrir ITL directement (lecture seule)…";enabled:!backend.busy;onTriggered:directItlPicker.open()}
+                Action {text:"Ouvrir un dossier iTunes existant…";enabled:!backend.busy;onTriggered:directItlFolderPicker.open()}
                 Action {text:"Importer une copie ITL (expérimental)…";enabled:!backend.busy;onTriggered:itlPicker.open()}
                 Action{text:"Afficher les doublons…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("duplicates")}
                 Action{text:"Repérer les références introuvables…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openTriage("locations")}
-                Action{text:"Associer les emplacements des morceaux…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
-                Action {text:"Optimiser la recherche…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:optimizeSearchDialog.open()}
-                Action {text:"Importer une liste de lecture XML…";enabled:backend.catalog.length>0&&!backend.busy;onTriggered:importPlaylistPicker.open()}
+                Action{text:"Associer les emplacements des morceaux…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
+                Action {text:"Optimiser la recherche…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:optimizeSearchDialog.open()}
+                Action {text:"Importer une liste de lecture XML…";enabled:!backend.directReadonly&&backend.catalog.length>0&&!backend.busy;onTriggered:importPlaylistPicker.open()}
                 Action {text:"Exporter la liste de lecture XML…";enabled:backend.selectedOrdinal>=0&&!backend.busy;onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
                 Action {text:"Exporter la bibliothèque XML…";enabled:!backend.busy&&backend.catalog.length>0;onTriggered:saveXml.open()}
                 MenuSeparator {}
@@ -3634,7 +3722,7 @@ ApplicationWindow {
                     Button{text:"Actualiser";visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
                     Button{text:"Lire";visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
                     ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?"Afficher comme morceaux":"Afficher comme liste avec pochettes";onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
-                    Label { visible:backend.experimentalItl;text:"ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE";font.bold:true;color:root.palette.mid }
+                    Label { visible:backend.experimentalItl;text:backend.directReadonly?"ITL DIRECT · LECTURE SEULE":"ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE";font.bold:true;color:root.palette.mid }
                 }
                 RowLayout {
                     Layout.fillWidth:true;Layout.fillHeight:true;spacing:0;visible:root.artistView

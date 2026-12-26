@@ -158,6 +158,65 @@ pub fn import_experimental(path: &Path) -> Result<Value, String> {
     let raw=bytes(path)?;
     import_experimental_bytes(&raw)
 }
+/// Direct read-only ITL input. The derived SQLite file is merely a private,
+/// disposable index, keyed by source bytes, path, explicit mappings and
+/// index format. Media files are never opened by this operation.
+pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],cancel:&std::sync::atomic::AtomicBool)->Result<Value,String>{
+    use std::os::unix::{fs::{DirBuilderExt,MetadataExt,PermissionsExt},ffi::OsStrExt};
+    use std::sync::atomic::Ordering;
+    use sha2::{Digest,Sha256};
+    let source=if source.is_dir(){
+        let report=crate::itunes_folder::inspect(source)?;
+        let name=report["single_itl_candidate"].as_str().ok_or("Choose exactly one recognized ITL file in this folder")?;
+        source.join(name)
+    }else{source.to_owned()};
+    let md=std::fs::symlink_metadata(&source).map_err(|e|e.to_string())?;
+    if !md.is_file()||md.file_type().is_symlink(){return Err("Direct ITL input requires a regular file, not a symlink".into())}
+    let raw=bytes(&source)?;
+    let source=source.canonicalize().map_err(|e|e.to_string())?;
+    let current=std::fs::symlink_metadata(&source).map_err(|e|e.to_string())?;
+    if current.dev()!=md.dev()||current.ino()!=md.ino()||current.mtime()!=md.mtime()||current.mtime_nsec()!=md.mtime_nsec()||current.ctime()!=md.ctime()||current.ctime_nsec()!=md.ctime_nsec(){return Err("ITL changed while resolving source; retry from stable library".into())}
+    let header=inspect_header(&raw)?;
+    if header.version!=TESTED_HEADER_VERSION{return Err(format!("Unverified ITL version {}; only {} is available for direct preview",header.version,TESTED_HEADER_VERSION))}
+    if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
+    let maps=crate::media_map::parse_rules(rules)?;
+    let source_hash=format!("{:x}",Sha256::digest(&raw));
+    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v1\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
+    let key=format!("{:x}",hash.finalize());
+    match std::fs::DirBuilder::new().mode(0o700).create(cache){
+        Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string())
+    }
+    let cm=std::fs::symlink_metadata(cache).map_err(|e|e.to_string())?;
+    if !cm.is_dir()||cm.file_type().is_symlink()||cm.uid()!=unsafe{libc::geteuid()}||cm.mode()&0o077!=0{return Err("ITL index cache must be a private owned real directory (0700)".into())}
+    let cache=cache.canonicalize().map_err(|e|e.to_string())?;
+    let dest=cache.join(format!("{key}.sqlite"));
+    let mut cache_hit=false;let mapped;
+    if let Ok(m)=std::fs::symlink_metadata(&dest){
+        if !m.is_file()||m.file_type().is_symlink()||m.uid()!=unsafe{libc::geteuid()}||m.mode()&0o222!=0{return Err("Unsafe or writable derived ITL index; refuse reuse".into())}
+        let meta=crate::catalog::library_metadata(&dest)?;
+        if meta["Wapititune Direct Index Key"]!=key||meta["Wapititune Direct Source SHA256"]!=source_hash{return Err("Derived index does not match source fingerprint; do not use".into())}
+        cache_hit=true;
+        mapped=meta["Wapititune Direct Mapped"].as_u64().unwrap_or(0) as usize;
+    }else{
+        let mut lib=import_experimental_bytes(&raw)?;
+        mapped=crate::media_map::apply(&mut lib,&maps)?;
+        lib["Wapititune Direct Index Key"]=json!(key);
+        lib["Wapititune Direct Source SHA256"]=json!(source_hash);
+        lib["Wapititune Direct ITL Source"]=json!(source.to_string_lossy());
+        lib["Wapititune Direct Mapped"]=json!(mapped);
+        lib["Wapititune Direct Rules"]=serde_json::to_value(rules).map_err(|e|e.to_string())?;
+        lib["RockDock Library Name"]=json!(source.file_stem().unwrap_or_default().to_string_lossy());
+        crate::catalog::build_catalog_cancellable(&lib,&dest,cancel)?;
+        std::fs::set_permissions(&dest,std::fs::Permissions::from_mode(0o400)).map_err(|e|e.to_string())?;
+    }
+    Ok(json!({"catalog":dest,"source":source,"sha256":source_hash,"cache_hit":cache_hit,"mapped":mapped,"read_only":true,"version":header.version}))
+}
+pub fn direct_cache_home()->Result<std::path::PathBuf,String>{
+    let home=std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("HOME not set")?;
+    let base=std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".cache"));
+    if !base.is_dir(){return Err("XDG cache directory not present; select a private cache directory".into())}
+    Ok(base.join("wapititune-direct-itl-v1"))
+}
 fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
     let header = inspect_header(raw)?;
     if header.version != TESTED_HEADER_VERSION {

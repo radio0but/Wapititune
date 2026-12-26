@@ -124,7 +124,11 @@ fn file_uri(path: &Path) -> String {
     }
     result
 }
-fn media_metadata(path: &Path, expected: &Metadata) -> Result<Map<String, Value>, String> {
+enum MetadataRead {
+    Ready(Map<String,Value>),
+    Recovery { file: fs::File, actual: Metadata, reason: String },
+}
+fn media_metadata_first(path: &Path, expected: &Metadata) -> Result<MetadataRead, String> {
     // O_NOFOLLOW refuses a replaced final symlink; O_NONBLOCK avoids a
     // surprise blocking FIFO race. The opened file must still be the same
     // regular file whose metadata was enumerated.
@@ -151,17 +155,7 @@ fn media_metadata(path: &Path, expected: &Metadata) -> Result<Map<String, Value>
                 .extension()
                 .is_some_and(|v| v.eq_ignore_ascii_case("mp3"))
             {
-                if let Ok(mut recovered) = recover_mp3_metadata(&f, path, &actual) {
-                    if SourceFingerprint::from_metadata(&f.metadata().map_err(|e|e.to_string())?)!=SourceFingerprint::from_metadata(&actual){
-                        return Err("File changed while parsing; skipped".into());
-                    }
-                    recovered.insert("RockDock Source Fingerprint".into(),json!(SourceFingerprint::from_metadata(&actual)));
-                    recovered.insert(
-                        "RockDock Metadata Fallback Reason".into(),
-                        json!(e.to_string()),
-                    );
-                    return Ok(recovered);
-                }
+                return Ok(MetadataRead::Recovery { file:f, actual, reason:e });
             }
             return Err(e.to_string());
         }
@@ -264,7 +258,27 @@ fn media_metadata(path: &Path, expected: &Metadata) -> Result<Map<String, Value>
         return Err("File changed while parsing; skipped".into());
     }
     m.insert("RockDock Source Fingerprint".into(),json!(SourceFingerprint::from_metadata(&actual)));
-    Ok(m)
+    Ok(MetadataRead::Ready(m))
+}
+fn finish_metadata(read: &MetadataRead, path:&Path, cancel:&AtomicBool) -> Result<Map<String,Value>,String>{
+    match read {
+        MetadataRead::Ready(m)=>Ok(m.clone()),
+        MetadataRead::Recovery{file,actual,reason}=>{
+            let mut recovered = recover_mp3_metadata(file,path,actual,cancel).map_err(|_|reason.clone())?;
+            if SourceFingerprint::from_metadata(&file.metadata().map_err(|e|e.to_string())?)!=SourceFingerprint::from_metadata(actual){
+                return Err("File changed while parsing; skipped".into());
+            }
+            recovered.insert("RockDock Source Fingerprint".into(),json!(SourceFingerprint::from_metadata(actual)));
+            recovered.insert("RockDock Metadata Fallback Reason".into(),json!(reason));
+            Ok(recovered)
+        }
+    }
+}
+fn media_metadata(path:&Path, expected:&Metadata,cancel:&AtomicBool)->Result<Map<String,Value>,String>{
+    match media_metadata_first(path,expected)? {
+        MetadataRead::Ready(m)=>Ok(m),
+        other=>finish_metadata(&other,path,cancel)
+    }
 }
 /// A bounded optional recovery for malformed/nonstandard MP3 metadata.
 /// No path argument based on media contents; no external protocols, no
@@ -273,11 +287,13 @@ fn recover_mp3_metadata(
     file: &fs::File,
     path: &Path,
     actual: &Metadata,
+    cancel: &AtomicBool,
 ) -> Result<Map<String, Value>, String> {
     use std::io::{Read, Seek, SeekFrom};
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     const MAX_OUTPUT: u64 = 256 * 1024;
+    if cancel.load(Ordering::Relaxed) { return Err("Import annulé".into()); }
     let mut input = file.try_clone().map_err(|e| e.to_string())?;
     input.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut child = Command::new("/usr/bin/ffprobe")
@@ -297,7 +313,7 @@ fn recover_mp3_metadata(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < deadline && !cancel.load(Ordering::Relaxed) => std::thread::sleep(Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -417,6 +433,45 @@ fn recover_mp3_metadata(
     out.insert("RockDock Metadata Duration Verified".into(), json!(false));
     Ok(out)
 }
+// Ordinary Lofty reads stay serial; only exceptional, expensive FFprobe
+// MP3 recovery is parallelized (default two workers). A small bounded queue
+// preserves traversal order, file identities and deterministic Track IDs.
+const METADATA_BATCH: usize = 32;
+fn scan_workers() -> usize {
+    let max=std::thread::available_parallelism().map_or(1,usize::from).min(4);
+    std::env::var("ROCKDOCK_SCAN_WORKERS").ok().and_then(|v|v.parse::<usize>().ok())
+        .unwrap_or(2).clamp(1,max)
+}
+struct PendingMedia { path:PathBuf, meta:Metadata, inspected:usize }
+fn parse_batch(batch:&[PendingMedia],cancel:&AtomicBool,workers:usize)
+    ->Result<Vec<Result<Map<String,Value>,String>>,String>
+{
+    let mut ordered=Vec::with_capacity(batch.len());
+    let mut pending=Vec::new();
+    for (i,item) in batch.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) { return Err("Import annulé; aucun catalogue créé".into()); }
+        match media_metadata_first(&item.path,&item.meta) {
+            Ok(MetadataRead::Ready(m))=>ordered.push(Some(Ok(m))),
+            Ok(recovery)=>{pending.push((i,&item.path,recovery));ordered.push(None);}
+            Err(e)=>ordered.push(Some(Err(e))),
+        }
+    }
+    let recover=|(i,path,recovery):&(usize,&PathBuf,MetadataRead)|(*i,finish_metadata(recovery,path,cancel));
+    if workers==1||pending.len()<2 {
+        for item in &pending { let (i,outcome)=recover(item); ordered[i]=Some(outcome); }
+    } else {
+        std::thread::scope(|scope| {
+            let size=pending.len().div_ceil(workers);
+            let jobs=pending.chunks(size).map(|chunk|scope.spawn(||chunk.iter().map(recover).collect::<Vec<_>>())).collect::<Vec<_>>();
+            for job in jobs {
+                for (i,outcome) in job.join().map_err(|_|"Metadata recovery worker failed")? { ordered[i]=Some(outcome); }
+            }
+            Ok::<_,String>(())
+        })?;
+    }
+    if cancel.load(Ordering::Relaxed) { return Err("Import annulé; aucun catalogue créé".into()); }
+    ordered.into_iter().map(|item|item.ok_or_else(||"Missing metadata result".into())).collect()
+}
 /// Deterministic, recursive scan. Folder and file symlinks are skipped; hard
 /// link aliases are deduplicated by device/inode. Distinct files, even with
 /// equal titles or bytes, are retained; no expensive full audio hashing or
@@ -452,10 +507,38 @@ pub fn scan_with_known(
     let mut ignored = 0usize;
     let mut inspected = 0usize;
     let mut existing=ExistingCounts::default();
+    let workers=scan_workers();
+    let mut batch=Vec::with_capacity(METADATA_BATCH);
+    macro_rules! flush {
+        () => {
+            for (item,outcome) in batch.iter().zip(parse_batch(&batch,cancel,workers)?) {
+            match outcome {
+                Ok(mut m) => {
+                    let relative = item.path.strip_prefix(&root).map_err(|e| e.to_string())?;
+                    let pid = stable_id(namespace.as_bytes(), relative.as_os_str().as_bytes());
+                    if !stable_ids.insert(pid.clone()) {
+                        return Err("Persistent ID collision; import aborted".into());
+                    }
+                    let id = tracks.len() + 1;
+                    m.insert("Track ID".into(), json!(id));
+                    if let Some(date) = &added {
+                        m.insert("Date Added".into(), json!({"$type":"date","value":date}));
+                    }
+                    m.insert("Persistent ID".into(), json!(pid));
+                    tracks.insert(id.to_string(), Value::Object(m));
+                }
+                Err(e) => warnings.push(json!({"path":item.path.to_string_lossy(),"reason":e})),
+            }
+            progress(item.inspected, tracks.len());
+            }
+            batch.clear();
+        }
+    }
     while let Some(dir) = todo.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Import annulé; aucun catalogue créé".into());
         }
+        flush!();
         let meta = match fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() && !m.file_type().is_symlink() => m,
             _ => {
@@ -494,11 +577,13 @@ pub fn scan_with_known(
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
                 Err(e) => {
+                    flush!();
                     warnings.push(json!({"path":path.to_string_lossy(),"reason":e.to_string()}));
                     continue;
                 }
             };
             if meta.file_type().is_symlink() {
+                flush!();
                 ignored += 1;
                 warnings
                     .push(json!({"path":path.to_string_lossy(),"reason":"Symbolic link skipped"}));
@@ -515,35 +600,21 @@ pub fn scan_with_known(
             inspected += 1;
             let canonical=match path.canonicalize(){
                 Ok(p) if p.starts_with(&root)=>p,
-                _=>{warnings.push(json!({"path":path.to_string_lossy(),"reason":"File outside source root; skipped"}));continue}
+                _=>{flush!();warnings.push(json!({"path":path.to_string_lossy(),"reason":"File outside source root; skipped"}));continue}
             };
             if !seen_files.insert((meta.dev(), meta.ino())) {
                 ignored += 1;
                 continue;
             }
+            if known.contains_key(&canonical) { flush!(); }
             if skip_existing(&canonical,&meta,known,&mut existing,&mut warnings){
                 progress(inspected,tracks.len());continue;
             }
-            match media_metadata(&path, &meta) {
-                Ok(mut m) => {
-                    let relative = path.strip_prefix(&root).map_err(|e| e.to_string())?;
-                    let pid = stable_id(namespace.as_bytes(), relative.as_os_str().as_bytes());
-                    if !stable_ids.insert(pid.clone()) {
-                        return Err("Persistent ID collision; import aborted".into());
-                    }
-                    let id = tracks.len() + 1;
-                    m.insert("Track ID".into(), json!(id));
-                    if let Some(date) = &added {
-                        m.insert("Date Added".into(), json!({"$type":"date","value":date}));
-                    }
-                    m.insert("Persistent ID".into(), json!(pid));
-                    tracks.insert(id.to_string(), Value::Object(m));
-                }
-                Err(e) => warnings.push(json!({"path":path.to_string_lossy(),"reason":e})),
-            }
-            progress(inspected, tracks.len());
+            batch.push(PendingMedia{path,meta,inspected});
+            if batch.len()>=METADATA_BATCH { flush!(); }
         }
     }
+    flush!();
     if cancel.load(Ordering::Relaxed) {
         return Err("Import annulé; aucun catalogue créé".into());
     }
@@ -914,7 +985,7 @@ pub fn scan_files_with_known(
                 return Ok(None);
             }
             if skip_existing(&canonical,&meta,known,&mut existing,&mut warnings){return Ok(None)}
-            let mut raw = media_metadata(&canonical, &meta)?;
+            let mut raw = media_metadata(&canonical, &meta, cancel)?;
             let id = tracks.len() + 1;
             raw.insert("Track ID".into(), json!(id));
             raw.insert(
@@ -938,6 +1009,7 @@ pub fn scan_files_with_known(
         }
         progress(i + 1, tracks.len());
     }
+    if cancel.load(Ordering::Relaxed) { return Err("Import annulé".into()); }
     let imported = tracks.len();
     let recovered = tracks
         .values()

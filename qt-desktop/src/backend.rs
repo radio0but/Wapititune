@@ -90,6 +90,7 @@ pub mod qobject {
         #[qproperty(bool, library_chooser_requested, cxx_name="libraryChooserRequested")]
         #[qproperty(QString, smoke_capture_mode, cxx_name = "smokeCaptureMode")]
         #[qproperty(bool, experimental_itl, cxx_name = "experimentalItl")]
+        #[qproperty(bool, direct_readonly, cxx_name = "directReadonly")]
         type LibraryController = super::Controller;
         #[qinvokable]
         fn initialize(self: Pin<&mut Self>);
@@ -162,6 +163,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "openCatalog"]
         fn open_catalog(self: Pin<&mut Self>, path: &QString);
+        #[qinvokable]
+        #[cxx_name="openItlDirect"]
+        fn open_itl_direct(self: Pin<&mut Self>, source: &QString, old_prefix: &QString, new_root: &QString);
         #[qinvokable]
         #[cxx_name="createEmptyCatalog"]
         fn create_empty_catalog(self:Pin<&mut Self>,dest:&QString,name:&QString);
@@ -561,6 +565,7 @@ enum Event {
 }
 enum Outcome {
     Open(PathBuf, String),
+    OpenDirect(PathBuf,String),
     Appended(PathBuf,Value),
     Report(Value, bool, Option<PathBuf>),
     Done(String),
@@ -674,6 +679,7 @@ pub struct Controller {
     library_chooser_requested:bool,
     smoke_capture_mode: QString,
     experimental_itl: bool,
+    direct_readonly: bool,
     settings: rockdock::settings::Settings,
 
     facet_filter: Option<(String, String, String)>,
@@ -889,10 +895,23 @@ impl qobject::LibraryController {
             Err(e) => self.as_mut().set_status(q(&e)),
         }
     }
-    pub fn open_catalog(mut self: Pin<&mut Self>, path: &QString) {
+    pub fn open_catalog(self:Pin<&mut Self>,path:&QString){self.open_catalog_impl(path,false)}
+    fn open_catalog_impl(mut self: Pin<&mut Self>, path: &QString, verified_direct:bool) {
         if *self.busy(){return}
+        let candidate=local_path(path);
+        if candidate.is_dir()||candidate.extension().is_some_and(|e|e.eq_ignore_ascii_case("itl"))||candidate.file_name().is_some_and(|e|e=="iTunes Library"){
+            self.as_mut().open_itl_direct(path,&q(""),&q(""));
+            return;
+        }
         let path=match local_path(path).canonicalize(){Ok(path) if path.is_file()=>path,_=>{self.as_mut().set_status(q("Bibliothèque introuvable."));return}};
         let metadata=match rockdock::catalog::library_metadata(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        if !verified_direct{
+            if let Some(source)=metadata["Wapititune Direct ITL Source"].as_str(){
+                let rules=match serde_json::from_value::<Vec<rockdock::media_map::Rule>>(metadata["Wapititune Direct Rules"].clone()){Ok(v)=>v,Err(_)=>{self.as_mut().set_status(q("Index ITL incomplet : rouvrez la source directement."));return}};
+                self.as_mut().open_itl_direct_rules(PathBuf::from(source),rules);
+                return;
+            }
+        }
         if self.rust().path.as_ref()==Some(&path){
             self.as_mut().set_library_chooser_requested(false);
             self.as_mut().set_status(q("Cette bibliothèque est déjà ouverte."));
@@ -925,7 +944,12 @@ impl qobject::LibraryController {
                     .or_else(||metadata["RockDock Library Name"].as_str().map(str::to_owned))
                     .or_else(||if settings.last_catalog.as_ref()==Some(&path){Some(settings.library_name.clone())}else{None})
                     .or_else(||path.file_stem().map(|s|s.to_string_lossy().into_owned())).unwrap_or_else(||"Bibliothèque musicale".into());
-                if settings.remember_catalog(path.clone(),display).is_err(){let _=settings.remember_catalog(path.clone(),"Bibliothèque musicale".into());}
+                let direct_source=metadata["Wapititune Direct ITL Source"].as_str().map(PathBuf::from);
+                self.as_mut().set_direct_readonly(direct_source.is_some());
+                // Remember the source, not disposable index. For explicit mapping
+                // retain the cache entry until a mapping-settings workflow exists.
+                let recent_path=if metadata["Wapititune Direct Mapped"].as_u64().unwrap_or(0)==0{direct_source.unwrap_or_else(||path.clone())}else{path.clone()};
+                if settings.remember_catalog(recent_path.clone(),display).is_err(){let _=settings.remember_catalog(recent_path,"Bibliothèque musicale".into());}
                 self.as_mut().persist_settings(settings);
                 let experimental=metadata["RockDock ITL Metadata Fidelity Verified"].as_bool()==Some(false);
                 self.as_mut().set_library_chooser_requested(false);
@@ -961,7 +985,7 @@ impl qobject::LibraryController {
         self.refresh();
     }
     pub fn select_playlist(mut self: Pin<&mut Self>, ordinal: i32, title: &QString) {
-        let editable=usize::try_from(ordinal).ok().zip(self.rust().path.as_ref()).is_some_and(|(n,path)|rockdock::catalog::playlist_editable(path,n).unwrap_or(false));
+        let editable=!(*self.direct_readonly())&&usize::try_from(ordinal).ok().zip(self.rust().path.as_ref()).is_some_and(|(n,path)|rockdock::catalog::playlist_editable(path,n).unwrap_or(false));
         let rust = self.as_mut().rust_mut().get_mut();
         rust.ordinal = usize::try_from(ordinal).ok();
         rust.query.clear();
@@ -1284,13 +1308,16 @@ impl qobject::LibraryController {
         })
     }
     pub fn append_managed_folder(self:Pin<&mut Self>,source:&QString,parent:&QString,name:&QString){
+        if *self.direct_readonly(){return}
         self.append_managed(vec![local_path(source)],true,parent,name)
     }
     pub fn append_managed_files(mut self:Pin<&mut Self>,sources:&QString,parent:&QString,name:&QString){
+        if *self.direct_readonly(){return}
         let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
         self.append_managed(raw.iter().map(|v|local_path(&q(v))).collect(),false,parent,name)
     }
     pub fn append_dropped_paths(mut self:Pin<&mut Self>,sources:&QString)->bool{
+        if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some(dest)=self.rust().path.clone()else{self.as_mut().set_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
         let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{return false};
@@ -1346,6 +1373,7 @@ impl qobject::LibraryController {
         true
     }
     pub fn append_folder(mut self:Pin<&mut Self>,source:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
         let source=local_path(source);
@@ -1361,6 +1389,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn append_files(mut self:Pin<&mut Self>,sources:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
         let parsed=serde_json::from_str::<Vec<String>>(&sources.to_string());
@@ -1418,6 +1447,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn apply_locations(mut self:Pin<&mut Self>,rules:&QString,token:&QString,replace_existing:bool){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
@@ -1469,6 +1499,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn apply_track_removal(mut self:Pin<&mut Self>,ids:&QString,token:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let (ids,token)=(ids.to_string(),token.to_string());self.as_mut().set_removal_result(q(""));self.as_mut().set_removal_preview(q(""));
         self.start(move|cancel,_|{
@@ -1477,6 +1508,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn undo_track_removal(mut self:Pin<&mut Self>,batch:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let Ok(batch)=batch.to_string().parse::<u64>()else{self.as_mut().set_status(q("Lot de retrait invalide"));return};
         self.as_mut().set_removal_result(q(""));self.start(move|cancel,_|{
@@ -1500,6 +1532,7 @@ impl qobject::LibraryController {
         self.as_mut().set_location_undo(q(&state.to_string()));
     }
     pub fn undo_locations(mut self:Pin<&mut Self>,batch:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let batch=batch.to_string();
@@ -1538,6 +1571,19 @@ impl qobject::LibraryController {
     }
     pub fn smoke_clipboard_text(&self)->QString{
         if self.smoke_capture().to_string().is_empty(){q("")}else{qobject::test_offscreen_clipboard_text()}
+    }
+    pub fn open_itl_direct(self:Pin<&mut Self>,source:&QString,old_prefix:&QString,new_root:&QString){
+        let source=local_path(source);let prefix=old_prefix.to_string();let root=local_path(new_root);
+        let rules=if prefix.trim().is_empty()&&root.as_os_str().is_empty(){vec![]}else{vec![rockdock::media_map::Rule{source:prefix,destination:root}]};
+        self.open_itl_direct_rules(source,rules)
+    }
+    fn open_itl_direct_rules(self:Pin<&mut Self>,source:PathBuf,rules:Vec<rockdock::media_map::Rule>){
+        self.start(move|cancel,_|{
+            let cache=rockdock::itl::direct_cache_home()?;
+            let result=rockdock::itl::direct_index(&source,&cache,&rules,&cancel)?;
+            let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
+            Ok(Outcome::OpenDirect(path,format!("ITL direct · lecture seule · {} · {} chemins associés · aucun média analysé",if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"])))
+        })
     }
     pub fn import_itl(
         self: Pin<&mut Self>,
@@ -1580,6 +1626,7 @@ impl qobject::LibraryController {
         q(&std::env::var("ROCKDOCK_QT_TEST_PLAYLIST_XML").unwrap_or_default())
     }
     pub fn optimize_search(self:Pin<&mut Self>){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         self.start(move|cancel,tx|{
@@ -1607,6 +1654,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn apply_playlist_xml(self:Pin<&mut Self>,source:&QString,token:&QString,allow_same_name:bool){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(catalog)=self.rust().path.clone()else{return};
         let (source,token)=(local_path(source),token.to_string());
@@ -1658,6 +1706,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn import_reviewed_ios(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(catalog)=self.rust().path.clone()else{return};
         let (source,wal,playlist,token,name)=(local_path(source),local_path(wal),playlist.to_string(),token.to_string(),name.to_string());
@@ -1686,6 +1735,7 @@ impl qobject::LibraryController {
         !self.smoke_capture().to_string().is_empty()&&qobject::simulate_native_drag(x,y,dx,dy)
     }
     pub fn append_tracks(mut self:Pin<&mut Self>,ordinal:i32,ids:&QString){
+        if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let Ok(id)=usize::try_from(ordinal)else{return};
         let result=(||{let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|e|e.to_string())?;
@@ -1813,6 +1863,7 @@ impl qobject::LibraryController {
         self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);self.as_mut().set_thumb_epoch(epoch);
     }
     pub fn set_cover(mut self:Pin<&mut Self>,id:&QString,source:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::set_artwork(&path,&id.to_string(),&local_path(source)){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette locale ajoutée. Médias intacts."));true},
@@ -1820,6 +1871,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn restore_cover_default(mut self:Pin<&mut Self>,id:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::restore_artwork_default(&path,&id.to_string()){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette d’origine ou de dossier rétablie. Fichiers intacts."));true},
@@ -1828,6 +1880,7 @@ impl qobject::LibraryController {
     }
     pub fn refresh_artwork(mut self:Pin<&mut Self>){self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochettes locales visibles actualisées, sans scan complet."));}
     pub fn remove_cover(mut self:Pin<&mut Self>,id:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::remove_artwork(&path,&id.to_string()){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette masquée dans Wapititune. Média intact."));true},
@@ -1854,11 +1907,13 @@ impl qobject::LibraryController {
         match r{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}}
     }
     pub fn undo_track_batch(mut self:Pin<&mut Self>,ids:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let r=(||{let ids:Vec<String>=serde_json::from_str(&ids.to_string()).map_err(|e|e.to_string())?;rockdock::catalog::undo_track_metadata_batch(&path,&ids)})();
         match r{Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q(&format!("Modification groupée annulée : {n} morceau(x).")));true},Err(e)=>{self.as_mut().set_status(q(&e));false}}
     }
     pub fn edit_track_info(mut self: Pin<&mut Self>,ids:&QString,patch:&QString)->bool{
+        if *self.direct_readonly(){self.as_mut().set_status(q("ITL direct : consultation en lecture seule."));return false}
         let Some(path)=self.rust().path.clone() else{return false};
         let r=(||{
             let ids:Vec<String>=serde_json::from_str(&ids.to_string()).map_err(|e|e.to_string())?;
@@ -1871,6 +1926,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn undo_track_info(mut self: Pin<&mut Self>,id:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone() else{return false};
         match rockdock::catalog::undo_track_metadata(&path,&id.to_string()){
             Ok(())=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q("Dernière modification locale annulée."));true}
@@ -1953,6 +2009,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn save_smart_playlist(mut self:Pin<&mut Self>,ordinal:i32,name:&QString,parent:&QString,rules:&QString)->bool{
+        if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let parsed=match serde_json::from_str::<rockdock::catalog::SmartRules>(&rules.to_string()){
             Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règles invalides : {e}")));return false}
@@ -1969,6 +2026,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn create_playlist_folder(mut self:Pin<&mut Self>,name:&QString,parent:&QString){
+        if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         match rockdock::catalog::create_local_folder(&path,&name.to_string(),&parent.to_string()){
             Ok(id)=>{self.as_mut().update_playlist_ui(id,false);self.as_mut().set_status(q("Dossier local créé, aucun média déplacé."))},
@@ -1976,6 +2034,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn create_playlist_in_folder(mut self:Pin<&mut Self>,name:&QString,parent:&QString){
+        if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         match rockdock::catalog::create_local_playlist_in_folder(&path,&name.to_string(),&parent.to_string(),&[]){
             Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste locale créée dans le dossier."))},
@@ -1983,6 +2042,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn edit_playlist_entry(mut self:Pin<&mut Self>,ordinal:i32,action:&QString,value:&QString){
+        if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let Ok(id)=usize::try_from(ordinal)else{return};
         let (edit,message)=match action.to_string().as_str(){
@@ -2031,6 +2091,7 @@ impl qobject::LibraryController {
         if self.smoke_capture().to_string().is_empty(){q("")}else{q(&std::env::var("ROCKDOCK_QT_RECOMMEND_SEED").unwrap_or_default())}
     }
     pub fn generate_recommendation_playlist(mut self:Pin<&mut Self>,seed:&QString){
+        if *self.direct_readonly(){return}
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         let seed=seed.to_string();
@@ -2043,6 +2104,7 @@ impl qobject::LibraryController {
         });
     }
     pub fn refresh_recommendation_playlist(mut self:Pin<&mut Self>,ordinal:i32,seed:&QString,limit:i32){
+        if *self.direct_readonly(){return}
         if *self.busy()||ordinal<0||*self.selected_ordinal()!=ordinal{return}
         let Some(path)=self.rust().path.clone()else{return};
         let Ok(revision)=self.playlist_revision().to_string().parse::<usize>()else{return};
@@ -2067,6 +2129,7 @@ impl qobject::LibraryController {
         });
     }
     pub fn create_recommendation_playlist(mut self:Pin<&mut Self>,name:&QString)->bool{
+        if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some((path,report))=self.rust().reviewed_recommendation.clone()else{return false};
         if self.rust().path.as_ref()!=Some(&path){self.as_mut().set_status(q("Bibliothèque différente de l’aperçu."));return false}
@@ -2092,6 +2155,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn associate_recording_mbid(mut self:Pin<&mut Self>,seed:&QString,mbid:&QString)->bool{
+        if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let Some(mbid)=rockdock::recommendations::mbid(&mbid.to_string())else{
@@ -2103,6 +2167,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn create_local_playlist(mut self: Pin<&mut Self>, name: &QString) {
+        if *self.direct_readonly(){return}
         let Some(path) = self.rust().path.clone() else {
             return;
         };
@@ -2115,6 +2180,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn copy_current_playlist(mut self: Pin<&mut Self>, name: &QString) {
+        if *self.direct_readonly(){return}
         let r = self.rust();
         let (Some(path), Some(ordinal)) = (r.path.clone(), r.ordinal) else {
             return;
@@ -2139,18 +2205,22 @@ impl qobject::LibraryController {
         }
     }
     pub fn rename_local_playlist(self: Pin<&mut Self>, name: &QString) {
+        if *self.direct_readonly(){return}
         self.current_edit(rockdock::catalog::PlaylistEdit::Rename(name.to_string()))
     }
     pub fn delete_local_playlist(self: Pin<&mut Self>) {
+        if *self.direct_readonly(){return}
         self.current_edit(rockdock::catalog::PlaylistEdit::Delete)
     }
     pub fn remove_playlist_members(mut self:Pin<&mut Self>,members:&QString,revision:&QString){
+        if *self.direct_readonly(){return}
         let parsed=(||{let members:Vec<rockdock::catalog::PlaylistOccurrence>=serde_json::from_str(&members.to_string()).map_err(|e|e.to_string())?;
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             Ok::<_,String>(rockdock::catalog::PlaylistEdit::RemoveMany{members,expected_revision})})();
         match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
     }
     pub fn move_playlist_members(mut self:Pin<&mut Self>,members:&QString,revision:&QString,direction:i32){
+        if *self.direct_readonly(){return}
         let parsed=(||{let members:Vec<rockdock::catalog::PlaylistOccurrence>=serde_json::from_str(&members.to_string()).map_err(|e|e.to_string())?;
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             let direction=i8::try_from(direction).map_err(|_|"Invalid move direction".to_string())?;
@@ -2158,6 +2228,7 @@ impl qobject::LibraryController {
         match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
     }
     pub fn remove_local_member(self: Pin<&mut Self>, position: i32, track_id: &QString) {
+        if *self.direct_readonly(){return}
         if let Ok(position) = usize::try_from(position) {
             self.current_edit(rockdock::catalog::PlaylistEdit::Remove {
                 position,
@@ -2166,6 +2237,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn move_local_member(self: Pin<&mut Self>, position: i32, delta: i32, track_id: &QString) {
+        if *self.direct_readonly(){return}
         if let (Ok(from), Ok(to)) = (
             usize::try_from(position),
             usize::try_from(position.saturating_add(delta)),
@@ -2178,6 +2250,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn add_to_local_playlist(mut self: Pin<&mut Self>, ordinal: i32, track_id: &QString) {
+        if *self.direct_readonly(){return}
         let Some(path) = self.rust().path.clone() else {
             return;
         };
@@ -2199,6 +2272,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn undo_playlist_edit(mut self: Pin<&mut Self>) {
+        if *self.direct_readonly(){return}
         let r = self.rust();
         let (Some(path), Some(id)) = (r.path.clone(), r.last_edited) else {
             return;
@@ -2278,6 +2352,10 @@ impl qobject::LibraryController {
                 match result {
                     Ok(Outcome::Open(path, message)) => {
                         self.as_mut().open_catalog(&q(&path.to_string_lossy()));
+                        self.as_mut().set_status(q(&message));
+                    }
+                    Ok(Outcome::OpenDirect(path,message))=>{
+                        self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
                         self.as_mut().set_status(q(&message));
                     }
                     Ok(Outcome::Appended(path,report))=>{

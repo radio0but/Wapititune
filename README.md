@@ -19,10 +19,10 @@ lists the working scope and the evidence/remaining gate.
 | Feature | Implemented | Tested |
 |---|---|---|
 | Native Linux Qt6 desktop | Yes: catalog, filters, artwork, menus, playlists | Real Qt tests on isolated desktop, 19-track iTunes export and 40,000 synthetic tracks; physical desktop acceptance ongoing |
-| Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop | Synthetic nested folders, deduplication, cancellation and byte-preservation; large actual read-only collection, 31,996 imported, 781 rejected in initial scan |
+| Folder import and incremental additions | Yes: local references or explicitly chosen staged copies; drag and drop; bounded MP3 fallback recovery | Native Qt synthetic folder/drop/append and byte-preservation tests. Actual earlier read-only collection 31,996 imported, 781 rejected then; fallback-heavy 600 synthetic warm benchmark 3.968→2.266s, not a cold-library speed claim. |
 | XML library and playlist exchange | Yes: order, repeated occurrences, persistent ID matching and safe local revision | Genuine iTunes 12.10.11.2 roundtrip preserved A–B–A order, new iTunes playlist ID assigned; broad version compatibility not proven |
-| Binary ITL read | Experimental, version-gated, read-only | Genuine empty and populated 19-track ITLs, comparison with exported XML; Date Added discrepancy remains; historic 40k library unverified |
-| Binary ITL write / new ITL master | Laboratory-only version-gated append to an existing ordinary playlist; no production writer or clean constructor | Genuine iTunes 12.10.11.2 accepted corrected Rust-generated ITL and independently re-exported A–B–A–C in XML, 19/19 track and 12/12 playlist persistent IDs preserved. Earlier generic writer failed; numeric playlist IDs recomputed and Normalization values differed. Other versions, clean creation, migration and recovery not verified. |
+| Binary ITL read / direct opening | Experimental version-gated direct Qt file/folder open, private read-only hash index and explicit Windows path mapping; no media scan | Genuine empty and 19-track ITLs; native 40k fabricated data first populated frame 2.841s cold / 1.003s cached end-to-end, repeated order and mapped UI/readonly guards verified. Date Added discrepancy remains; historic actual 40k library unverified |
+| Binary ITL write / new ITL master | Laboratory-only version-gated append to an existing ordinary playlist; no production writer or clean constructor | Genuine iTunes 12.10.11.2 accepted corrected Rust-generated ITL and independently re-exported A–B–A–C in XML, 19/19 track and 12/12 playlist persistent IDs preserved. Earlier generic writer failed; numeric playlist IDs recomputed and Normalization values differed. A separate synthetic native-track rewrite/insertion experiment was accepted after preserving intern IDs, but fully synthesized empty/new ITLs were rejected. Other versions, clean creation, migration and recovery not verified. |
 | Local playlists, folders, smart rules, metadata edits | Yes: local overlays and constrained smart rules; source untouched by default | Rust and native Qt regressions; native Apple smart rule editing not implemented |
 | Local playback, artwork, recommendations | Yes: local playback and artwork; local recommendations and optional selected-track ListenBrainz lookup | Local audio transport tests and public-seed ListenBrainz test; exact recording identity coverage varies and online matching is opt-in |
 | KDE global menu and window integration | Yes: local fallback, Ctrl+M, native compositor moves/resize request | Actual isolated virtual KWin/Wayland export with simulated registrar; physical Plasma widget, real compositor drag and X11 need acceptance |
@@ -36,6 +36,74 @@ catalog data fields and existing paths are transitional compatibility names;
 they are intentionally retained so existing test catalogs keep working. Keep original libraries, devices and backups
 intact. See [ITL master storage design and independent writer experiments](ROADMAP/ITL_MASTER.md)
 and [device compatibility gates](DEVICE_SYNC.md).
+
+## Direct read-only opening of an existing ITL (experimental)
+
+```sh
+rockdock gui "/path/to/iTunes Library.itl"
+rockdock gui "/path/to/iTunes"
+# CLI with a private derived cache and explicit path mappings:
+rockdock direct-itl "/path/to/iTunes Library.itl" /path/to/private-cache --map 'C:/Music=/mnt/music'
+```
+
+The native Qt chooser supports direct opening of an ITL or its parent
+iTunes folder, with optional explicit Windows-to-Linux path mapping.
+No catalog save-file prompt or media scan is required. The ITL is the
+authoritative **read-only** input. Wapititune computes a source SHA-256 and
+creates or reuses a private disposable index in XDG Cache, keyed by source
+bytes, path, mapping rules and index format. The index file is read-only;
+catalog mutation and media-staging actions are disabled for direct mode.
+When reopening a cached index, the original ITL and saved mapping are
+rechecked. If the source has changed, a new derived index is created;
+the prior index is not a replacement for the source. No music is copied,
+retagged or moved. A supported source must be stable and regular; the
+reader currently gates on the validated **12.10.11.2** version.
+
+Verified private native Qt measurements, source hashes unchanged:
+
+| Input | First populated rendered frame, cold process launch | Reopen with existing index |
+|---|---:|---:|
+| Genuine iTunes 19-track laboratory library | 0.897 s | 1.103 s |
+| Fabricated 40,000-track ITL, 40,001 playlist occurrences | 2.841 s | 1.003 s |
+
+The same 40k fabricated source with explicit paths mapped indexed in
+2.088 s from the CLI; unchanged hash-cache reuse took 28 ms. Qt first
+rendered frame was 2.088 s cold or 0.169 s cached after backend startup.
+Actual native playlist selection preserved A–B–A repeats and ordered
+items in the first page; no physical media was read. These are isolated
+metadata benchmarks, not a performance or compatibility claim for every
+real ITL, especially a long-maintained historic library. Real device sync,
+binary writing of ordinary edits, and independently created ITLs remain
+separate acceptance gates. The laboratory playlist-write experiment is
+not enabled in this reader.
+
+## Existing iTunes folders and future ITL storage
+
+Read-only structural inspection is now available as a CLI preview:
+
+```sh
+rockdock inspect-itunes-folder /path/to/iTunes
+rockdock proposed-library-folder
+```
+
+The inspector recognizes iTunes Library.itl (including legacy names),
+optional XML exports, iTunes Media/iTunes Music, Album Artwork, Previous
+iTunes Libraries, Extras/Genius database files and preferences/state files.
+It reports ambiguous libraries and linked folders without following links,
+does not enter artist/album media directories, and preserves unknown files.
+It does not load or modify a real library or validate its ITL contents.
+The default-path proposal resolves the XDG Music directory and appends
+`Wapititune` (e.g. `~/Musique/Wapititune` on localized KDE); it creates
+nothing. Future ITL management files should live there for newly created
+libraries, while original media stay in their existing locations by
+default. An existing iTunes folder can be selected in place, including
+a mounted external drive. Copying media is always an explicit option.
+Playlists are logical records inside the ITL, not artist/album folders.
+
+Two synthetic hierarchy/default-path tests passed, and CLI preview
+recognized a genuine isolated iTunes directory. A production ITL master
+and complete creation are still unverified and the current SQLite
+catalog remains intact.
 
 ## Native Rust engine (new)
 

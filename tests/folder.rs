@@ -597,3 +597,42 @@ fn recording_mbid_is_not_release_track_mbid(){
     assert_ne!(raw["MusicBrainz Recording ID"],release_track);
     assert_eq!(before,fs::read(&p).unwrap());
 }
+
+#[test]
+fn batched_scan_preserves_order_and_incremental_semantics() {
+    use std::sync::atomic::Ordering;
+    let lab=Lab::new("ordered-batches");
+    let source=lab.0.join("source");
+    fs::create_dir(&source).unwrap();
+    for i in 0..71 {
+        let path=source.join(format!("{i:03}.wav"));
+        if i%13==0 { fs::write(path,b"invalid media").unwrap(); }
+        else { write_silent_wav(&path,&format!("Test {i:03}")); }
+    }
+    // Interleave another warning type; don't reorder the warning list around
+    // a deferred metadata batch.
+    std::os::unix::fs::symlink(source.join("001.wav"),source.join("005a.wav")).unwrap();
+    let cancel=AtomicBool::new(false);
+    let mut progress=Vec::new();
+    let scan=rockdock::folder::scan(&source,&cancel,|a,b|progress.push((a,b))).unwrap();
+    assert_eq!(scan.imported,65);
+    assert_eq!(scan.warnings.len(),7);
+    assert!(scan.warnings[0]["path"].as_str().unwrap().ends_with("000.wav"));
+    assert!(scan.warnings[1]["path"].as_str().unwrap().ends_with("005a.wav"));
+    assert!(progress.windows(2).all(|w|w[0].0<=w[1].0&&w[0].1<=w[1].1));
+    assert_eq!(progress.last(),Some(&(71,65)));
+    let mut expected=1;
+    for i in 0..71 {
+        if i%13==0 {continue}
+        assert_eq!(scan.library["Tracks"][expected.to_string()]["Name"],format!("Test {i:03}"));
+        expected+=1;
+    }
+    let db=lab.0.join("ordered.sqlite");
+    rockdock::catalog::build_catalog(&scan.library,&db).unwrap();
+    let snapshot=rockdock::catalog::reference_snapshot(&db).unwrap();
+    let second=rockdock::folder::scan_with_known(&source,&cancel,&snapshot.paths,|_,_|{}).unwrap();
+    assert_eq!(second.imported,0);
+    assert_eq!(second.existing_unchanged,65);
+    let cancelled=rockdock::folder::scan(&source,&cancel,|_,_|cancel.store(true,Ordering::Relaxed));
+    assert!(cancelled.is_err());
+}

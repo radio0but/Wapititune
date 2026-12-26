@@ -13,7 +13,7 @@ fn execute() -> Result<(), String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help") => {
             println!(
-                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
+                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\ndirect-itl ITL_OU_DOSSIER CACHE_PRIVÉ [--map ANCIEN=DESTINATION]\ninspect-itunes-folder DOSSIER · proposed-library-folder · aperçus lecture seule\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
 gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture seule sur les sources · aucun accès aux appareils."
             );
             Ok(())
@@ -197,6 +197,35 @@ gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture s
             if args.next().is_some(){return Err("Arguments inattendus".into())}
             let report=rockdock::itl::compare_copies(Path::new(&itl),Path::new(&xml))?;
             println!("{}",serde_json::to_string_pretty(&report).map_err(|e|e.to_string())?);
+            Ok(())
+        }
+        Some("direct-itl") => {
+            let source=args.next().ok_or("ITL ou dossier iTunes requis")?;
+            let cache=args.next().ok_or("Dossier de cache privé requis")?;
+            let mut rules=vec![];
+            while let Some(arg)=args.next(){
+                if arg!="--map"{return Err("Utilisez --map ANCIEN=DESTINATION".into())}
+                let rule=args.next().ok_or("Mappage requis")?.to_string_lossy().into_owned();
+                let (prefix,dest)=rule.split_once('=').ok_or("Format ANCIEN=DESTINATION")?;
+                rules.push(rockdock::media_map::Rule{source:prefix.into(),destination:dest.into()});
+            }
+            let v=rockdock::itl::direct_index(Path::new(&source),Path::new(&cache),&rules,&std::sync::atomic::AtomicBool::new(false))?;
+            println!("{}",serde_json::to_string_pretty(&v).map_err(|e|e.to_string())?);
+            Ok(())
+        }
+        Some("inspect-itunes-folder") => {
+            let path=args.next().ok_or("Usage : rockdock inspect-itunes-folder DOSSIER")?;
+            if args.next().is_some(){return Err("Arguments inattendus".into())}
+            println!("{}",serde_json::to_string_pretty(&rockdock::itunes_folder::inspect(std::path::Path::new(&path))?).map_err(|e|e.to_string())?);
+            Ok(())
+        }
+        Some("proposed-library-folder") => {
+            if args.next().is_some(){return Err("Arguments inattendus".into())}
+            let home=std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("HOME non défini")?;
+            let config=std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||home.join(".config"));
+            let path=config.join("user-dirs.dirs");
+            let cfg=std::fs::symlink_metadata(&path).ok().filter(|m|m.is_file()&&!m.file_type().is_symlink()&&m.len()<=64*1024).and_then(|_|std::fs::read_to_string(path).ok());
+            println!("{}",rockdock::itunes_folder::proposed_default(&home,cfg.as_deref())?.display());
             Ok(())
         }
         Some("probe-itl") => {
