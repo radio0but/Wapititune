@@ -41,6 +41,86 @@ réelle du téléphone et les interruptions USB restent à valider. Ne pas
 présenter ces tests de laboratoire comme une synchronisation Android
 physique validée. Le développement de l'adaptateur MTP direct reste à faire.
 
+## Android : export portable local pour Dolphin, MTP et FAT/exFAT
+
+Le mode géré reste inchangé : publication avec les garanties du système
+de fichiers Linux, manifeste et refus de tout fichier extérieur. Il
+**n'essaie jamais un remplacement non atomique** si le volume ne prend
+pas en charge l'échange. La [documentation Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)
+décrit la dépendance aux capacités du système de fichiers. Une URI KDE
+`mtp:/` est une adresse de protocole KIO, pas un dossier POSIX ; voir
+[la documentation KDE des protocoles KIO](https://docs.kde.org/trunk_kf6/en/krusader/krusader/toolbars.html).
+Les garanties atomiques ne peuvent pas être supposées pour MTP, FAT ou
+exFAT. Aucune détection/écriture directe MTP n'a été ajoutée.
+
+**Alternative manuelle, sans risque pour les fichiers existants :**
+dans la page Android/Musicolet, choisir « Exporter localement
+(MTP / FAT / exFAT) », conserver la sélection des morceaux et listes,
+sélectionner un dossier de l'ordinateur distinct des sources (par exemple
+Téléchargements), calculer l'aperçu et confirmer le nouvel export.
+Un volume candidat local est vérifié par `fstatfs` en lecture seule ;
+la classe du système de fichiers est un indice, pas une preuve de prise
+en charge de la publication. FAT/exFAT, FUSE (dont les montages
+MTP/GVFS), réseau et inconnus sont refusés comme destinations de staging.
+
+L'export crée exclusivement un nouveau dossier
+`Wapititune Export - <identifiant>`, différent du sous-dossier géré
+`Wapititune Sync`. Il comporte :
+
+- Les fichiers audio **sans conversion**, copiés à partir des sources
+  sélectionnées et relus/vérifiés par SHA-256.
+- Des listes M3U8 utilisant exclusivement des noms relatifs dans ce
+  dossier. L'ordre et les répétitions sont conservés, avec exclusion
+  des morceaux explicitement désélectionnés.
+- Le manifeste visible `WAPITITUNE-EXPORT.json`, distinct d'un
+  manifeste géré. Il contient les identifiants et empreintes, jamais
+  les chemins absolus des collections.
+- `SHA256SUMS`, vérifiable par `sha256sum -c SHA256SUMS` depuis le
+  dossier exporté, incluant les fichiers média, les listes et le
+  manifeste. Le fichier d'empreintes lui-même n'est pas auto-inclus.
+
+Le dossier temporaire privé est publié par `RENAME_NOREPLACE`.
+Si l'opération est impossible ou si un ancien dossier d'export portant le
+même identifiant existe déjà, l'application refuse de le remplacer.
+Elle ne fusionne pas avec un ancien export, ne manipule pas un ancien
+dossier géré, n'efface aucun fichier du téléphone et ne lance aucun
+transfert automatique. Les fichiers sources et manifestes sont ouverts
+en lecture seule avec refus des liens et FIFO, et leur identité est
+revalidée avant/après lecture. Les fichiers temporaires sont créés
+exclusivement via le descripteur du dossier épinglé, relus via leur propre
+descripteur, puis réidentifiés avant publication. Le nettoyage d'un échec
+n'est jamais récursif : il ne retire que les entrées régulières créées
+et identifiées par l'opération, et conserve le dossier si une entrée
+étrangère ou remplacée est détectée. Une panne brutale peut aussi laisser
+un répertoire temporaire de récupération, jamais réutilisé ou nettoyé
+automatiquement.
+
+Ouvrir ce dossier dans Dolphin et copier **le dossier exporté complet**
+vers Musique sur le téléphone. Annuler toute demande de fusion ou de
+remplacement d'un dossier déjà présent. Dans Musicolet, importer les listes
+M3U8 depuis l'emplacement transféré ; l'ancien contenu du téléphone reste
+à gérer manuellement. Le transfert manuel est hors contrôle de Wapititune :
+il peut échouer si l'espace est insuffisant, si MTP interrompt la connexion,
+ou si le lecteur ne prend pas en charge les formats d'origine. Un
+avertissement signale les fichiers dépassant la limite FAT32 de
+4 Gio moins un octet par fichier ; le rapport d'empreintes permet ensuite
+un contrôle local indépendant. Le téléphone n'est pas réputé synchronisé
+tant que le transfert manuel n'a pas été effectué et vérifié.
+
+**Tests noyau** : fichiers silencieux synthétiques en dossier temporaire,
+caractéristiques FAT/exFAT/FUSE/réseau simulées par constantes (aucun volume
+réel monté), manifeste et empreintes relues, M3U8 relative A–A, confirmation,
+annulation, source modifiée, collision avant publication, dossier géré
+intact, chevauchement des sources et liens refusés. Les 7 tests du mode
+géré restent applicables. Cinq régressions supplémentaires vérifient
+la substitution de symlink/FIFO/inode, une source modifiée après ouverture,
+le nettoyage des seules entrées créées, la conservation des entrées
+injectées/remplacées et la détection d'un fichier temporaire modifié
+après sa vérification. Un scénario Qt hors écran
+`device_folder_cd.py portable` a été préparé ; build et exécution Qt
+restent à confirmer séparément. Aucun test physique MTP, FAT/exFAT ni
+Musicolet n'a été réalisé.
+
 ## CD (adaptateur expérimental en ligne de commande)
 
 Le noyau `cd_rip` comprend la détection sysfs **sans ouverture du lecteur**,

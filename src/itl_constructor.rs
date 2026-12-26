@@ -693,6 +693,8 @@ mod shared_table_tests {
 #[serde(tag="op",rename_all="snake_case")]
 pub enum NativeEdit {
     CreatePlaylist {name:String, members:Vec<u32>},
+    CreatePlaylistFolder {name:String,parent:Option<String>},
+    MovePlaylist {pid:String,expected_parent:Option<String>,parent:Option<String>},
     RenamePlaylist {pid:String,name:String},
     ReplacePlaylistMembers {pid:String, expected:Vec<u32>, members:Vec<u32>},
     DeletePlaylist {pid:String},
@@ -763,7 +765,171 @@ fn check_ordinary(r:&[u8])->Result<(),String>{
         return Err("Not a supported ordinary independent playlist".into())
     }Ok(())
 }
+// Layout observed from genuine 12.10.11.2 empty, ordinary-child and
+// nested-folder records. This is only the folder relation, not a general
+// smart-playlist rules writer. View-column descriptors are not constructed.
+const FOLDER_MAX_DEPTH:usize=32;
+const FOLDER_MAX_AGGREGATE:usize=250_000;
+fn folder_info()->Vec<u8>{
+    let mut v=vec![0;112];v[..4].copy_from_slice(&[1,1,0,3]);
+    v[4..8].copy_from_slice(&2u32.to_be_bytes());
+    v[8..12].copy_from_slice(&25u32.to_be_bytes());
+    v[16..20].copy_from_slice(&7u32.to_be_bytes());v
+}
+fn folder_criteria(children:&[u64])->Result<Vec<u8>,String>{
+    if children.len()>2000||children.iter().any(|p|*p==0)||children.iter().collect::<HashSet<_>>().len()!=children.len(){return Err("Invalid folder child identities".into())}
+    let mut v=vec![0;136+124*children.len()];
+    v[..4].copy_from_slice(b"SLst");v[4..8].copy_from_slice(&0x0001_0001u32.to_be_bytes());
+    v[8..12].copy_from_slice(&(children.len() as u32).to_be_bytes());v[12..16].copy_from_slice(&1u32.to_be_bytes());
+    for (pid,r) in children.iter().zip(v[136..].chunks_exact_mut(124)){
+        r[0..4].copy_from_slice(&0x28u32.to_be_bytes());r[4..8].copy_from_slice(&1u32.to_be_bytes());
+        r[52..56].copy_from_slice(&68u32.to_be_bytes());r[56..64].copy_from_slice(&pid.to_be_bytes());
+        r[76..80].copy_from_slice(&1u32.to_be_bytes());r[80..88].copy_from_slice(&pid.to_be_bytes());
+        r[100..104].copy_from_slice(&1u32.to_be_bytes());
+    }Ok(v)
+}
+fn folder_field<'a>(r:&'a[u8],fields:&[(usize,u32)],kind:u32)->Result<&'a[u8],String>{
+    let (at,_)=fields.iter().find(|(_,k)|*k==kind).ok_or("Missing folder field")?;
+    let n=get32(r,*at+8)? as usize;
+    r.get(at+24..at+n).ok_or("Truncated folder field".into())
+}
+fn folder_children(r:&[u8])->Result<Vec<u64>,String>{
+    let (fields,_,_)=playlist_parts(r)?;
+    if r.get(522)!=Some(&1)||r.get(465)!=Some(&0)||get32(r,20)?!=0||get32(r,24)?!=0x10007||get32(r,568)?!=0||get32(r,3188)?!=0x100||
+        fields.iter().map(|(_,k)|*k).collect::<Vec<_>>()!=[0x64,0x66,0x65,0x6c]{
+        return Err("Not a supported independent 12.10 folder".into())
+    }
+    if folder_field(r,&fields,0x66)?!=folder_info()||folder_field(r,&fields,0x6c)?!=[0u8;196]{return Err("Unexpected folder descriptor".into())}
+    let v=folder_field(r,&fields,0x65)?;
+    if v.len()<136||(v.len()-136)%124!=0||(v.len()-136)/124>2000{return Err("Invalid folder criteria length".into())}
+    let ids=v[136..].chunks_exact(124).map(|r|u64::from_be_bytes(r[56..64].try_into().unwrap())).collect::<Vec<_>>();
+    if folder_criteria(&ids)?!=v{return Err("Unexpected folder criteria, native editing refused".into())}
+    Ok(ids)
+}
+fn is_owned_folder(r:&[u8])->bool{r.get(522)==Some(&1)}
+fn folder_record(pid:u64,numeric:u32,name:&str,parent:u64,date:u32)->Result<Vec<u8>,String>{
+    let mut r=playlist(pid,numeric,name,0x10007,0,4,date,vec![],false);r.truncate(3500);
+    r[522]=1;put64(&mut r,528,parent);put(&mut r,3188,0x100);put(&mut r,12,4);
+    for field in [text(0x64,4,name,false),opaque(0x66,0,&folder_info()),opaque(0x65,0,&folder_criteria(&[])?),opaque(0x6c,0,&[0;196])]{r.extend(field)}
+    let n=r.len() as u32;put(&mut r,8,n);Ok(r)
+}
+fn folder_member_ids(r:&[u8])->Result<Vec<u32>,String>{
+    let (_,_,rows)=playlist_parts(r)?;rows.iter().map(|e|get32(e,24)).collect()
+}
+fn pid_arg(pid:&str)->Result<u64,String>{
+    if pid.len()!=16{return Err("Invalid playlist PID".into())}
+    let p=u64::from_str_radix(pid,16).map_err(|_|"Invalid playlist PID")?;
+    if p==0{return Err("Invalid playlist PID".into())}Ok(p)
+}
+struct FolderLayout{
+    indices:BTreeMap<u64,usize>,
+    children:BTreeMap<u64,Vec<u64>>,
+    deepest_first:Vec<u64>,
+}
 impl NativeGraph{
+    fn folder_layout(&self)->Result<FolderLayout,String>{
+        let mut indices=BTreeMap::new();let mut children=BTreeMap::<u64,Vec<u64>>::new();
+        for (i,r) in self.lists.iter().enumerate().skip(SYSTEM.len()){
+            let pid=get64(r,440)?;
+            if pid==0||indices.insert(pid,i).is_some(){return Err("Duplicate playlist PID in hierarchy".into())}
+            if is_owned_folder(r){children.insert(pid,Vec::new());}
+        }
+        let mut depths=BTreeMap::<u64,usize>::new();
+        for (&pid,&i) in &indices{
+            let immediate=get64(&self.lists[i],528)?;
+            if immediate!=0{children.get_mut(&immediate).ok_or("Playlist parent must be an existing owned folder")?.push(pid);}
+            let mut ancestor=immediate;let mut seen=HashSet::from([pid]);let mut depth=0usize;
+            while ancestor!=0{
+                if !seen.insert(ancestor){return Err("Playlist folder cycle refused".into())}
+                depth+=1;if depth>FOLDER_MAX_DEPTH{return Err("Folder hierarchy depth limit exceeded".into())}
+                let a=*indices.get(&ancestor).ok_or("Unknown playlist parent")?;
+                if !is_owned_folder(&self.lists[a]){return Err("Playlist parent is not a folder".into())}
+                ancestor=get64(&self.lists[a],528)?;
+            }
+            if is_owned_folder(&self.lists[i]){depths.insert(pid,depth);}
+        }
+        // File order, not numeric PID order, is the append order for a newly
+        // added child after the previous exact criteria order.
+        for list in children.values_mut(){list.sort_by_key(|pid|indices[pid]);}
+        let mut deepest_first=depths.keys().copied().collect::<Vec<_>>();
+        deepest_first.sort_by_key(|pid|(std::cmp::Reverse(depths[pid]),indices[pid]));
+        Ok(FolderLayout{indices,children,deepest_first})
+    }
+    fn validate_folder_layout(&self)->Result<(),String>{
+        let l=self.folder_layout()?;let mut aggregate=0usize;
+        for &pid in &l.deepest_first{
+            let r=&self.lists[l.indices[&pid]];let children=folder_children(r)?;
+            if children.iter().copied().collect::<HashSet<_>>()!=l.children[&pid].iter().copied().collect::<HashSet<_>>(){return Err("Folder criteria does not match parent hierarchy".into())}
+            let actual=folder_member_ids(r)?;aggregate=aggregate.checked_add(actual.len()).ok_or("Folder aggregate overflow")?;
+            if aggregate>FOLDER_MAX_AGGREGATE||actual.iter().collect::<HashSet<_>>().len()!=actual.len(){return Err("Folder aggregate limit or duplicate membership".into())}
+            let mut union=HashSet::new();
+            for child in children{union.extend(folder_member_ids(&self.lists[l.indices[&child]])?)}
+            if union!=actual.into_iter().collect::<HashSet<_>>(){return Err("Folder aggregate does not equal direct-child union".into())}
+        }Ok(())
+    }
+    // iTunes resolves parent IDs as it reads the list stream. The parent
+    // must precede its descendant, or iTunes silently flattens the child.
+    fn order_folder_hierarchy(&mut self,expected:&mut Vec<Value>)->Result<(),String>{
+        let l=self.folder_layout()?;
+        let mut roots=l.indices.iter().filter_map(|(&p,&i)|(get64(&self.lists[i],528).ok()==Some(0)).then_some(p)).collect::<Vec<_>>();
+        roots.sort_by_key(|p|l.indices[p]);
+        let mut stack=roots.into_iter().rev().collect::<Vec<_>>();
+        let mut order=(0..SYSTEM.len()).collect::<Vec<_>>();
+        while let Some(p)=stack.pop(){order.push(l.indices[&p]);if let Some(children)=l.children.get(&p){stack.extend(children.iter().rev().copied())}}
+        if order.len()!=self.lists.len(){return Err("Folder preorder incomplete".into())}
+        if order.iter().copied().eq(0..self.lists.len()){return Ok(())}
+        let lists=std::mem::take(&mut self.lists);let projection=std::mem::take(expected);
+        let mut lists=lists.into_iter().map(Some).collect::<Vec<_>>();let mut projection=projection.into_iter().map(Some).collect::<Vec<_>>();
+        for i in order{self.lists.push(lists[i].take().ok_or("Duplicate folder traversal")?);expected.push(projection[i].take().ok_or("Duplicate folder projection")?);}
+        Ok(())
+    }
+    fn folder_parent(&self,parent:Option<&str>)->Result<u64,String>{
+        let Some(p)=parent else{return Ok(0)};
+        let i=self.target_node(p)?;if !is_owned_folder(&self.lists[i]){return Err("Destination must be an owned folder".into())}
+        get64(&self.lists[i],440)
+    }
+    /// Preserve existing aggregate occurrence IDs/order whenever a track is
+    /// still present; append one occurrence per new unique member. Ordinary
+    /// playlist occurrence records are never rebuilt by this operation.
+    fn rebuild_folder_layout(&mut self,expected:&mut [Value])->Result<(),String>{
+        let layout=self.folder_layout()?;let mut aggregate=0usize;
+        for &pid in &layout.deepest_first{
+            let i=layout.indices[&pid];let old=self.lists[i].clone();
+            let old_children=folder_children(&old)?;
+            let direct=&layout.children[&pid];let direct_set=direct.iter().copied().collect::<HashSet<_>>();
+            let mut order=old_children.iter().copied().filter(|p|direct_set.contains(p)).collect::<Vec<_>>();
+            let mut present=order.iter().copied().collect::<HashSet<_>>();
+            for &child in direct{if present.insert(child){order.push(child)}}
+            let mut desired=Vec::new();let mut wanted=HashSet::new();
+            for &child in &order{
+                for id in folder_member_ids(&self.lists[layout.indices[&child]])?{
+                    if wanted.insert(id){desired.push(id)}
+                }
+            }
+            aggregate=aggregate.checked_add(desired.len()).ok_or("Folder aggregate overflow")?;
+            if aggregate>FOLDER_MAX_AGGREGATE{return Err("Folder aggregate limit exceeded".into())}
+            let(fields,_,old_entries)=playlist_parts(&old)?;
+            let mut kept=Vec::new();let mut retained=HashSet::new();
+            for e in &old_entries{
+                let id=get32(e,24)?;
+                if wanted.contains(&id)&&retained.insert(id){kept.push(e.clone())}
+            }
+            for id in desired{if retained.insert(id){kept.push(self.new_occurrence(id)?);}}
+            if order!=old_children||kept!=old_entries{
+                let at=fields.iter().find(|(_,k)|*k==0x65).ok_or("Missing folder criteria")?.0;
+                let n=get32(&old,at+8)? as usize;let (_,start,_)=playlist_parts(&old)?;
+                let mut changed=old[..at].to_vec();changed.extend(opaque(0x65,0,&folder_criteria(&order)?));
+                changed.extend(&old[at+n..start]);for e in &kept{changed.extend(e);}
+                let len=changed.len() as u32;put(&mut changed,8,len);put(&mut changed,16,kept.len() as u32);
+                self.lists[i]=changed;
+            }
+            let entries=kept.iter().map(|e|get32(e,24)).collect::<Result<Vec<_>,_>>()?;
+            expected[i]["Smart Criteria"]=json!({"$type":"data","base64":crate::itl::base64(&folder_criteria(&order)?)});
+            expected[i]["Smart Info"]=json!({"$type":"data","base64":crate::itl::base64(&folder_info())});
+            expected[i]["Playlist Items"]=json!(entries.into_iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>());
+        }
+        self.validate_folder_layout()
+    }
     fn parse(raw:&[u8])->Result<Self,String>{
         let (header,inner)=itl_rs::unwrap_1210_candidate_experimental(raw).map_err(|e|e.to_string())?;
         if header[64..68]!=[2,2,0,1]||header[80..84]!=[0,56,1,0]{return Err("Not an independent Wapititune 12.10.11.2 graph".into())}
@@ -844,23 +1010,28 @@ impl NativeGraph{
             let (fields,_,entries)=playlist_parts(l)?;
             if i<SYSTEM.len(){
                 if text_kind(l,&fields,0x64)?.as_deref()!=Some(SYSTEM[i].1)||get32(l,3392)?!=SYSTEM[i].0||get32(l,24)?!=SYSTEM[i].2||get32(l,568)?!=SYSTEM[i].3{return Err("System playlist layout mismatch".into())}
-            }else{check_ordinary(l)?}
+            }else if is_owned_folder(l){folder_children(l)?;}else{check_ordinary(l)?}
             next=next.max(get32(l,3392)?);let pid=get64(l,440)?;if pid==0||!pids.used.insert(pid){return Err("Duplicate playlist PID".into())}
             for e in entries{
                 next=next.max(get32(&e,16)?).max(get32(&e,32)?);
                 let pid=get64(&e,68)?;if pid==0||!pids.used.insert(pid)||!seen_tracks.contains(&get32(&e,24)?){return Err("Invalid playlist occurrence".into())}
             }
         }
-        Ok(Self{header,sections,track_master,tracks,playlist_master,lists,next,pids})
+        let graph=Self{header,sections,track_master,tracks,playlist_master,lists,next,pids};
+        graph.validate_folder_layout()?;
+        Ok(graph)
     }
     fn next_id(&mut self)->Result<u32,String>{self.next=self.next.checked_add(1).ok_or("Numeric ID overflow")?;Ok(self.next)}
     fn new_occurrence(&mut self,id:u32)->Result<Vec<u8>,String>{let next=self.next_id()?;Ok(occurrence(id,next,self.pids.create()?))}
-    fn target(&self,pid:&str)->Result<usize,String>{
-        if pid.len()!=16{return Err("Invalid playlist PID".into())}
-        let pid=u64::from_str_radix(pid,16).map_err(|_|"Invalid playlist PID")?;
+    fn target_node(&self,pid:&str)->Result<usize,String>{
+        let pid=pid_arg(pid)?;
         let i=self.lists.iter().position(|r|get64(r,440).ok()==Some(pid)).ok_or("Unknown playlist")?;
         if i<SYSTEM.len(){return Err("System playlist is protected".into())}
-        check_ordinary(&self.lists[i])?;Ok(i)
+        if is_owned_folder(&self.lists[i]){folder_children(&self.lists[i])?;}else{check_ordinary(&self.lists[i])?}
+        Ok(i)
+    }
+    fn target(&self,pid:&str)->Result<usize,String>{
+        let i=self.target_node(pid)?;check_ordinary(&self.lists[i])?;Ok(i)
     }
     fn members_valid(&self,ids:&[u32])->Result<(),String>{
         if ids.len()>250_000{return Err("Playlist too large".into())}
@@ -1051,8 +1222,30 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit)->Result<(Vec<u8>,Value),String>{
             let pid=format!("{pid:016X}");report["playlist_pid"]=json!(pid);
             expected.push(json!({"Name":name,"Playlist Persistent ID":pid,"Playlist Items":members.iter().map(|id|json!({"Track ID":id})).collect::<Vec<_>>() }));
         }
+        NativeEdit::CreatePlaylistFolder{name,parent}=>{
+            checked_label(&name)?;if g.lists.len()>=2014{return Err("Playlist limit exceeded".into())}
+            let parent=g.folder_parent(parent.as_deref())?;
+            let pid=g.pids.create()?;let id=g.next_id()?;
+            let date=itl_rs::unix_to_apple(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs() as i64);
+            g.lists.push(folder_record(pid,id,&name,parent,date)?);
+            let pid=format!("{pid:016X}");report["playlist_pid"]=json!(pid);
+            let mut p=json!({"Name":name,"Playlist Persistent ID":pid,"Folder":true,"Playlist Items":[]});
+            if parent!=0{p["Parent Persistent ID"]=json!(format!("{parent:016X}"))}
+            expected.push(p);
+        }
+        NativeEdit::MovePlaylist{pid,expected_parent,parent}=>{
+            let i=g.target_node(&pid)?;
+            let old=get64(&g.lists[i],528)?;let expected_old=match expected_parent.as_deref(){Some(v)=>pid_arg(v)?,None=>0};
+            if old!=expected_old{return Err("Playlist parent changed; reload before moving".into())}
+            let new=g.folder_parent(parent.as_deref())?;
+            if old==new{return Err("Playlist is already in that folder".into())}
+            put64(&mut g.lists[i],528,new);
+            if new==0{expected[i].as_object_mut().ok_or("Missing expected playlist")?.remove("Parent Persistent ID");}
+            else{expected[i]["Parent Persistent ID"]=json!(format!("{new:016X}"))}
+            report["playlist_pid"]=json!(pid);
+        }
         NativeEdit::RenamePlaylist{pid,name}=>{
-            checked_label(&name)?;let i=g.target(&pid)?;let r=&g.lists[i];
+            checked_label(&name)?;let i=g.target_node(&pid)?;let r=&g.lists[i];
             let (fields,_,_)=playlist_parts(r)?;let at=fields[0].0;let n=get32(r,at+8)? as usize;
             let mut changed=r[..at].to_vec();changed.extend(text(0x64,get32(r,at+16)?,&name,false));changed.extend(&r[at+n..]);
             let len=changed.len() as u32;put(&mut changed,8,len);g.lists[i]=changed;expected[i]["Name"]=json!(name);report["playlist_pid"]=json!(pid);
@@ -1132,6 +1325,8 @@ fn edit_native_bytes(raw:&[u8],edit:NativeEdit)->Result<(Vec<u8>,Value),String>{
             report["modified_tracks"]=json!(modified);
         }
     }
+    g.rebuild_folder_layout(&mut expected)?;
+    g.order_folder_hierarchy(&mut expected)?;
     let out=g.finish()?;let after=crate::itl::import_experimental_bytes(&out)?;
     let parsed=NativeGraph::parse(&out)?;
     if let Some((specs,assigned))=appended{

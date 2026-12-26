@@ -14,6 +14,9 @@ ColumnLayout{
     property var artistOverrides:({})
     property var drives:controller.drives.length?JSON.parse(controller.drives):[]
     property var preview:controller.report.length?JSON.parse(controller.report):({})
+    property var editions:controller.releaseCandidates.length?JSON.parse(controller.releaseCandidates):[]
+    property int chosenEdition:-1
+    onEditionsChanged:chosenEdition=-1
     property bool canAddToLibrary:false
     signal addToLibrary(string folder)
     signal smokeResult(bool success,string message)
@@ -39,9 +42,31 @@ ColumnLayout{
                 if((page.disc.tracks||[]).length!==2||!controller.inspectedDevice.includes("synthetic-cd-only")){fail("Mock TOC failed");return}
                 const second=cdTracksView.itemAtIndex(1)
                 if(!second)return
-                album.text="Synthetic CD";albumArtist.text="Fictif";genre.text="Test";year.text="2001"
+                album.text="Manual CD";albumArtist.text="Manual Artist";genre.text="Test";year.text="1999"
                 second.selectionBox.click()
-                if(second.selectionBox.checked||Object.keys(page.selected).length!==1){fail("CD checkbox failed");return}
+                if(second.selectionBox.checked||Object.keys(page.selected).length!==1||controller.discId.length!==28){fail("CD checkbox/Disc ID failed");return}
+                metadataLookup.click();phase=20
+            }else if(phase===20){
+                if(!confirmMetadata.visible)return
+                confirmMetadata.standardButton(Dialog.Cancel).click()
+                if(controller.busy||page.editions.length||album.text!=="Manual CD"){fail("Unconfirmed lookup altered metadata");return}
+                metadataLookup.click();phase=21
+            }else if(phase===21){
+                if(!confirmMetadata.visible)return
+                confirmMetadata.standardButton(Dialog.Ok).click();phase=22
+            }else if(phase===22){
+                if(controller.busy)return
+                if(page.editions.length!==2||page.chosenEdition!==-1||album.text!=="Manual CD"||Object.keys(page.selected).length!==1){fail("Mock release preview auto-applied");return}
+                page.chosenEdition=1;editionApply.click();phase=23
+            }else if(phase===23){
+                if(!confirmEdition.visible)return
+                confirmEdition.standardButton(Dialog.Cancel).click()
+                if(album.text!=="Manual CD"){fail("Cancelled edition applied");return}
+                editionApply.click();phase=24
+            }else if(phase===24){
+                if(!confirmEdition.visible)return
+                confirmEdition.standardButton(Dialog.Ok).click()
+                if(album.text!=="Synthetic CD"||albumArtist.text!=="Fictif"||year.text!=="2001"||genre.text!=="Test"||page.titleOverrides[1]!=="Synthetic first"||Object.keys(page.selected).length!==1){fail("Confirmed edition metadata/selection mismatch");return}
                 formatChoice.currentIndex=1;quality.currentIndex=5
                 prepareButton.click()
                 if(!page.preview.token||page.preview.tracks.length!==1||page.preview.total_pcm_bytes!==176400||!controller.smokeTargetEmpty()){fail("CD dry-run failed");return}
@@ -90,6 +115,16 @@ ColumnLayout{
             tracks:(disc.tracks||[]).map(t=>({number:t.number,title:titleOverrides[t.number]!==undefined?titleOverrides[t.number]:t.title,
               artist:artistOverrides[t.number]!==undefined?artistOverrides[t.number]:(t.artist||albumArtist.text),duration_seconds:t.duration_seconds}))}
     }
+    function useEdition(){
+        const result=controller.selectReleaseMetadata(chosenEdition,JSON.stringify(metadata()))
+        if(!result.length)return
+        const candidate=JSON.parse(result)
+        album.text=candidate.album;albumArtist.text=candidate.album_artist
+        year.text=candidate.year?String(candidate.year):"";genre.text=candidate.genre||""
+        let titles={},artists={}
+        for(let t of candidate.tracks){titles[t.number]=t.title;artists[t.number]=t.artist}
+        titleOverrides=titles;artistOverrides=artists;change()
+    }
     function chosenFormat(){
         if(formatChoice.currentIndex===0)return {Mp3:{kbps:Number(quality.currentText)}}
         if(formatChoice.currentIndex===1)return {Flac:{compression:Number(quality.currentText)}}
@@ -110,6 +145,52 @@ ColumnLayout{
     Label{visible:page.drives.length>0&&!controller.readAvailable;text:"L’adaptateur CDDA libcdio/paranoia est indisponible.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
     Label{visible:page.drives.length>0&&!controller.encodeAvailable;text:"FFmpeg et ffprobe sont requis pour l’encodage.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
     Label{visible:controller.inspectedDevice.length>0;text:"CD lu : "+controller.inspectedDevice;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    RowLayout{
+        Layout.fillWidth:true;visible:(page.disc.tracks||[]).length>0
+        Button{id:metadataLookup;text:"Chercher sur MusicBrainz…";enabled:!controller.busy&&controller.discId.length>0;onClicked:{confirmMetadata.confirmed=controller.discId;confirmMetadata.open()}}
+        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:controller.discId.length?"Recherche facultative de l’identifiant du CD.":"TOC non prise en charge pour la recherche; saisie manuelle disponible."}
+    }
+    GroupBox{
+        title:"Éditions MusicBrainz compatibles";Layout.fillWidth:true;visible:page.editions.length>0
+        ColumnLayout{
+            anchors.fill:parent
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Vérifiez la pochette, le pays, la date et le numéro de catalogue de votre CD. Un même Disc ID peut correspondre à plusieurs éditions."}
+            ListView{
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(220,page.editions.length*66);clip:true;model:page.editions
+                delegate:ItemDelegate{
+                    required property var modelData
+                    required property int index
+                    width:ListView.view.width;height:66;highlighted:page.chosenEdition===index
+                    onClicked:page.chosenEdition=index
+                    contentItem:ColumnLayout{
+                        Label{Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight;text:modelData.disc.album+" · "+modelData.disc.album_artist}
+                        Label{Layout.fillWidth:true;elide:Text.ElideRight;text:[modelData.date,modelData.country,"CD "+modelData.medium_position+"/"+modelData.media_count,modelData.barcode].filter(x=>!!x).join(" · ")}
+                        Label{Layout.fillWidth:true;elide:Text.ElideRight;text:modelData.labels.join(" · ")}
+                    }
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{visible:page.chosenEdition>=0;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Vérifiez les titres et artistes avant de remplacer les champs."}
+            ListView{
+                Layout.fillWidth:true;Layout.preferredHeight:160;visible:page.chosenEdition>=0;clip:true
+                model:page.chosenEdition>=0?page.editions[page.chosenEdition].disc.tracks:[]
+                delegate:Label{required property var modelData;width:ListView.view.width;elide:Text.ElideRight;text:modelData.number+". "+modelData.title+" · "+modelData.artist}
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Button{id:editionApply;text:"Utiliser cette édition et remplacer les champs";enabled:page.chosenEdition>=0&&!controller.busy;onClicked:confirmEdition.open()}
+        }
+    }
+    Dialog{
+        id:confirmMetadata;title:"Consulter MusicBrainz";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel;width:Math.min(500,page.width)
+        property string confirmed:""
+        onAccepted:controller.lookupDiscMetadata(confirmed)
+        contentItem:Label{wrapMode:Text.WordWrap;text:"Envoyer seulement l’identifiant public calculé depuis la table de pistes du CD à MusicBrainz ? Aucun média, chemin local ou historique n’est envoyé. Aucun résultat n’est appliqué automatiquement.\n\n"+confirmMetadata.confirmed}
+    }
+    Dialog{
+        id:confirmEdition;title:"Utiliser les métadonnées de cette édition";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel;width:Math.min(500,page.width)
+        onAccepted:page.useEdition()
+        contentItem:Label{wrapMode:Text.WordWrap;text:"Remplacer le titre de l’album, l’artiste de l’album, l’année disponible et les titres/artistes des pistes avec l’édition choisie ? Les durées physiques, pistes cochées et genre saisi restent inchangés."}
+    }
     GroupBox{
         title:"Informations du CD";Layout.fillWidth:true;visible:(page.disc.tracks||[]).length>0;enabled:!controller.busy
         GridLayout{
@@ -207,5 +288,5 @@ ColumnLayout{
         onAccepted:controller.applyPreview(page.preview.token)
         contentItem:Label{wrapMode:Text.WordWrap;text:"Extraire "+(page.preview.tracks||[]).length+" piste(s) du lecteur sélectionné et créer un nouvel album ? Une copie temporaire et un décodage de vérification sont effectués. Aucun fichier existant ne sera remplacé. Ne retirez pas le disque pendant l’importation."}
     }
-    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Import CDDA expérimental. Les encodeurs ont été testés sur silence synthétique ; aucun lecteur physique n’a encore été validé. Métadonnées saisies manuellement. Aucun téléchargement ni éjection automatique."}
+    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Import CDDA expérimental. Les encodeurs ont été testés sur silence synthétique ; aucun lecteur physique n’a encore été validé. Métadonnées manuelles ou recherche MusicBrainz facultative. Aucun téléchargement de musique ni éjection automatique."}
 }

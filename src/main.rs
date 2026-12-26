@@ -13,7 +13,7 @@ fn execute() -> Result<(), String> {
     match args.next().as_deref().and_then(|a| a.to_str()) {
         None | Some("-h" | "--help") => {
             println!(
-                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\ndirect-itl ITL_OU_DOSSIER CACHE_PRIVÉ [--map ANCIEN=DESTINATION]\ninspect-itunes-folder DOSSIER · proposed-library-folder · aperçus lecture seule\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\npreview-ios-route BASE.sqlite ID_LISTE COPIE_IPAD.sqlite (--wal WAL | --checkpointed) COPIE_IPOD.sqlite (--wal WAL | --checkpointed)\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
+                "RockDock · moteur Rust natif\nUsage : rockdock import-xml BIBLIOTHÈQUE.xml [--json]\ncache-build XML NOUVEAU.sqlite [--map ANCIEN=DESTINATION] · cache-page BASE.sqlite [RECHERCHE] · optimize-search BASE.sqlite\nbridge-preview XML SNAPSHOT.json · bridge-import XML SNAPSHOT.json NOUVEAU.sqlite\ncreate-library NOUVEAU.sqlite NOM · import-folder DOSSIER NOUVEAU.sqlite · export-xml BASE.sqlite NOUVEAU.xml · export-playlist BASE.sqlite ORDINAL NOUVEAU.xml\npreview-playlist-import BASE.sqlite LISTE.xml · apply-playlist-import BASE.sqlite LISTE.xml JETON [--allow-same-name]\nreview-library BASE.sqlite duplicates|locations [NOUVEAU_RAPPORT.json] · preview-track-removal BASE.sqlite ID… · apply-track-removal BASE.sqlite JETON ID… · last-track-removal BASE.sqlite · undo-track-removal BASE.sqlite LOT\npreview-locations BASE.sqlite REGLES.json · apply-locations BASE.sqlite REGLES.json JETON [--replace-existing] · export-location-report BASE.sqlite REGLES.json JETON NOUVEAU.json\ndirect-itl ITL_OU_DOSSIER CACHE_PRIVÉ [--map ANCIEN=DESTINATION]\ninspect-itunes-folder DOSSIER · proposed-library-folder · aperçus lecture seule\nprobe-itl COPIE.itl · compare-itl-xml COPIE.itl COPIE.xml · import-itl-experimental COPIE.itl NOUVEAU.sqlite\nrecommendations BASE.sqlite ID [--online] · suggestions locales, option ListenBrainz explicite\nrecording-search BASE.sqlite ID --online · recherche explicite d’un enregistrement MusicBrainz (titre, artiste, album)\ntag-preview BASE.sqlite ID · tag-export BASE.sqlite ID NOUVEAU_FICHIER [--cover]\nartwork-file-preview BASE.sqlite ID IMAGE BACKUP|- · artwork-file-apply BASE.sqlite ID IMAGE BACKUP|- JETON --replace-original\ninspect-ios-snapshot COPIE.sqlite (--wal COPIE-wal | --checkpointed) [--playlist ID]\npreview-ios-route BASE.sqlite ID_LISTE COPIE_IPAD.sqlite (--wal WAL | --checkpointed) COPIE_IPOD.sqlite (--wal WAL | --checkpointed)\ndiscover-ios · détecter USB sans appairage\nlab-simulate NOUVEAU_DOSSIER · simulation sans appareil physique\ngui [BASE.sqlite | --choose-library] · Interface Qt6 native
 gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture seule sur les sources · aucun accès aux appareils."
             );
             Ok(())
@@ -77,6 +77,21 @@ gui-gtk-reference · Ancienne interface de référence (feature gtk4)\nLecture s
                 write!(out, "{}", rockdock::summary(&lib)?).map_err(|e| e.to_string())?;
             }
             Ok(())
+        }
+        Some(action @ ("artwork-file-preview"|"artwork-file-apply"))=>{
+            let apply=action=="artwork-file-apply";
+            let db=args.next().ok_or("Base requise")?;let id=args.next().ok_or("ID requis")?;
+            let cover=args.next().ok_or("Image PNG/JPEG locale requise")?;let backup=args.next().ok_or("Chemin de sauvegarde frère ou '-' pour le nom automatique requis")?;
+            let backup=if backup=="-"{None}else{Some(Path::new(&backup))};
+            let report=if apply{
+                let token=args.next().ok_or("Jeton du dernier aperçu requis")?;
+                if args.next().as_deref()!=Some(std::ffi::OsStr::new("--replace-original"))||args.next().is_some(){return Err("Confirmation explicite --replace-original requise".into())}
+                rockdock::artwork_write::apply(Path::new(&db),&id.to_string_lossy(),Path::new(&cover),backup,&token.to_string_lossy(),true)?
+            }else{
+                if args.next().is_some(){return Err("Arguments inattendus".into())}
+                rockdock::artwork_write::preview(Path::new(&db),&id.to_string_lossy(),Path::new(&cover),backup)?
+            };
+            println!("{}",serde_json::to_string_pretty(&report).map_err(|e|e.to_string())?);Ok(())
         }
         Some("tag-preview") => {
             let db = args.next().ok_or("Base requise")?;

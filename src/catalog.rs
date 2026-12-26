@@ -3164,17 +3164,17 @@ mod location_association_undo_tests{
 pub(crate) fn recommendation_tracks(path:&Path)->Result<Vec<crate::recommendations::Track>,String>{
     let db=Db::open(path,1)?;verify_catalog(&db)?;
     let _budget=db.restrict_snapshot();
-    let rows=db.prepare(&format!(r#"SELECT t.track_id,t.title,t.artist,t.album,
+    let rows=db.prepare(&format!(r#"SELECT t.track_id,t.persistent_id,t.title,t.artist,t.album,
         COALESCE(json_extract(t.raw,'$.Genre'),''),
         COALESCE(json_extract(t.raw,'$.Year'),''),
         COALESCE(json_extract(t.raw,'$."Total Time"'),0),
         COALESCE(json_extract(t.raw,'$."MusicBrainz Recording ID"'),''),
         COALESCE(json_extract(t.raw,'$.Location'),'')
-        FROM tracks t WHERE {} LIMIT 200001"#,active_clause(&db,"t.track_id")?))?.run(&[],9)?;
+        FROM tracks t WHERE {} LIMIT 200001"#,active_clause(&db,"t.track_id")?))?.run(&[],10)?;
     if rows.len()>200000{return Err("Bibliothèque de plus de 200 000 pistes : aperçu trop volumineux".into())}
     Ok(rows.into_iter().filter_map(|r|{
-        let [id,title,artist,album,genre,year,duration,recording_mbid,uri]:[String;9]=r.try_into().ok()?;
-        Some(crate::recommendations::Track{id,title,artist,album,genre,year,duration_ms:duration.parse().unwrap_or(0),recording_mbid:crate::recommendations::mbid(&recording_mbid),uri})
+        let [id,pid,title,artist,album,genre,year,duration,recording_mbid,uri]:[String;10]=r.try_into().ok()?;
+        Some(crate::recommendations::Track{id,pid,title,artist,album,genre,year,duration_ms:duration.parse().unwrap_or(0),recording_mbid:crate::recommendations::mbid(&recording_mbid),uri})
     }).collect())
 }
 fn recommendation_table(db:&Db,table:&str)->Result<bool,String>{

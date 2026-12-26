@@ -13,6 +13,8 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(QString, drives)]
         #[qproperty(QString, disc_data, cxx_name="discData")]
+        #[qproperty(QString, disc_id, cxx_name="discId")]
+        #[qproperty(QString, release_candidates, cxx_name="releaseCandidates")]
         #[qproperty(QString, report)]
         #[qproperty(QString, inspected_device, cxx_name="inspectedDevice")]
         #[qproperty(bool, busy)]
@@ -26,6 +28,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="inspectDrive"]
         fn inspect_drive(self:Pin<&mut Self>,device:&QString);
+        #[qinvokable]
+        #[cxx_name="lookupDiscMetadata"]
+        fn lookup_disc_metadata(self:Pin<&mut Self>,confirmed:&QString);
+        #[qinvokable]
+        #[cxx_name="selectReleaseMetadata"]
+        fn select_release_metadata(self:Pin<&mut Self>,index:i32,current:&QString)->QString;
         #[qinvokable]
         #[cxx_name="preparePreview"]
         fn prepare_preview(self:Pin<&mut Self>,metadata:&QString,format:&QString,destination:&QString,selected:&QString);
@@ -58,11 +66,11 @@ fn q(s:&str)->QString{QString::from(s)}
 fn path(s:&QString)->PathBuf{let s=s.to_string();if s.starts_with("file:"){PathBuf::from(QUrl::from(s.as_str()).to_local_file().map(|s|s.to_string()).unwrap_or_default())}else{PathBuf::from(s)}}
 #[derive(Default)]
 pub struct CdImportControllerState{
-    status:QString,drives:QString,disc_data:QString,report:QString,inspected_device:QString,busy:bool,read_available:bool,encode_available:bool,completed:i32,total:i32,
-    detected:Vec<Drive>,disc:Option<(Drive,Toc,Disc)>,plan:Option<PreparedRip>,mock_target:Option<PathBuf>,
+    status:QString,drives:QString,disc_data:QString,disc_id:QString,release_candidates:QString,report:QString,inspected_device:QString,busy:bool,read_available:bool,encode_available:bool,completed:i32,total:i32,
+    detected:Vec<Drive>,disc:Option<(Drive,Toc,Disc)>,plan:Option<PreparedRip>,mock_target:Option<PathBuf>,releases:Vec<rockdock::cd_musicbrainz::ReleasePreview>,
     rx:Option<mpsc::Receiver<Event>>,cancel:Option<Arc<AtomicBool>>,
 }
-enum Outcome{Discovered(Vec<Drive>,bool,bool),Inspected(Drive,Toc,Disc),Applied(RipSummary)}
+enum Outcome{Discovered(Vec<Drive>,bool,bool),Inspected(Drive,Toc,Disc),Metadata(Vec<rockdock::cd_musicbrainz::ReleasePreview>),Applied(RipSummary)}
 enum Event{Progress(usize,usize),Done(Result<Outcome,String>)}
 fn report(p:&RipSummary,applied:bool)->QString{
     q(&json!({"token":p.token,"source_id":p.source_id,"album_directory":p.album_directory,"tracks":p.tracks,"format":p.format,"total_pcm_bytes":p.total_pcm_bytes,"applied":applied}).to_string())
@@ -103,8 +111,8 @@ impl qobject::CdImportController{
         thread::spawn(move||{let result=work(cancel,tx.clone());let _=tx.send(Event::Done(result));});
     }
     fn clear_disc(mut self:Pin<&mut Self>){
-        let r=self.as_mut().rust_mut().get_mut();r.disc=None;r.plan=None;
-        self.as_mut().set_report(q(""));self.as_mut().set_disc_data(q(""));self.as_mut().set_inspected_device(q(""));
+        let r=self.as_mut().rust_mut().get_mut();r.disc=None;r.plan=None;r.releases.clear();
+        self.as_mut().set_report(q(""));self.as_mut().set_disc_data(q(""));self.as_mut().set_disc_id(q(""));self.as_mut().set_release_candidates(q(""));self.as_mut().set_inspected_device(q(""));
         self.as_mut().set_completed(0);self.as_mut().set_total(0);
     }
     pub fn discover(mut self:Pin<&mut Self>){
@@ -150,6 +158,46 @@ impl qobject::CdImportController{
     pub fn invalidate(mut self:Pin<&mut Self>){
         if *self.busy(){return}
         self.as_mut().rust_mut().get_mut().plan=None;self.as_mut().set_report(q(""));
+    }
+    pub fn lookup_disc_metadata(mut self:Pin<&mut Self>,confirmed:&QString){
+        if *self.busy(){return}
+        let confirmed=confirmed.to_string();
+        let Some((_,toc,_))=self.rust().disc.as_ref()else{return};
+        let mock=self.rust().mock_target.clone();
+        if std::env::var("ROCKDOCK_QT_CAPTURE_MODE").as_deref()==Ok("cd-import-mock")&&
+           mock.as_ref().is_none_or(|target|crate::smoke_device_fixture::target("cd-import-mock","cd-target").as_ref()!=Some(target)){
+            self.as_mut().set_status(q("Fixture de métadonnées CD invalide"));return
+        }
+        if rockdock::cd_musicbrainz::disc_id(toc).ok().as_deref()!=Some(&confirmed){self.as_mut().set_status(q("Disc ID non confirmé ou TOC non prise en charge"));return}
+        let toc=toc.clone();
+        self.as_mut().rust_mut().get_mut().releases.clear();self.as_mut().set_release_candidates(q(""));
+        self.start("Recherche explicite de l’identifiant du CD…",move|cancel,_|{
+            if mock.is_some(){
+                if cancel.load(Ordering::Relaxed){return Err("Recherche annulée".into())}
+                let tracks=json!([{"position":1,"number":"1","title":"Synthetic first","artist-credit":[{"name":"Fictif"}]},
+                    {"position":2,"number":"2","title":"Synthetic second","artist-credit":[{"name":"Autre"}]}]);
+                let release=|id:&str,title:&str,year:&str|json!({"id":id,"title":title,"date":year,"artist-credit":[{"name":"Fictif"}],
+                    "media":[{"position":1,"track-count":2,"discs":[{"id":confirmed}],"tracks":tracks}]});
+                let response=json!({"id":confirmed,"offsets":[150,225],"offset-count":2,"releases":[
+                    release("11111111-1111-1111-1111-111111111111","Incorrect edition","2000"),
+                    release("22222222-2222-2222-2222-222222222222","Synthetic CD","2001")]});
+                return Ok(Outcome::Metadata(rockdock::cd_musicbrainz::parse_exact_response(&toc,response.to_string().as_bytes())?))
+            }
+            Ok(Outcome::Metadata(rockdock::cd_musicbrainz::lookup(&toc,&confirmed,&cancel)?))
+        });
+    }
+    pub fn select_release_metadata(mut self:Pin<&mut Self>,index:i32,current:&QString)->QString{
+        if *self.busy()||index<0{return q("")}
+        let result=(||{
+            let (_,toc,_)=self.rust().disc.as_ref().ok_or("CD non lu")?;
+            let release=self.rust().releases.get(index as usize).ok_or("Choisissez une édition")?;
+            let current:Disc=serde_json::from_str(&current.to_string()).map_err(|_|"Métadonnées manuelles invalides")?;
+            rockdock::cd_musicbrainz::selected_metadata(toc,release,&current)
+        })();
+        match result{
+            Ok(disc)=>{self.as_mut().invalidate();self.as_mut().set_status(q("Édition choisie · métadonnées modifiables; aucune extraction"));q(&json!(disc).to_string())}
+            Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+        }
     }
     pub fn prepare_preview(mut self:Pin<&mut Self>,metadata:&QString,format:&QString,destination:&QString,selected:&QString){
         if *self.busy(){return}
@@ -214,8 +262,13 @@ impl qobject::CdImportController{
                         self.as_mut().set_status(q(&format!("{count} lecteur(s) détecté(s) · aucun disque lu")));
                     }
                     Ok(Outcome::Inspected(drive,toc,disc))=>{
-                        let count=disc.tracks.len();self.as_mut().set_inspected_device(q(&drive.device.to_string_lossy()));self.as_mut().set_disc_data(q(&json!(disc).to_string()));self.as_mut().rust_mut().get_mut().disc=Some((drive,toc,disc));
+                        let count=disc.tracks.len();self.as_mut().set_disc_id(q(&rockdock::cd_musicbrainz::disc_id(&toc).unwrap_or_default()));self.as_mut().set_inspected_device(q(&drive.device.to_string_lossy()));self.as_mut().set_disc_data(q(&json!(disc).to_string()));self.as_mut().rust_mut().get_mut().disc=Some((drive,toc,disc));
                         self.as_mut().set_status(q(&format!("{count} pistes audio · renseignez les métadonnées")));
+                    }
+                    Ok(Outcome::Metadata(releases))=>{
+                        let count=releases.len();self.as_mut().set_release_candidates(q(&json!(releases).to_string()));
+                        self.as_mut().rust_mut().get_mut().releases=releases;
+                        self.as_mut().set_status(q(&format!("{count} édition(s) compatible(s) · choisissez explicitement, ou poursuivez manuellement")));
                     }
                     Ok(Outcome::Applied(r))=>{self.as_mut().set_report(report(&r,true));self.as_mut().set_status(q("Album extrait, encodé et vérifié dans le nouveau dossier"));}
                     Err(e)=>{self.as_mut().set_status(q(&e));self.as_mut().set_report(q(""));}

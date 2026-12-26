@@ -104,6 +104,7 @@ pub mod media_map;
 pub mod media_categories;
 pub mod settings;
 pub mod tags;
+pub mod artwork_write;
 #[cfg(feature = "gtk4")]
 pub mod ui;
 
@@ -115,3 +116,6 @@ pub mod triage;
 pub mod android_sync;
 pub mod cd_rip;
 pub mod cd_rip_execute;
+
+pub mod native_recording_ids;
+pub mod cd_musicbrainz;

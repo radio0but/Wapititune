@@ -47,6 +47,15 @@ fn parse(body:&[u8])->Result<Vec<Candidate>,String>{
     Ok(out)
 }
 fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()}
+pub(crate) fn reserve_request()->Result<(),String>{
+    let t=now();
+    loop{
+        let next=NEXT_REQUEST.load(Ordering::Relaxed);
+        if next>t{return Err("Veuillez attendre avant une nouvelle recherche MusicBrainz.".into())}
+        if NEXT_REQUEST.compare_exchange(next,t.saturating_add(2),Ordering::Relaxed,Ordering::Relaxed).is_ok(){return Ok(())}
+    }
+}
+pub(crate) fn backoff(){NEXT_REQUEST.fetch_max(now().saturating_add(60),Ordering::Relaxed);}
 /// Called only after user sees and confirms the exact three metadata fields.
 pub fn search(path:&Path,id:&str,cancel:&AtomicBool)->Result<Vec<Candidate>,String>{
     if cancel.load(Ordering::Relaxed){return Err("Recherche annulée".into())}
@@ -54,12 +63,7 @@ pub fn search(path:&Path,id:&str,cancel:&AtomicBool)->Result<Vec<Candidate>,Stri
     // Whitelist only these three fields. Length, other tags, local paths and
     // listening history are deliberately absent from the network request.
     let q=query(&field(&raw,"Name"),&field(&raw,"Artist"),&field(&raw,"Album"))?;
-    let t=now();
-    loop{
-        let next=NEXT_REQUEST.load(Ordering::Relaxed);
-        if next>t{return Err("Veuillez attendre avant une nouvelle recherche MusicBrainz.".into())}
-        if NEXT_REQUEST.compare_exchange(next,t.saturating_add(2),Ordering::Relaxed,Ordering::Relaxed).is_ok(){break}
-    }
+    reserve_request()?;
     let out=Command::new("/usr/bin/curl").args(["--disable","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","12",
         "--max-filesize","1048576","--silent","--show-error","--user-agent","RockDock/0.2.0-alpha.1 (https://github.com/radio0but)",
         "--get","--data-urlencode",&format!("query={q}"),"--data-urlencode","fmt=json","--data-urlencode","limit=12",
@@ -71,7 +75,7 @@ pub fn search(path:&Path,id:&str,cancel:&AtomicBool)->Result<Vec<Candidate>,Stri
     let (body,status)=s.strip_suffix('\n').unwrap_or(s).rsplit_once('\n').ok_or("Réponse HTTP invalide")?;
     match status{
         "200"=>parse(body.as_bytes()),
-        "429"|"503"=>{NEXT_REQUEST.fetch_max(now().saturating_add(60),Ordering::Relaxed);Err("MusicBrainz est temporairement indisponible ou limite les requêtes; réessayez plus tard.".into())}
+        "429"|"503"=>{backoff();Err("MusicBrainz est temporairement indisponible ou limite les requêtes; réessayez plus tard.".into())}
         _=>Err(format!("MusicBrainz indisponible (HTTP {status})")),
     }
 }

@@ -25,6 +25,9 @@ pub mod qobject {
         #[cxx_name="preparePreview"]
         fn prepare_preview(self:Pin<&mut Self>,destination:&QString,selection:&QString);
         #[qinvokable]
+        #[cxx_name="preparePortableExport"]
+        fn prepare_portable_export(self:Pin<&mut Self>,destination:&QString,selection:&QString);
+        #[qinvokable]
         #[cxx_name="applyPreview"]
         fn apply_preview(self:Pin<&mut Self>,token:&QString);
         #[qinvokable]
@@ -50,18 +53,36 @@ use serde_json::json;
 pub struct AndroidController {
     status:QString,playlists:QString,report:QString,busy:bool,revision:i32,
     catalog:PathBuf,tracks:Vec<sync::Track>,lists:Vec<sync::Playlist>,
-    plan:Option<sync::Plan>,rx:Option<mpsc::Receiver<Result<Outcome,String>>>,cancel:Option<Arc<AtomicBool>>,
+    plan:Option<PendingPlan>,rx:Option<mpsc::Receiver<Result<Outcome,String>>>,cancel:Option<Arc<AtomicBool>>,
 }
-enum Outcome { Loaded(Vec<sync::Track>,Vec<sync::Playlist>), Preview(sync::Plan), Applied(sync::Preview) }
+enum PendingPlan{Managed(sync::Plan),Portable(sync::PortablePlan)}
+enum Outcome { Loaded(Vec<sync::Track>,Vec<sync::Playlist>), Preview(sync::Plan), Applied(sync::Preview),PortablePreview(sync::PortablePlan),PortableApplied(sync::PortablePreview) }
 fn q(s:&str)->QString{QString::from(s)}
 fn path(s:&QString)->PathBuf{let s=s.to_string();if s.starts_with("file:"){PathBuf::from(QUrl::from(s.as_str()).to_local_file().map(|s|s.to_string()).unwrap_or_default())}else{PathBuf::from(s)}}
+fn chosen_folder(s:&QString)->Result<PathBuf,String>{
+    let text=s.to_string();
+    if text.to_ascii_lowercase().starts_with("mtp:"){
+        return Err("Une adresse Dolphin mtp:/ n’est pas un dossier Linux monté. Choisissez l’export vers un dossier local, puis copiez-le manuellement avec Dolphin.".into());
+    }
+    let folder=path(s);
+    if !folder.is_absolute(){return Err("Choisissez un dossier local de l’ordinateur ou un vrai dossier Linux monté".into())}
+    Ok(folder)
+}
 fn report(p:&sync::Preview,applied:bool)->QString{
     q(&json!({"token":p.token,"destination":p.destination,"tracks":p.tracks,"playlists":p.playlists,"adds":p.adds,"updates":p.updates,"removes":p.removes,
         "unchanged":p.unchanged,"total_bytes":p.total_bytes,"changes":p.changes.iter().take(150).collect::<Vec<_>>(),"change_count":p.changes.len(),"applied":applied}).to_string())
 }
+fn portable_report(p:&sync::PortablePreview,applied:bool)->QString{
+    let base=&p.preview;
+    q(&json!({"token":base.token,"destination":base.destination,"tracks":base.tracks,"playlists":base.playlists,"adds":base.adds,"updates":0,"removes":0,
+        "unchanged":0,"total_bytes":base.total_bytes,"changes":base.changes.iter().take(150).collect::<Vec<_>>(),"change_count":base.changes.len(),"applied":applied,
+        "export_only":true,"export_directory":p.export_directory,"checksum_file":p.checksum_file,"manifest_file":p.manifest_file,"fat32_oversized_files":p.fat32_oversized_files}).to_string())
+}
 impl qobject::AndroidFolderController{
     pub fn smoke_target(&self)->QString{
-        let Some(target)=crate::smoke_device_fixture::target("android-folder-smoke","android-target")else{return q("")};
+        let mode=std::env::var("ROCKDOCK_QT_CAPTURE_MODE").unwrap_or_default();
+        if !matches!(mode.as_str(),"android-folder-smoke"|"android-portable-smoke"){return q("")}
+        let Some(target)=crate::smoke_device_fixture::target(&mode,"android-target")else{return q("")};
         if !crate::smoke_device_fixture::catalog_matches(&target,&self.rust().catalog){return q("")}
         q(&target.to_string_lossy())
     }
@@ -103,19 +124,35 @@ impl qobject::AndroidFolderController{
     pub fn prepare_preview(mut self:Pin<&mut Self>,destination:&QString,selection:&QString){
         if *self.busy(){return}self.as_mut().invalidate();
         let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
-        let p=path(destination);let cat=self.rust().catalog.clone();
+        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let cat=self.rust().catalog.clone();
         self.start("Vérification des fichiers et du dossier Android…",move|cancel|{
             let lib=rockdock::catalog::export_library(&cat)?;
             let (tracks,lists)=sync::catalogue_inputs(&lib)?;
             Ok(Outcome::Preview(sync::plan(&p,&tracks,&lists,&s,&cancel)?))
         });
     }
+    pub fn prepare_portable_export(mut self:Pin<&mut Self>,destination:&QString,selection:&QString){
+        if *self.busy(){return}self.as_mut().invalidate();
+        let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
+        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let cat=self.rust().catalog.clone();
+        self.start("Préparation de l’export local (aucun appareil)…",move|cancel|{
+            let lib=rockdock::catalog::export_library(&cat)?;
+            let (tracks,lists)=sync::catalogue_inputs(&lib)?;
+            Ok(Outcome::PortablePreview(sync::plan_portable(&p,&tracks,&lists,&s,&cancel)?))
+        });
+    }
     pub fn apply_preview(mut self:Pin<&mut Self>,token:&QString){
         if *self.busy(){return}
         let token=token.to_string();let Some(p)=self.as_mut().rust_mut().get_mut().plan.take()else{return};
-        if p.preview.token!=token{self.as_mut().invalidate();self.as_mut().set_status(q("Confirmation invalide"));return}
+        let expected=match &p{PendingPlan::Managed(p)=>&p.preview.token,PendingPlan::Portable(p)=>&p.preview().preview.token};
+        if expected!=&token{self.as_mut().invalidate();self.as_mut().set_status(q("Confirmation invalide"));return}
         self.as_mut().set_report(q(""));
-        self.start("Copie temporaire et contrôle des empreintes…",move|cancel|Ok(Outcome::Applied(sync::apply(p,&token,&cancel)?)));
+        match p{
+            PendingPlan::Managed(p)=>self.start("Copie temporaire et contrôle des empreintes…",move|cancel|Ok(Outcome::Applied(sync::apply(p,&token,&cancel)?))),
+            PendingPlan::Portable(p)=>self.start("Copie locale et relecture des empreintes d’export…",move|cancel|Ok(Outcome::PortableApplied(sync::apply_portable(p,&token,&cancel)?))),
+        }
     }
     pub fn cancel(self:Pin<&mut Self>){if let Some(cancel)=&self.rust().cancel{cancel.store(true,Ordering::Relaxed)}}
     pub fn invalidate(mut self:Pin<&mut Self>){
@@ -135,8 +172,10 @@ impl qobject::AndroidFolderController{
                 self.as_mut().set_playlists(q(&json!(list).to_string()));let n=*self.revision()+1;self.as_mut().set_revision(n);
                 self.as_mut().set_status(q(&format!("{count} fichiers audio référencés")));
             },
-            Ok(Outcome::Preview(p))=>{self.as_mut().set_report(report(&p.preview,false));self.as_mut().rust_mut().get_mut().plan=Some(p);self.as_mut().set_status(q("Aperçu calculé · aucun fichier modifié"));},
+            Ok(Outcome::Preview(p))=>{self.as_mut().set_report(report(&p.preview,false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Managed(p));self.as_mut().set_status(q("Aperçu calculé · aucun fichier modifié"));},
             Ok(Outcome::Applied(p))=>{self.as_mut().set_report(report(&p,true));self.as_mut().set_status(q("Synchronisation locale terminée · sélection écrite dans le dossier Wapititune Sync"));},
+            Ok(Outcome::PortablePreview(p))=>{self.as_mut().set_report(portable_report(p.preview(),false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Portable(p));self.as_mut().set_status(q("Aperçu d’export calculé · aucun appareil ni fichier modifié"));},
+            Ok(Outcome::PortableApplied(p))=>{self.as_mut().set_report(portable_report(&p,true));self.as_mut().set_status(q("Export local vérifié · aucune musique n’a encore été transférée sur le téléphone"));},
             Err(e)=>{self.as_mut().set_status(q(&e));self.as_mut().set_report(q(""));},
         }
     }

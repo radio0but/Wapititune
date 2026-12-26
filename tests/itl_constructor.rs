@@ -205,3 +205,56 @@ fn native_append_scan_reference_duplicate_noop_unsupported_and_cancel(){
     let mut externally_changed=std::fs::read(&dest).unwrap();externally_changed[100]^=1;std::fs::write(&dest,&externally_changed).unwrap();
     assert!(!is_native_editable(&dest));assert!(append_native_references(&dest,third["sha256"].as_str().unwrap(),&[a],false,&AtomicBool::new(false),|_,_|{}).is_err());assert_eq!(std::fs::read(&dest).unwrap(),externally_changed);
 }
+
+#[test]
+fn owned_native_folder_hierarchy_is_transactional_and_preserves_occurrences(){
+    use rockdock::itl_constructor::{NativeEdit,create_native_editable_copy,edit_native_candidate,is_native_editable};
+    use serde_json::json;
+    let d=TestDir::new();
+    let original=d.path().join("source.itl");
+    let owned=d.path().join("folder-copy.itl");
+    write_new_candidate(&candidate(),&original).unwrap();
+    let original_bytes=std::fs::read(&original).unwrap();
+    let base=rockdock::itl::import_experimental(&original).unwrap();
+    let adoption=create_native_editable_copy(&original,&owned).unwrap();
+    let mut revision=adoption["sha256"].as_str().unwrap().to_owned();
+    let list=base["Playlists"][14]["Playlist Persistent ID"].as_str().unwrap().to_owned();
+    let original_members=base["Playlists"][14]["Playlist Items"].clone();
+    let create=edit_native_candidate(&owned,&revision,NativeEdit::CreatePlaylistFolder{name:"Folder A".into(),parent:None}).unwrap();
+    let a=create["playlist_pid"].as_str().unwrap().to_owned();revision=create["sha256"].as_str().unwrap().into();
+    assert_eq!(std::fs::read(create["backup"].as_str().unwrap()).unwrap(),original_bytes);
+    let b=edit_native_candidate(&owned,&revision,NativeEdit::CreatePlaylistFolder{name:"Folder B".into(),parent:Some(a.clone())}).unwrap();
+    let child=b["playlist_pid"].as_str().unwrap().to_owned();revision=b["sha256"].as_str().unwrap().into();
+    let before=std::fs::read(&owned).unwrap();
+    assert!(edit_native_candidate(&owned,&revision,NativeEdit::MovePlaylist{pid:a.clone(),expected_parent:None,parent:Some(child.clone())}).is_err());
+    assert_eq!(std::fs::read(&owned).unwrap(),before);
+    assert!(edit_native_candidate(&owned,&revision,NativeEdit::MovePlaylist{pid:list.clone(),expected_parent:None,parent:Some(list.clone())}).is_err());
+    let moved=edit_native_candidate(&owned,&revision,NativeEdit::MovePlaylist{pid:list.clone(),expected_parent:None,parent:Some(child.clone())}).unwrap();
+    revision=moved["sha256"].as_str().unwrap().into();
+    let check=rockdock::itl::import_experimental(&owned).unwrap();
+    let find=|pid:&str|check["Playlists"].as_array().unwrap().iter().find(|p|p["Playlist Persistent ID"].as_str()==Some(pid)).unwrap();
+    assert_eq!(find(&list)["Playlist Items"],original_members);
+    assert_eq!(find(&list)["Parent Persistent ID"],child);
+    assert_eq!(find(&child)["Parent Persistent ID"],a);
+    let pos=|pid:&str|check["Playlists"].as_array().unwrap().iter().position(|p|p["Playlist Persistent ID"].as_str()==Some(pid)).unwrap();
+    assert!(pos(&a)<pos(&child)&&pos(&child)<pos(&list)); // iTunes reads parents before children
+    assert_eq!(find(&a)["Folder"],true);assert_eq!(find(&child)["Folder"],true);
+    let union=json!([original_members[0],original_members[1]]);
+    assert_eq!(find(&a)["Playlist Items"],union);assert_eq!(find(&child)["Playlist Items"],union);
+    let renamed=edit_native_candidate(&owned,&revision,NativeEdit::RenamePlaylist{pid:a.clone(),name:"Folder renamed".into()}).unwrap();
+    revision=renamed["sha256"].as_str().unwrap().into();
+    assert!(edit_native_candidate(&owned,&revision,NativeEdit::MovePlaylist{pid:list.clone(),expected_parent:None,parent:None}).is_err());
+    let out=edit_native_candidate(&owned,&revision,NativeEdit::MovePlaylist{pid:list.clone(),expected_parent:Some(child.clone()),parent:None}).unwrap();
+    revision=out["sha256"].as_str().unwrap().into();
+    let after=rockdock::itl::import_experimental(&owned).unwrap();
+    let find=|pid:&str|after["Playlists"].as_array().unwrap().iter().find(|p|p["Playlist Persistent ID"].as_str()==Some(pid)).unwrap();
+    assert_eq!(find(&list)["Playlist Items"],original_members);
+    assert!(find(&list).get("Parent Persistent ID").is_none());
+    assert_eq!(find(&child)["Parent Persistent ID"],a);
+    assert_eq!(find(&a)["Name"],"Folder renamed");
+    assert_eq!(find(&a)["Playlist Items"],json!([]));assert_eq!(find(&child)["Playlist Items"],json!([]));
+    assert_eq!(after["Tracks"],base["Tracks"]);assert_eq!(after["Library Persistent ID"],base["Library Persistent ID"]);
+    assert_eq!(&after["Playlists"].as_array().unwrap()[..14],&base["Playlists"].as_array().unwrap()[..14]);
+    assert_eq!(std::fs::read(&original).unwrap(),original_bytes);assert!(is_native_editable(&owned));
+    assert!(edit_native_candidate(&owned,&revision,NativeEdit::DeletePlaylist{pid:a}).is_err());
+}

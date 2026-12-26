@@ -325,7 +325,7 @@ remain read-only. Fresh empty default libraries continue to allow initial
 folder fill; the marker is created for the populated result. The editor
 validates each graph's known sections, shared string intern namespaces,
 album/artist associations, system playlists, track IDs and persistent IDs.
-It rejects unsupported layouts, smart/folder/system playlist edits and
+It rejects unsupported layouts, arbitrary smart/system playlist edits and
 unknown fields rather than rewriting an arbitrary historical library.
 
 Supported edits: ordinary playlists create, rename, delete, append,
@@ -336,7 +336,7 @@ title, artist, album, album artist, genre, composer, comments, rating,
 play count, year, track/disc numbers and counts. Album and effective
 artist associations are rebuilt only when required, retaining existing
 matching association IDs/PIDs and all unmodified sections. Unsupported
-metadata, smart playlists/folders, artwork and physical-media writing
+metadata, arbitrary smart playlists, folder deletion, artwork and physical-media writing
 are not silently emulated by the binary writer. Local recommendations can
 be materialized as an ordinary ITL playlist from reviewed local suggestions
 or opt-in available ListenBrainz results; refreshing the recommendation
@@ -352,6 +352,44 @@ layouts fail closed. A crash between the file and marker exchanges may
 leave a valid candidate whose marker does not match; it remains
 read-only, with the previous bytes preserved. This is not unrestricted
 multi-application concurrent editing or automatic crash recovery.
+
+### Native playlist folders (version-gated experimental transaction)
+
+The owned independent 12.10.11.2 representation supports create folder,
+rename folder, move an existing ordinary playlist or folder into/out of an
+existing folder, and nested hierarchy. Deleting a folder and native smart
+rules remain refused; external or historic ITL remains read-only. The
+parent PID and exact previous revision are checked; unknown parent, cycle,
+excess depth/aggregate size and inconsistent child criteria fail closed.
+A folder is not an ordinary playlist: the observed 112-byte information
+record and SLst child-PID criteria represent the direct child set, with
+an aggregate unique union of their track IDs. Existing aggregate occurrence
+IDs/order are retained where possible; ordinary duplicate occurrences and
+all existing track/library/playlist IDs stay intact. Parent must precede
+child in file order; a controlled initial negative iTunes test flattened
+an ordinary child despite correct parent PID. The corrected stable
+preorder preserved unrelated sibling order and restored nesting.
+
+Genuine iTunes 12.10.11.2 synthetic-only oracle: created empty folder,
+added one and then two ordinary playlists (including A–B–A), created a
+nested folder, moved one playlist back to root, and verified the native
+folder mirror and child/aggregate representation in genuine ITLs/XML.
+Two independently generated corrected candidates then opened in genuine
+iTunes and exported exact library/track/playlist persistent IDs, names,
+folder flags, parents and ordered ordinary occurrences: nested B→Two,
+One either root or inside A. Folder A had B,C then B,C,A after One moved
+back in, while B retained B,C; both folder unions and all ordinary
+occurrences matched. This is a controlled 3-track, 2-playlist experiment,
+not proof of arbitrary Apple-authored structures or physical device sync.
+The native JSON transaction API is also connected to Qt folder create,
+rename and move dialogs. The native dialog binds PID, previous parent
+and name to the current read-only index, hides self/descendant targets,
+and selects ordinary playlists by PID after commit; source revision,
+marker and cycle checks still run in the engine. The GUI smoke recipe
+`python3 qt-desktop/tests/native_itl_folders.py` creates silent fixtures
+and exercises dialog clicks, nested move-in/out, rename, cycle refusal,
+backup count and an unmarked historical copy; run with built integrated
+CLI/Qt binaries in a restricted offscreen namespace. The integrated actual Qt smoke passed for all seven guarded transactions, historical-copy refusal and unchanged source media.
 
 ### Genuine iTunes oracle
 

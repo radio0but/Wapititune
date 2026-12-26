@@ -10,6 +10,7 @@ ColumnLayout {
     required property string catalogPath
     property string loadedPath:""
     property string destination:""
+    property bool exportOnly:false
     property bool allTracks:false
     property var selectedTracks:({})
     property var excludedTracks:({})
@@ -19,7 +20,8 @@ ColumnLayout {
     property var lists:controller.playlists.length?JSON.parse(controller.playlists):[]
     property var preview:controller.report.length?JSON.parse(controller.report):({})
     signal smokeResult(bool success,string message)
-    function startSmoke(){androidSmoke.start()}
+    property bool smokePortable:false
+    function startSmoke(portable){smokePortable=!!portable;androidSmoke.start()}
     Timer{
         id:androidSmoke;interval:120;repeat:true
         property int phase:0
@@ -31,6 +33,8 @@ ColumnLayout {
                 if(controller.busy||page.trackPage.count!==3||page.lists.length!==1)return
                 const target=controller.smokeTarget()
                 if(!target.length||!controller.smokeTargetEmpty()){fail("Unsafe fixture path");return}
+                if(page.smokePortable&&!page.exportOnly)portableChoice.click()
+                if(page.smokePortable!==page.exportOnly){fail("Wrong transfer mode");return}
                 page.destination=target
                 if(!playlistSelection.itemAtIndex(0))return
                 playlistSelection.itemAtIndex(0).click();phase=1
@@ -49,7 +53,7 @@ ColumnLayout {
                 previewButton.click();phase=3
             }else if(phase===3){
                 if(controller.busy)return
-                if(!page.preview.token||page.preview.tracks!==2||page.preview.playlists!==1||page.preview.adds!==3||page.preview.removes!==0||page.preview.applied||!controller.smokeTargetEmpty()){fail("Wrong dry-run");return}
+                if(!page.preview.token||page.preview.tracks!==2||page.preview.playlists!==1||page.preview.adds!==3||page.preview.removes!==0||page.preview.applied||!!page.preview.export_only!==page.smokePortable||!controller.smokeTargetEmpty()){fail("Wrong dry-run");return}
                 applyButton.click();phase=4
             }else if(phase===4){
                 if(!confirmSync.visible)return
@@ -62,7 +66,8 @@ ColumnLayout {
             }else if(phase===6){
                 if(controller.busy)return
                 if(!page.preview.applied||page.preview.tracks!==2||page.preview.playlists!==1||controller.smokeTargetEmpty()){fail("Confirmed folder copy failed");return}
-                stop();page.smokeResult(true,"Android checkbox/playlist/exclusion, cancelled preview, dry-run, modal cancel/confirm, local copy PASS")
+                if(page.smokePortable&&(!page.preview.export_only||!page.preview.export_directory||page.preview.checksum_file!=="SHA256SUMS")){fail("Wrong portable receipt");return}
+                stop();page.smokeResult(true,page.smokePortable?"Android portable local export checkbox/playlist/cancel/confirmation PASS":"Android checkbox/playlist/exclusion, cancelled preview, dry-run, modal cancel/confirm, local copy PASS")
             }
         }
     }
@@ -86,12 +91,17 @@ ColumnLayout {
     }
     Timer{interval:100;running:controller.busy;repeat:true;onTriggered:controller.poll()}
     Timer{id:searchDebounce;interval:160;onTriggered:page.reloadTracks()}
-    FolderDialog{id:folderPicker;title:"Choisir le dossier Musique monté";onAccepted:{page.destination=selectedFolder.toString();page.change()}}
+    FolderDialog{id:folderPicker;title:page.exportOnly?"Choisir un dossier local pour l’export":"Choisir le dossier Musique monté";onAccepted:{page.destination=selectedFolder.toString();page.change()}}
     Label{text:"Android · Musicolet";font.bold:true;font.pixelSize:22}
-    Label{text:"Sélectionnez les morceaux et listes, puis le dossier Musique local ou monté. Seul le sous-dossier « Wapititune Sync » est géré. Ni votre bibliothèque ni les autres fichiers du téléphone ne sont modifiés.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+    Label{text:"Sélectionnez les morceaux et listes, puis choisissez comment les transférer. Le mode synchronisation exige un dossier Linux monté prenant en charge la publication atomique; il ne gère que « Wapititune Sync ».";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+    RadioButton{text:"Synchroniser un dossier Linux monté (géré)";checked:!page.exportOnly;enabled:!controller.busy
+        onClicked:{if(page.exportOnly){page.exportOnly=false;page.destination="";page.change()}}}
+    RadioButton{id:portableChoice;text:"Exporter localement (MTP / FAT / exFAT)";checked:page.exportOnly;enabled:!controller.busy
+        onClicked:{if(!page.exportOnly){page.exportOnly=true;page.destination="";page.change()}}}
+    Label{visible:page.exportOnly;text:"Choisissez un dossier de l’ordinateur distinct de la bibliothèque. Un nouveau dossier d’export sera créé, sans lire ni modifier le téléphone ou une ancienne synchronisation.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
     RowLayout{
         Layout.fillWidth:true
-        Button{text:"Choisir le dossier…";enabled:!controller.busy;onClicked:folderPicker.open()}
+        Button{text:page.exportOnly?"Choisir le dossier local…":"Choisir le dossier…";enabled:!controller.busy;onClicked:folderPicker.open()}
         TextField{Layout.fillWidth:true;readOnly:true;text:page.destination;placeholderText:"Dossier cible non sélectionné"}
     }
     CheckBox{text:"Toute la bibliothèque musicale";enabled:!controller.busy;checked:page.allTracks;onToggled:{page.allTracks=checked;page.selectedTracks={};page.excludedTracks={};page.change()}}
@@ -145,33 +155,42 @@ ColumnLayout {
     RowLayout{
         Layout.fillWidth:true
         Button{id:previewButton;text:"Calculer l’aperçu";enabled:!controller.busy&&page.destination.length>0&&page.catalogPath.length>0
-            onClicked:controller.preparePreview(page.destination,JSON.stringify({all_tracks:page.allTracks,tracks:Object.keys(page.selectedTracks),excluded_tracks:Object.keys(page.excludedTracks),playlists:Object.keys(page.selectedLists)}))}
+            onClicked:{
+                const s=JSON.stringify({all_tracks:page.allTracks,tracks:Object.keys(page.selectedTracks),excluded_tracks:Object.keys(page.excludedTracks),playlists:Object.keys(page.selectedLists)})
+                if(page.exportOnly)controller.preparePortableExport(page.destination,s)
+                else controller.preparePreview(page.destination,s)
+            }}
         Button{id:cancelButton;text:"Annuler";enabled:controller.busy;onClicked:controller.cancel()}
         Button{text:"Actualiser la bibliothèque";enabled:!controller.busy&&page.catalogPath.length>0;onClicked:{page.loadedPath="";page.refreshCatalog()}}
     }
     BusyIndicator{running:controller.busy;visible:running}
     Label{text:controller.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
     GroupBox{
-        title:page.preview.applied?"Synchronisation terminée":"Aperçu à confirmer"
+        title:page.preview.export_only?(page.preview.applied?"Export local prêt à copier":"Aperçu de l’export local"):page.preview.applied?"Synchronisation terminée":"Aperçu à confirmer"
         visible:!!page.preview.token;Layout.fillWidth:true
         ColumnLayout{
             anchors.fill:parent
             Label{text:page.preview.tracks+" morceaux · "+page.preview.playlists+" listes M3U8"}
             Label{text:page.preview.adds+" ajouts · "+page.preview.updates+" modifications · "+page.preview.removes+" retraits gérés · "+page.preview.unchanged+" inchangés"}
             Label{text:"Taille de la sélection : "+(Number(page.preview.total_bytes||0)/1048576).toFixed(1)+" Mio";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!page.preview.export_only;text:"Nouveau dossier d’export";font.bold:true}
+            TextField{visible:!!page.preview.export_only;text:page.preview.export_directory||"";readOnly:true;selectByMouse:true;Layout.fillWidth:true}
+            Label{visible:(page.preview.fat32_oversized_files||0)>0;text:page.preview.fat32_oversized_files+" fichier(s) dépassent la limite de 4 Gio par fichier de FAT32. Ne les copiez pas sur un volume FAT32.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!page.preview.export_only&&!!page.preview.applied;text:"Ouvrez le dossier local dans Dolphin, puis copiez le dossier d’export complet vers Musique sur le téléphone. S’il existe déjà, annulez toute demande de fusion/remplacement. Importez les fichiers M3U8 dans Musicolet. SHA256SUMS permet de contrôler l’intégrité. Aucun ancien dossier n’a été supprimé et aucun transfert n’a été lancé par Wapititune.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+
             ListView{
                 clip:true;Layout.fillWidth:true;Layout.preferredHeight:120;model:page.preview.changes||[]
                 delegate:Label{required property var modelData;width:ListView.view.width;elide:Text.ElideRight;text:({add:"Ajouter",update:"Modifier",remove:"Retirer"}[modelData.operation]||modelData.operation)+" · "+modelData.path}
                 ScrollBar.vertical:ScrollBar{}
             }
             Label{visible:(page.preview.change_count||0)>150;text:"150 premières modifications affichées sur "+page.preview.change_count}
-            Button{id:applyButton;text:"Appliquer…";visible:!page.preview.applied;enabled:!controller.busy&&!!page.preview.token;onClicked:confirmSync.open()}
+            Button{id:applyButton;text:page.preview.export_only?"Créer l’export…":"Appliquer…";visible:!page.preview.applied;enabled:!controller.busy&&!!page.preview.token;onClicked:confirmSync.open()}
         }
     }
     Dialog{
-        id:confirmSync;title:"Confirmer la synchronisation Android";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
+        id:confirmSync;title:page.preview.export_only?"Confirmer l’export portable":"Confirmer la synchronisation Android";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
         onAccepted:controller.applyPreview(page.preview.token)
-        contentItem:Label{width:390;wrapMode:Text.WordWrap;text:"Écrire "+(page.preview.tracks||0)+" morceaux dans « Wapititune Sync » et retirer les "+(page.preview.removes||0)+" fichiers gérés désélectionnés ? La copie temporaire nécessite de l’espace supplémentaire. Aucun autre fichier ne sera effacé."}
+        contentItem:Label{width:390;wrapMode:Text.WordWrap;text:page.preview.export_only?("Créer un nouveau dossier local avec "+(page.preview.tracks||0)+" morceaux, les listes et les empreintes vérifiées ? Aucun appareil, ancien dossier ou fichier existant ne sera modifié. La copie vers le téléphone reste manuelle."):("Écrire "+(page.preview.tracks||0)+" morceaux dans « Wapititune Sync » et retirer les "+(page.preview.removes||0)+" fichiers gérés désélectionnés ? La copie temporaire nécessite de l’espace supplémentaire. Aucun autre fichier ne sera effacé.")}
     }
-    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Adaptateur local expérimental. Android physique, USB-MTP et accès directs aux appareils non validés. Les listes sont écrites en chemins relatifs ; importez-les avec Musicolet."}
+    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Adaptateur local expérimental. Android physique, transferts MTP automatiques et import Musicolet non validés. L’export local est une alternative manuelle, pas une synchronisation du téléphone. Les listes utilisent des chemins relatifs."}
 }

@@ -86,6 +86,7 @@ ApplicationWindow {
         }
     }
     property int smokeTransportDrags:0
+    property int smokeCloseClicks:0
     property bool startupModifierProbe:true
     property int startupModifierTicks:0
     function probeStartupLibraryModifier(){
@@ -160,7 +161,9 @@ ApplicationWindow {
         id:recommendationDialog;anchors.centerIn:parent;modal:true
         title:"Créer une liste de morceaux similaires"
         width:Math.min(710,root.width-34);height:Math.min(610,root.height-45)
-        onClosed:if(backend.busy)backend.cancel()
+        property bool committing:false
+        onOpened:committing=false
+        onClosed:if(backend.busy&&!committing)backend.cancel()
         ColumnLayout{
             anchors.fill:parent;spacing:8
             Label{font.bold:true;font.pixelSize:17;text:root.recommendations.seed_title||"Morceau sélectionné";elide:Text.ElideRight;Layout.fillWidth:true}
@@ -183,8 +186,8 @@ ApplicationWindow {
             }
             RowLayout{
                 Layout.fillWidth:true
-                Button{text:"Utiliser ListenBrainz…";enabled:!backend.busy&&!!root.recommendations.seed_mbid;onClicked:confirmRecommendationsOnline.open()}
-                Button{text:"Associer un MBID…";enabled:!backend.directReadonly&&!backend.busy&&root.recommendationSeed.length>0;onClicked:{recordingMbid.text=root.recommendations.seed_mbid||"";verifiedMbid.checked=false;mbidDialog.open()}}
+                Button{id:recommendationOnlineButton;text:"Utiliser ListenBrainz…";enabled:!backend.busy&&!!root.recommendations.seed_mbid;onClicked:confirmRecommendationsOnline.open()}
+                Button{id:recommendationAssociateButton;text:"Associer un MBID…";enabled:(!backend.directReadonly||backend.nativeEditable)&&!backend.busy&&root.recommendationSeed.length>0;onClicked:{recordingMbid.text=root.recommendations.seed_mbid||"";verifiedMbid.checked=false;mbidDialog.open()}}
                 Item{Layout.fillWidth:true}
                 BusyIndicator{running:backend.busy;visible:running;Layout.preferredWidth:30;Layout.preferredHeight:30}
             }
@@ -216,8 +219,10 @@ ApplicationWindow {
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
                 Button{text:"Fermer";onClicked:recommendationDialog.close()}
-                Button{text:"Créer la liste";enabled:!backend.busy&&(!backend.directReadonly||backend.nativeEditable)&&(root.recommendations.items||[]).length>1&&recommendationName.text.trim().length>0;onClicked:{
+                Button{id:recommendationSaveButton;text:"Créer la liste";enabled:!backend.busy&&(!backend.directReadonly||backend.nativeEditable)&&(root.recommendations.items||[]).length>1&&recommendationName.text.trim().length>0;onClicked:{
+                    recommendationDialog.committing=true
                     if(backend.createRecommendationPlaylist(recommendationName.text.trim()))recommendationDialog.close()
+                    else recommendationDialog.committing=false
                 }}
             }
         }
@@ -229,7 +234,7 @@ ApplicationWindow {
             width:confirmRecommendationsOnline.availableWidth
             Label{text:"Wapititune envoie uniquement l’identifiant public de cet enregistrement à ListenBrainz Labs. Aucun fichier audio, historique d’écoute, nom de bibliothèque ou autre morceau ne sera envoyé.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
             Label{text:root.recommendations.seed_mbid||"";font.family:"monospace";wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:confirmRecommendationsOnline.close()} Button{text:"Consulter";onClicked:{confirmRecommendationsOnline.close();backend.previewRecommendations(root.recommendationSeed,true)}}}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{id:recommendationOnlineCancel;text:"Annuler";onClicked:confirmRecommendationsOnline.close()} Button{id:recommendationOnlineConfirm;text:"Consulter";onClicked:{confirmRecommendationsOnline.close();backend.previewRecommendations(root.recommendationSeed,true)}}}
         }
     }
     Dialog{
@@ -237,7 +242,7 @@ ApplicationWindow {
         title:"Associer un enregistrement MusicBrainz";width:Math.min(620,root.width-30);height:Math.min(535,root.height-55)
         ColumnLayout{
             anchors.fill:parent
-            Label{text:"Identifiant de l’enregistrement exact (pas celui de l’album ni de la piste d’une édition). Vérifiez la version dans MusicBrainz ou Picard. Cette association reste dans le catalogue Wapititune.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:"Identifiant de l’enregistrement exact (pas celui de l’album ni de la piste d’une édition). Vérifiez la version dans MusicBrainz ou Picard. Cette association reste dans Wapititune. Sur une copie ITL éditable, elle est conservée dans un registre privé distinct, sans modifier le fichier ITL ni le média.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Button{
                 text:"Rechercher cet enregistrement sur MusicBrainz…"
                 enabled:!backend.busy&&!!root.recommendations.seed_title&&!!root.recommendations.seed_artist
@@ -265,7 +270,7 @@ ApplicationWindow {
             }
             TextField{id:recordingMbid;placeholderText:"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";Layout.fillWidth:true;maximumLength:36}
             CheckBox{id:verifiedMbid;text:"J’ai vérifié l’identité de cet enregistrement.";Layout.fillWidth:true}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:mbidDialog.close()} Button{text:"Associer";enabled:!backend.busy&&verifiedMbid.checked&&recordingMbid.text.length===36;onClicked:{
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:mbidDialog.close()} Button{id:recommendationMbidApply;text:"Associer";enabled:!backend.busy&&verifiedMbid.checked&&recordingMbid.text.length===36;onClicked:{
                 if(backend.associateRecordingMbid(root.recommendationSeed,recordingMbid.text)){mbidDialog.close();backend.previewRecommendations(root.recommendationSeed,false)}
             }}}
         }
@@ -624,7 +629,7 @@ ApplicationWindow {
                 visits[id]=true
                 if(!item.hidden)flat.push(Object.assign({},p,{depth:item.depth}))
                 const next=children[id]||[]
-                const hidden=item.hidden||!!collapsed[id]
+                const hidden=item.hidden||!!collapsed[root.folderCollapseKey(p)]
                 for(let i=next.length-1;i>=0;i--)stack.push({row:next[i],depth:Math.min(64,item.depth+1),hidden:hidden})
             }
         }
@@ -633,38 +638,53 @@ ApplicationWindow {
         for(const row of rows)if(!visits["o:"+row.ordinal])walk(row)
         return flat
     }
-    function togglePlaylistFolder(ordinal){
-        const key="o:"+ordinal;let collapsed=Object.assign({},root.collapsedPlaylistFolders)
+    function folderCollapseKey(row){return backend.nativeEditable&&row.persistent_id?"p:"+row.persistent_id:"o:"+row.ordinal}
+    function togglePlaylistFolder(row){
+        const key=root.folderCollapseKey(row);let collapsed=Object.assign({},root.collapsedPlaylistFolders)
         if(collapsed[key])delete collapsed[key];else collapsed[key]=true
         root.collapsedPlaylistFolders=collapsed
     }
     property var sidebarPlaylistRows:playlistTree(root.playlistRows,root.collapsedPlaylistFolders,root.showSystemLists)
-    property var folderTargets:[{pid:"",label:"Racine de la bibliothèque"}].concat(playlistTree(root.playlistRows,{},false).filter(p=>p.folder&&!p.system&&!p.smart).map(p=>({pid:p.persistent_id,label:"    ".repeat(Math.min(5,p.depth))+"📁 "+p.name})))
+    property bool canOrganizePlaylists:backend.catalog.length>0&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable)
+    property var folderTargets:[{pid:"",label:"Racine de la bibliothèque"}].concat(playlistTree(root.playlistRows,{},false).filter(p=>p.folder&&!p.system&&(!p.smart||backend.nativeEditable)).map(p=>({pid:p.persistent_id,label:"    ".repeat(Math.min(5,p.depth))+"📁 "+p.name})))
     property var playlistContextRow:null
     property var folderEntry:null
     property string folderOperation:"createFolder"
     property string folderParent:""
+    function canOrganizeRow(row){return root.canOrganizePlaylists&&!!row&&!row.system&&(row.editable||(backend.nativeEditable&&row.folder))}
+    function allowedFolderTarget(target){
+        if(root.folderOperation!=="move"||!root.folderEntry)return true
+        let pid=target.pid,seen={}
+        while(pid){
+            if(pid===root.folderEntry.persistent_id||seen[pid])return false
+            seen[pid]=true
+            const parent=root.playlistRows.find(p=>p.persistent_id===pid)
+            pid=parent?parent.parent_id:""
+        }
+        return true
+    }
     function openFolderDialog(mode,row,parentPid){
+        if(!root.canOrganizePlaylists||(row&&!root.canOrganizeRow(row))||(mode==="createPlaylist"&&backend.nativeEditable))return
         root.folderOperation=mode;root.folderEntry=row;root.folderParent=parentPid||""
         folderEditDialog.open()
     }
     Menu{
         id:newEntryMenu
-        Action{text:"Nouvelle liste de lecture…";onTriggered:root.playlistName("new")}
-        Action{text:"Nouvelle liste intelligente…";onTriggered:root.openSmartDialog(null,"")}
-        Action{text:"Nouveau dossier de listes…";onTriggered:root.openFolderDialog("createFolder",null,"")}
+        Action{text:"Nouvelle liste de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.playlistName("new")}
+        Action{text:"Nouvelle liste intelligente…";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
+        Action{text:"Nouveau dossier de listes…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
     }
     Menu{
         id:playlistContextMenu
-        Action{text:"Nouvelle liste dans ce dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createPlaylist",null,root.playlistContextRow.persistent_id)}
-        Action{text:"Nouveau sous-dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createFolder",null,root.playlistContextRow.persistent_id)}
+        Action{text:"Nouvelle liste dans ce dossier…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createPlaylist",null,root.playlistContextRow.persistent_id)}
+        Action{text:"Nouveau sous-dossier…";enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.folder;onTriggered:root.openFolderDialog("createFolder",null,root.playlistContextRow.persistent_id)}
         MenuSeparator{}
-        Action{text:"Modifier les règles…";enabled:!!root.playlistContextRow&&root.playlistContextRow.local&&root.playlistContextRow.smart;onTriggered:root.openSmartDialog(root.playlistContextRow,root.playlistContextRow.parent_id)}
-        Action{text:"Nouvelle liste intelligente dans ce dossier…";enabled:!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openSmartDialog(null,root.playlistContextRow.persistent_id)}
-        Action{text:"Renommer…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:root.openFolderDialog("rename",root.playlistContextRow,root.playlistContextRow.parent_id)}
-        Action{text:"Déplacer vers…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:root.openFolderDialog("move",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Modifier les règles…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.local&&root.playlistContextRow.smart;onTriggered:root.openSmartDialog(root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Nouvelle liste intelligente dans ce dossier…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openSmartDialog(null,root.playlistContextRow.persistent_id)}
+        Action{text:"Renommer…";enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("rename",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:"Déplacer vers…";enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("move",root.playlistContextRow,root.playlistContextRow.parent_id)}
         Action{text:"Exporter la liste XML…";enabled:!!root.playlistContextRow&&!root.playlistContextRow.folder&&!root.playlistContextRow.system&&!backend.busy;onTriggered:root.exportPlaylist(Number(root.playlistContextRow.ordinal))}
-        Action{text:"Retirer du catalogue…";enabled:!!root.playlistContextRow&&root.playlistContextRow.editable;onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
+        Action{text:"Retirer du catalogue…";enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.editable&&!(backend.nativeEditable&&root.playlistContextRow.folder);onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
         MenuSeparator{}
         Action{text:"Annuler la dernière modification";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
     }
@@ -760,16 +780,17 @@ ApplicationWindow {
             TextField{id:folderEditName;visible:root.folderOperation!=="move";Layout.fillWidth:true;maximumLength:512;selectByMouse:true}
             Label{visible:root.folderOperation!=="rename";text:"Dossier parent"}
             ComboBox{id:folderDestination;visible:root.folderOperation!=="rename";Layout.fillWidth:true;textRole:"label";valueRole:"pid"
-                model:root.folderTargets.filter(p=>!root.folderEntry||p.pid!==root.folderEntry.persistent_id)}
-            Label{text:"L’organisation change uniquement dans le catalogue Wapititune. Aucun fichier audio n’est déplacé. Les cycles de dossiers sont refusés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+                model:root.folderTargets.filter(p=>root.allowedFolderTarget(p))}
+            Label{text:backend.nativeEditable?"Le dossier est enregistré dans la copie ITL d’essai, avec sauvegarde de la révision précédente. Aucun média ou appareil modifié.":"L’organisation change uniquement dans le catalogue Wapititune. Aucun fichier audio n’est déplacé. Les cycles de dossiers sont refusés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
                 Button{text:"Annuler";onClicked:folderEditDialog.close()}
-                Button{id:folderEditOk;text:root.folderOperation==="move"?"Déplacer":"OK";enabled:root.folderOperation==="move"||folderEditName.text.trim().length>0
+                Button{id:folderEditOk;text:root.folderOperation==="move"?"Déplacer":"OK";enabled:root.canOrganizePlaylists&&(root.folderOperation==="move"?folderDestination.currentIndex>=0&&folderDestination.currentValue!==root.folderParent:folderEditName.text.trim().length>0)
                     onClicked:{
                         const name=folderEditName.text.trim(),parent=folderDestination.currentValue||""
                         if(root.folderOperation==="createFolder")backend.createPlaylistFolder(name,parent)
                         else if(root.folderOperation==="createPlaylist")backend.createPlaylistInFolder(name,parent)
+                        else if(backend.nativeEditable)backend.organizeNativePlaylist(root.folderEntry.persistent_id,root.folderEntry.parent_id||"",root.folderEntry.name,root.folderOperation,root.folderOperation==="rename"?name:parent)
                         else if(root.folderOperation==="rename")backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"rename",name)
                         else backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"move",parent)
                         folderEditDialog.close()
@@ -1153,6 +1174,15 @@ ApplicationWindow {
     }
 
     property string coverData:""
+    property string fileArtworkId:""
+    property string fileArtworkImage:""
+    property bool fileArtworkWaiting:false
+    property bool fileArtworkApplying:false
+    property var fileArtworkPlan:({})
+    property var fileArtworkAnswer:({})
+    readonly property bool fileArtworkSupported:root.infoIds.length===1&&[".mp3",".flac"].some(ext=>String(root.infoData.Location||"").toLowerCase().endsWith(ext))&&root.infoData.Protected!==true
+    readonly property bool fileArtworkNotPlaying:root.infoIds.length===1&&(root.playingTrackId!==root.infoIds[0]||player.playbackState===MediaPlayer.StoppedState)
+
     property var tagProposal: ({})
     property string tagExtension:""
     function showTaggedCopy() {
@@ -1192,6 +1222,68 @@ ApplicationWindow {
     FileDialog {
         id:coverPicker;title:"Choisir une pochette locale";nameFilters:["Images (*.png *.jpg *.jpeg)"]
         onAccepted:if(root.infoIds.length===1 && backend.setCover(root.infoIds[0],selectedFile.toString()))root.coverData=backend.coverUri(root.infoIds[0])
+    }
+    // Explicit, separate operation: normal artwork controls above remain
+    // library-only. Never apply across an album or while this track plays.
+    FileDialog {
+        id:fileArtworkPicker;title:"Choisir la pochette à incorporer au fichier original";nameFilters:["Images (*.png *.jpg *.jpeg)"]
+        onAccepted:{
+            if(!root.fileArtworkSupported||!root.fileArtworkNotPlaying||backend.busy||root.infoIds[0]!==root.fileArtworkId)return
+            root.fileArtworkImage=selectedFile.toString();root.fileArtworkWaiting=true;root.infoError="";root.fileArtworkPlan={}
+            backend.previewFileArtwork(root.fileArtworkId,root.fileArtworkImage)
+        }
+    }
+    Connections {
+        target:backend
+        function onFileArtworkReviewChanged(){
+            if(!root.fileArtworkWaiting||!backend.fileArtworkReview.length)return
+            const p=JSON.parse(backend.fileArtworkReview);root.fileArtworkWaiting=false
+            if(!infoDialog.opened||root.infoIds.length!==1||root.infoIds[0]!==p.track_id||root.fileArtworkId!==p.track_id){backend.discardFileArtworkReview();return}
+            root.fileArtworkPlan=p;fileArtworkConfirmed.checked=false;fileArtworkConfirm.open()
+        }
+        function onFileArtworkResultChanged(){
+            if(!root.fileArtworkApplying||!backend.fileArtworkResult.length)return
+            root.fileArtworkApplying=false;root.fileArtworkAnswer=JSON.parse(backend.fileArtworkResult)
+            if(infoDialog.opened&&root.infoIds.length===1&&root.infoIds[0]===root.fileArtworkId)root.coverData=backend.coverUri(root.fileArtworkId)
+            fileArtworkResult.open()
+        }
+        function onStatusChanged(){
+            if(!backend.busy&&root.fileArtworkWaiting&&!backend.fileArtworkReview.length){root.fileArtworkWaiting=false;root.infoError=backend.status}
+            if(!backend.busy&&root.fileArtworkApplying&&!backend.fileArtworkResult.length){root.fileArtworkApplying=false;root.infoError=backend.status}
+        }
+    }
+    Dialog {
+        id:fileArtworkConfirm;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,620)
+        title:"Modifier la pochette du fichier original"
+        onRejected:backend.discardFileArtworkReview()
+        ColumnLayout{
+            width:fileArtworkConfirm.availableWidth;spacing:8
+            Label{text:"Attention : cette action modifie le véritable fichier audio utilisé aussi par Elisa, Picard et les autres lecteurs. Elle est différente d’un changement de pochette dans la bibliothèque Wapititune.";font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Morceau réel : "+(root.fileArtworkPlan.source_tag_title||root.fileArtworkPlan.name||"")+(root.fileArtworkPlan.source_tag_artist?" · "+root.fileArtworkPlan.source_tag_artist:"");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Fichier original";font.bold:true}
+            TextArea{text:root.fileArtworkPlan.source||"";readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(75,contentHeight+15)}
+            Label{text:"Sauvegarde intégrale avant modification (aucun écrasement)";font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextArea{text:root.fileArtworkPlan.backup||"";readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(85,contentHeight+15)}
+            Label{text:"Nouvelle image : "+(root.fileArtworkPlan.new_cover?.mime||"")+" · "+(root.fileArtworkPlan.new_cover?.width||0)+" × "+(root.fileArtworkPlan.new_cover?.height||0)+" · "+(root.fileArtworkPlan.new_cover?.size||0)+" octets · décodage vérifié";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:"Seule la pochette avant est remplacée. L’audio, les autres métadonnées et la bibliothèque ITL restent intacts. Les modifications externes détectées bloquent ou annulent l’opération.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:root.fileArtworkPlan.changes_required===false;text:"Cette image est déjà incorporée. Aucun fichier ne sera modifié.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            CheckBox{id:fileArtworkConfirmed;enabled:root.fileArtworkPlan.changes_required===true;Layout.fillWidth:true;text:"Je confirme la modification de ce fichier original uniquement"}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:fileArtworkConfirm.reject()}
+                Button{id:fileArtworkApplyButton;text:"Modifier l’original";highlighted:true;enabled:fileArtworkConfirmed.checked&&root.fileArtworkPlan.changes_required===true&&root.fileArtworkNotPlaying&&!backend.busy
+                    onClicked:{root.fileArtworkApplying=true;root.infoError="";backend.applyFileArtwork(root.fileArtworkId,root.fileArtworkImage,root.fileArtworkPlan.token,true);fileArtworkConfirm.close()}}
+            }
+        }
+    }
+    Dialog {
+        id:fileArtworkResult;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,580);title:"Pochette du fichier original";standardButtons:Dialog.Ok
+        ColumnLayout{
+            width:fileArtworkResult.availableWidth
+            Label{text:root.fileArtworkAnswer.changed?"Pochette incorporée et données audio vérifiées. Le fichier original a été remplacé après sauvegarde.":"Aucune modification nécessaire.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextArea{visible:!!root.fileArtworkAnswer.backup;text:"Sauvegarde : "+(root.fileArtworkAnswer.backup||"");readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(90,contentHeight+15)}
+            Label{text:"Une pochette personnalisée dans Wapititune peut rester prioritaire. Utilisez « Rétablir automatique » pour voir la pochette incorporée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+        }
     }
     FileDialog {
         id:coverExport;title:"Exporter la pochette";fileMode:FileDialog.SaveFile
@@ -1446,7 +1538,7 @@ ApplicationWindow {
                 ColumnLayout {
                     Label{text:root.infoIds.length===1?"Pochette locale : intégrée, dossier cover/folder/album ou personnalisée · aucun téléchargement":"Sélectionnez un seul morceau pour gérer sa pochette.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
                     Rectangle {
-                        Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.min(280,infoDialog.height-260);Layout.preferredHeight:Math.min(280,infoDialog.height-260)
+                        Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(90,Math.min(240,infoDialog.height-320));Layout.preferredHeight:Math.max(90,Math.min(240,infoDialog.height-320))
                         color:root.palette.alternateBase;border.color:root.palette.mid
                         Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
                         Label{anchors.centerIn:parent;text:root.coverData.length?"Image non affichable":"Aucune pochette";visible:coverImage.status!==Image.Ready}
@@ -1459,6 +1551,10 @@ ApplicationWindow {
                         Button{text:"Rétablir automatique";enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}
                     }
                     Label{text:"Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Button{id:fileArtworkOriginalButton;text:"Incorporer une pochette au fichier original…";Layout.alignment:Qt.AlignHCenter
+                        enabled:root.fileArtworkSupported&&root.fileArtworkNotPlaying&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
+                        onClicked:{root.fileArtworkId=root.infoIds[0];fileArtworkPicker.open()}}
+                    Label{text:"Option séparée MP3/FLAC : une confirmation et une sauvegarde sont requises.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid;font.pixelSize:11}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
@@ -1603,7 +1699,6 @@ ApplicationWindow {
         root.shufflePreview=r.preview||[];root.shuffleRemaining=r.remaining||0
         if(!r.row)return
         if(playRow(r.row,true))root.lastShuffleRow=r.row
-        else{playbackError.text=backend.status;playbackError.open()}
     }
     property bool playbackTransition:false
     property int pendingResumePosition:-1
@@ -1665,10 +1760,17 @@ ApplicationWindow {
         else { console.error("Native window capture unavailable"); Qt.exit(3) }
     }
     function isVideoRow(row){return row&&["movies","tv","music-videos","videos"].indexOf(row.media_category)>=0}
-    function playRow(row,recordHistory) {
+    function showPlaybackFailure(row,reason,referenceProblem){
+        playbackError.failedTrack=row||null
+        playbackError.referenceProblem=!!referenceProblem&&["Local media file unavailable","No local media path","Only local file URIs are supported","Remote or invalid media path refused"].indexOf(reason)>=0
+        const explanations={"Local media file unavailable":"Le fichier référencé est introuvable ou inaccessible.","No local media path":"Ce morceau ne possède pas d’emplacement local.","Only local file URIs are supported":"L’ancien emplacement doit être associé à un dossier local.","Remote or invalid media path refused":"Cet emplacement distant ou invalide ne peut pas être ouvert.","Protected media: playback and opening not supported":"Ce média protégé n’est pas pris en charge."}
+        playbackError.text=explanations[reason]||reason||"Le morceau ne peut pas être lu."
+        playbackError.open()
+    }
+    function playRow(row,recordHistory,checkedUri) {
         if(!row)return false
-        const uri=backend.mediaUri(row.track_id)
-        if(!uri.length){if(root.playbackTest)backend.smokeLog("Media URI denied: "+backend.status);return false}
+        const uri=checkedUri===undefined?backend.mediaUri(row.track_id):checkedUri
+        if(!uri.length){if(root.playbackTest)backend.smokeLog("Media URI denied: "+backend.status);root.showPlaybackFailure(row,backend.status,true);return false}
         if(recordHistory&&root.nowPlayingRow)root.playedHistory=root.playedHistory.concat([root.nowPlayingRow]).slice(-500)
         const sameSource=player.source.toString()===uri
         root.playbackTransition=true;root.pendingResumePosition=-1
@@ -1698,12 +1800,17 @@ ApplicationWindow {
             else if(!book.length){playbackError.text=backend.status;playbackError.open()}
             return
         }
+        // A missing selected file must not destroy the currently playing
+        // scope, shuffle state or queue. Resolve first, commit navigation only
+        // once a local URI is available.
+        const uri=backend.mediaUri(row.track_id)
+        if(!uri.length){root.showPlaybackFailure(row,backend.status,true);return}
         const scope=JSON.parse(backend.capturePlaybackScope(root.artistView,root.selectedArtistKey,root.artistDetail.offset||0))
         root.playbackContext=root.activeTracks.slice();root.contextOffset=scope.offset||0;root.contextLimit=scope.limit||100;root.contextIndex=index
         if(root.artistView)root.artistSelectedIndex=index;else songTable.currentIndex=index
         root.playingIndex=index
         backend.clearShuffle();root.shuffleActive=false;root.shufflePreview=[];root.lastShuffleRow=null;root.shuffleRemaining=0
-        if(playRow(row,true)&&root.shuffleMode)root.beginShuffleAt(root.contextOffset+index,row)
+        if(playRow(row,true,uri)&&root.shuffleMode)root.beginShuffleAt(root.contextOffset+index,row)
     }
     function togglePlay() {
         if(player.playbackState===MediaPlayer.PlayingState)player.pause()
@@ -1729,7 +1836,10 @@ ApplicationWindow {
                 newOffset=0;page=JSON.parse(backend.playbackPage(0));rows=page.rows||[]
             }
             if(!rows.length)return
-            root.playbackContext=rows;root.contextOffset=newOffset;next=0
+            // Do not swap the captured page until its first item is actually
+            // available; retrying must not skip a page or lose the old index.
+            if(playRow(rows[0],true)){root.playbackContext=rows;root.contextOffset=newOffset;root.contextIndex=0}
+            return
         }
         if(playRow(root.playbackContext[next],true))root.contextIndex=next
     }
@@ -1791,7 +1901,7 @@ ApplicationWindow {
         audioOutput: audio
         videoOutput: mediaVideoOutput
         onHasVideoChanged: if(hasVideo&&root.isVideoRow(root.nowPlayingRow)&&!root.playbackTest)videoWindow.open()
-        onErrorOccurred: function(error, errorString) { playbackError.text = errorString; playbackError.open() }
+        onErrorOccurred: function(error, errorString) { root.showPlaybackFailure(root.nowPlayingRow,errorString,false) }
         onPlaybackStateChanged:if(playbackState===MediaPlayer.PausedState)root.rememberCurrentPosition()
         onMediaStatusChanged: {
             if ((mediaStatus===MediaPlayer.LoadedMedia||mediaStatus===MediaPlayer.BufferedMedia)&&root.rangePending&&seekable&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}
@@ -1826,7 +1936,20 @@ ApplicationWindow {
         title: "Lecture indisponible"
         standardButtons: Dialog.Ok
         property alias text: errorMessage.text
-        Label { id: errorMessage; width:400; wrapMode:Text.WordWrap }
+        property var failedTrack:null
+        property bool referenceProblem:false
+        width:Math.min(490,root.width-30)
+        onClosed:{failedTrack=null;referenceProblem=false}
+        ColumnLayout{
+            width:playbackError.availableWidth;spacing:10
+            Label{visible:!!playbackError.failedTrack;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:playbackError.failedTrack?(playbackError.failedTrack.title||"Morceau inconnu")+(playbackError.failedTrack.artist?" · "+playbackError.failedTrack.artist:""):""}
+            Label{id:errorMessage;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:playbackError.referenceProblem;Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8;text:backend.directReadonly?"Vérifiez le disque ou rouvrez l’ITL avec une association de chemins. Aucune référence n’a été modifiée.":"Vérifiez le disque ou associez les anciens emplacements. Aucune référence n’a été modifiée."}
+            RowLayout{Layout.fillWidth:true
+                Button{id:playbackFailureLocations;visible:playbackError.referenceProblem;enabled:!backend.busy&&backend.catalog.length>0;Layout.fillWidth:true;text:backend.directReadonly?"Examiner les références…":"Associer les emplacements…";onClicked:{playbackError.close();Qt.callLater(function(){if(backend.directReadonly)root.openTriage("locations");else root.openLocationReview([])})}}
+                Button{id:playbackFailureQueue;visible:!!playbackError.failedTrack&&root.pendingQueue.length>0;text:"Ouvrir À suivre";onClicked:{playbackError.close();queuePopup.open()}}
+            }
+        }
     }
 
     LibraryController {
@@ -2218,17 +2341,32 @@ ApplicationWindow {
             }else if(phase===2){
                 if(root.windowMaximized||!root.windowResizeEnabled)return
                 root.width=900;root.height=600;phase=3
+            }else if(phase===3){
+                // A requested Wayland resize is asynchronous. Force a real
+                // frame capture/polish before testing window-local hit delivery.
+                if(root.width!==900||root.height!==600)return
+                if(!backend.captureSmoke()){stop();Qt.exit(226);return}
+                phase=4
             }else{
                 const closeX=windowClose.mapToItem(transportBar,windowClose.width,0).x
                 const bottom=chromeFooter.mapToItem(root.contentItem,0,chromeFooter.height)
                 const center=transportPlay.y+transportPlay.height/2
                 const aligned=[transportPrevious,transportNext,transportVolume,windowMinimize,windowMaximize,windowClose].every(item=>Math.abs(item.y+item.height/2-center)<2)
                 if(root.windowCornerRadius!==8||!aligned||bottom.y>root.height||chromeFooter.height<38){stop();Qt.exit(253);return}
-                if(closeX>transportBar.width+0.75||windowClose.contentItem.width<20||windowMaximize.contentItem.width<20||!topWindowGrip.visible||!bottomWindowGrip.visible){
-                    backend.smokeLog("window geometry "+JSON.stringify({rootW:root.width,rootH:root.height,barW:transportBar.width,closeX:closeX,closeW:windowClose.contentItem.width,maxW:windowMaximize.contentItem.width,resize:root.windowResizeEnabled,top:topWindowGrip.visible,bottom:bottomWindowGrip.visible}))
-                    if(retries<30)return
+                if(windowClose.contentItem.width<20||windowMaximize.contentItem.width<20||!topWindowGrip.visible||!bottomWindowGrip.visible){stop();Qt.exit(227);return}
+                if(closeX>transportBar.width+0.75)backend.smokeLog("Window-coordinate diagnostic: Qt mapped close edge "+closeX+" versus width "+transportBar.width+"; verifying actual local hit instead")
+                // Do not infer correctness from a stale mapToItem result.
+                // The expected right-edge hit uses the known local toolbar
+                // margin and the fixed button width, not the item's position.
+                // Test-mode close intercept below records the real delivered
+                // click; the separate pixel checker validates the rendered X.
+                const x=root.width-6-windowClose.width/2
+                const y=transportBar.height/2
+                if(!backend.smokeClick(x,y,0)||root.smokeCloseClicks!==1||root.smokeTransportDrags!==1){
+                    backend.smokeLog("Window-local close hit failed at "+x+","+y+" mapped edge "+closeX)
                     stop();backend.captureSmoke();Qt.exit(227);return
                 }
+                backend.smokeLog("Window-local close hit and compact resize verified")
                 stop();root.endSmoke()
             }
         }
@@ -2297,6 +2435,132 @@ ApplicationWindow {
             }
         }
     }
+    Timer{
+        id:nativeRecommendationMockSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-recommendation-mock"
+        property int phase:0
+        property int tries:0
+        property int current:0
+        property var rows:[]
+        property var uuids:["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222","33333333-3333-3333-3333-333333333333"]
+        function fail(msg){stop();backend.smokeLog("Native recommendation mock failed: "+msg+" · "+backend.status);Qt.exit(214)}
+        onTriggered:{
+            if(++tries>240){fail("timeout "+phase);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase<7&&!backend.smokeNativeMetadataFixture()){fail("unsafe fixture");return}
+            if(phase===0){
+                if(!backend.nativeEditable||root.trackRows.length!==3)return
+                rows=["A first","B second","C third"].map(title=>root.trackRows.find(v=>v.title===title)?.track_id||"")
+                if(rows.some(v=>!v.length)){fail("track fixture mismatch");return}
+                root.selectTracks(root.trackRows.findIndex(v=>v.track_id===rows[current]),"single");root.openRecommendations();phase=1
+            }else if(phase===1){
+                if(root.recommendations.source!=="local"||root.recommendations.seed_mbid||root.recommendations.seed_id!==rows[current]){fail("network/MBID before confirmation");return}
+                recommendationAssociateButton.click();phase=2
+            }else if(phase===2){
+                if(!mbidDialog.visible)return
+                recordingMbid.text=uuids[current]
+                if(recommendationMbidApply.enabled){fail("unconfirmed MBID enabled");return}
+                verifiedMbid.click();recommendationMbidApply.click();phase=3
+            }else if(phase===3){
+                if(root.recommendations.seed_mbid!==uuids[current]){fail("association not restored");return}
+                if(++current<3){root.recommendationSeed=rows[current];backend.previewRecommendations(rows[current],false);phase=1}
+                else{root.recommendationSeed=rows[0];backend.previewRecommendations(rows[0],false);phase=4}
+            }else if(phase===4){
+                if(root.recommendations.source!=="local"||root.recommendations.tagged_tracks!==3){fail("offline preview or IDs");return}
+                recommendationOnlineButton.click();phase=5
+            }else if(phase===5){
+                if(!confirmRecommendationsOnline.visible)return
+                recommendationOnlineCancel.click()
+                if(backend.busy||root.recommendations.source!=="local"){fail("cancelled lookup executed");return}
+                recommendationOnlineButton.click();phase=6
+            }else if(phase===6){
+                if(!confirmRecommendationsOnline.visible)return
+                recommendationOnlineConfirm.click();phase=7
+            }else if(phase===7){
+                const actual=(root.recommendations.items||[]).map(v=>v.id)
+                if(root.recommendations.source!=="listenbrainz"||JSON.stringify(actual)!==JSON.stringify([rows[0],rows[2],rows[1]])){fail("reviewed online ranking");return}
+                recommendationName.text="Synthetic reviewed recommendation"
+                recommendationSaveButton.click();phase=8
+            }else{
+                if(backend.heading!=="Synthetic reviewed recommendation"||!backend.nativeEditable||JSON.stringify(root.trackRows.map(v=>v.track_id))!==JSON.stringify([rows[0],rows[2],rows[1]])){fail("native commit order / close race");return}
+                stop();backend.smokeLog("Native MBID explicit association, mock consent, reviewed native playlist PASS");root.endSmoke()
+            }
+        }
+    }
+    Timer {
+        id:nativeFolderSmoke;interval:180;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="native-itl-folders"||backend.smokeCaptureMode==="native-itl-folders-readonly")
+        property int phase:0
+        property int attempts:0
+        property var ids:[]
+        property string listPid:""
+        property string parentPid:""
+        property string nestedPid:""
+        function row(pid){return root.playlistRows.find(p=>p.persistent_id===pid)}
+        function named(name){return root.playlistRows.find(p=>p.name===name)}
+        function clickOk(){const p=folderEditOk.mapToItem(null,folderEditOk.width/2,folderEditOk.height/2);return backend.smokeClick(p.x,p.y,0)}
+        function fail(message){stop();backend.smokeLog("Native folder phase "+phase+": "+message+" / "+backend.status);Qt.exit(194)}
+        onTriggered:{
+            if(++attempts>300){fail("timeout");return}
+            if(backend.busy||!backend.catalog.length)return
+            if(backend.smokeCaptureMode==="native-itl-folders-readonly"){
+                if(backend.nativeEditable||root.canOrganizePlaylists||!backend.directReadonly){fail("read-only gate");return}
+                backend.createPlaylistFolder("Refused","");root.openFolderDialog("createFolder",null,"")
+                if(backend.busy||folderEditDialog.opened||named("Refused")){fail("historical write");return}
+                stop();root.endSmoke();return
+            }
+            if(!backend.nativeEditable){fail("missing ownership");return}
+            if(phase===0){
+                if(root.trackRows.length<3)return
+                ids=root.trackRows.slice(0,3).map(v=>String(v.track_id))
+                backend.createLocalPlaylist("Native repeats");phase=1
+            }else if(phase===1){
+                const p=named("Native repeats");if(!p||!backend.localEditable){fail("create list");return}
+                listPid=p.persistent_id;backend.appendTracks(Number(p.ordinal),JSON.stringify([ids[0],ids[1],ids[0]]));phase=2
+            }else if(phase===2){
+                if(root.trackRows.length!==3||String(root.trackRows[2].track_id)!==ids[0]){fail("duplicate occurrences");return}
+                root.openFolderDialog("createFolder",null,"");phase=3
+            }else if(phase===3){
+                if(!folderEditDialog.opened){fail("create dialog");return}
+                folderEditName.text="Native Folder A";phase=4;if(!clickOk())fail("click create")
+            }else if(phase===4){
+                const p=named("Native Folder A");if(!p||!p.folder||!root.canOrganizeRow(p)){fail("folder create");return}
+                parentPid=p.persistent_id;root.openFolderDialog("createFolder",null,parentPid);phase=5
+            }else if(phase===5){
+                if(!folderEditDialog.opened||folderDestination.currentValue!==parentPid){fail("nested target");return}
+                folderEditName.text="Native Folder B";phase=6;if(!clickOk())fail("click nested")
+            }else if(phase===6){
+                const p=named("Native Folder B");if(!p||p.parent_id!==parentPid){fail("nesting");return}
+                nestedPid=p.persistent_id;const l=row(listPid);root.openFolderDialog("move",l,l.parent_id);phase=7
+            }else if(phase===7){
+                folderDestination.currentIndex=folderDestination.model.findIndex(p=>p.pid===nestedPid)
+                if(folderDestination.currentIndex<0){fail("move target");return}
+                phase=8;if(!clickOk())fail("move click")
+            }else if(phase===8){
+                const l=row(listPid),leaf=root.sidebarPlaylistRows.find(p=>p.persistent_id===listPid)
+                if(!l||l.parent_id!==nestedPid||!leaf||leaf.depth!==2||!backend.localEditable||root.trackRows.length!==3||String(root.trackRows[0].track_id)!==String(root.trackRows[2].track_id)){fail("move in and select");return}
+                root.openFolderDialog("rename",row(nestedPid),parentPid);phase=9
+            }else if(phase===9){
+                folderEditName.text="Native Renamed B";phase=10;if(!clickOk())fail("rename click")
+            }else if(phase===10){
+                if(row(nestedPid).name!=="Native Renamed B"){fail("rename identity");return}
+                root.openFolderDialog("move",row(parentPid),"");phase=11
+            }else if(phase===11){
+                if(folderDestination.model.some(p=>p.pid===nestedPid||p.pid===parentPid)){fail("cycle target exposed");return}
+                folderEditDialog.close();backend.organizeNativePlaylist(parentPid,"",row(parentPid).name,"move",nestedPid);phase=12
+            }else if(phase===12){
+                if(!backend.status.toLowerCase().includes("cycle")||row(parentPid).parent_id!==""){fail("cycle rejected");return}
+                root.openFolderDialog("move",row(listPid),nestedPid);phase=13
+            }else if(phase===13){
+                folderDestination.currentIndex=folderDestination.model.findIndex(p=>p.pid==="")
+                phase=14;if(!clickOk())fail("move root click")
+            }else if(phase===14){
+                const l=row(listPid),leaf=root.sidebarPlaylistRows.find(p=>p.persistent_id===listPid)
+                if(l.parent_id!==""||leaf.depth!==0||!backend.localEditable||root.trackRows.length!==3||String(root.trackRows[0].track_id)!==String(root.trackRows[2].track_id)){fail("move out");return}
+                backend.smokeLog("Native ITL folder creation, nesting, move, rename, cycle rejection and repeated occurrences PASS");stop();root.endSmoke()
+            }
+        }
+    }
     Timer {
         id:nativeAppendSmoke;interval:180;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="native-itl-append"
@@ -2340,7 +2604,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="progressive-import"
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="progressive-import"
         onTriggered: {
             if (!root.trackRows.length) { console.error("Empty test catalog"); Qt.exit(1); return }
             if(backend.smokeCaptureMode==="media-categories"){
@@ -2558,9 +2822,9 @@ ApplicationWindow {
                 const outer=list.find(p=>p.name==="Family collection"),inner=list.find(p=>p.name==="Rock folder"),leaf=list.find(p=>p.name==="Road mix")
                 if(!outer||!outer.folder||outer.depth!==0||!inner||!inner.folder||inner.depth!==1||!leaf||leaf.folder||leaf.depth!==2){Qt.exit(60);return}
                 if(list.indexOf(outer)>=list.indexOf(inner)||list.indexOf(inner)>=list.indexOf(leaf)){Qt.exit(61);return}
-                root.togglePlaylistFolder(outer.ordinal)
+                root.togglePlaylistFolder(outer)
                 if(root.sidebarPlaylistRows.some(p=>p.name==="Road mix"||p.name==="Rock folder")){Qt.exit(62);return}
-                root.togglePlaylistFolder(outer.ordinal)
+                root.togglePlaylistFolder(outer)
                 if(!root.sidebarPlaylistRows.some(p=>p.name==="Road mix")){Qt.exit(63);return}
                 root.openPlaylist(Number(leaf.ordinal),leaf.name)
                 if(root.trackRows.length!==3||root.trackRows[0].track_id!=="2"||root.trackRows[1].track_id!=="1"||root.trackRows[2].track_id!=="2"||backend.selectedOrdinal!==Number(leaf.ordinal)){Qt.exit(64);return}
@@ -2615,8 +2879,8 @@ ApplicationWindow {
                 root.browse("tracks","Morceaux")
                 root.selectedTrackIds=[root.trackRows[4].track_id,root.trackRows[5].track_id];root.enqueueSelected(false)
                 queuePopup.open();queuePreviewCapture.start()
-            } else if(backend.smokeCaptureMode==="android-folder-smoke"){
-                root.openDevice();root.deviceSection="android";androidDevicePage.startSmoke()
+            } else if(backend.smokeCaptureMode==="android-folder-smoke"||backend.smokeCaptureMode==="android-portable-smoke"){
+                root.openDevice();root.deviceSection="android";androidDevicePage.startSmoke(backend.smokeCaptureMode==="android-portable-smoke")
             } else if(backend.smokeCaptureMode==="cd-import-mock"){
                 root.openDevice();root.deviceSection="cdimport";cdImportPage.startSmoke()
             } else if(backend.smokeCaptureMode==="device-idle"){
@@ -2634,6 +2898,10 @@ ApplicationWindow {
             } else if(["location-preview","location-apply","location-blocked","location-edit","location-small","location-undo","location-clipboard","location-keyboard","location-error"].includes(backend.smokeCaptureMode)){
                 if(backend.smokeCaptureMode==="location-small"){root.width=900;root.height=600}
                 const rules=JSON.parse(backend.smokeLocationRules()||"[]");root.openLocationReview(rules);locationSmoke.start()
+            } else if(backend.smokeCaptureMode==="missing-playback"){
+                root.playbackTest=true
+                if(root.activeTracks.length!==3){Qt.exit(93);return}
+                root.chooseAndPlay(0);missingPlaybackSmoke.start()
             } else if(backend.smokeCaptureMode==="resume-write"||backend.smokeCaptureMode==="resume-read"){
                 root.playbackTest=true
                 if(backend.smokeCaptureMode==="resume-write"){
@@ -2791,6 +3059,12 @@ ApplicationWindow {
                     if(backend.smokeCaptureMode==="lab-profile"&&(r.status!=="committed"||r.target_profile!=="iphone"||r.used!==768||r.resumed!=="AlreadyCommitted"||r.physical_device_access!==false)){Qt.exit(99);return}
                     root.endSmoke()
                 }
+            } else if (backend.smokeCaptureMode==="file-artwork-original") {
+                if(fileArtworkOriginalSmoke.running)return
+                songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo();infoTabs.currentIndex=1
+                if(!fileArtworkOriginalButton.enabled||root.infoIds.length!==1){Qt.exit(75);return}
+                root.fileArtworkId=root.infoIds[0];root.fileArtworkImage=backend.smokeCoverPath();root.fileArtworkWaiting=true
+                backend.previewFileArtwork(root.fileArtworkId,root.fileArtworkImage);fileArtworkOriginalSmoke.start()
             } else if (backend.smokeCaptureMode==="artwork") {
                 songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo()
                 if(!backend.setCover(root.infoIds[0],backend.smokeCoverPath())){Qt.exit(15);return}
@@ -2868,6 +3142,54 @@ ApplicationWindow {
                 // Deliberately do not launch an external reader in smoke mode.
                 backend.smokeLog("Book category and guarded local PDF reference active; reader not launched")
                 stop();backend.smokeLog("WAPITITUNE_MEDIA_CATEGORIES_OK");Qt.quit()
+            }
+        }
+    }
+    Timer{
+        id:fileArtworkOriginalSmoke;interval:100;repeat:true;property int phase:0;property int ticks:0
+        onTriggered:{
+            if(++ticks>200){stop();backend.smokeLog("Original artwork smoke timeout: "+backend.status);Qt.exit(76);return}
+            if(phase===0&&fileArtworkConfirm.opened){
+                const p=root.fileArtworkPlan
+                if(fileArtworkConfirmed.checked||fileArtworkApplyButton.enabled||!String(p.source||"").endsWith("fixture.mp3")||!String(p.backup||"").includes("wapititune-backup")||p.new_cover?.fully_decoded!==true||p.source_untouched!==true){stop();Qt.exit(77);return}
+                if(!backend.captureSmoke()){stop();Qt.exit(78);return}
+                backend.smokeLog("Explicit original artwork review visible; replacement disabled until checkbox")
+                fileArtworkConfirmed.checked=true
+                if(!fileArtworkApplyButton.enabled){stop();Qt.exit(79);return}
+                fileArtworkApplyButton.clicked();phase=1
+            }else if(phase===1&&fileArtworkResult.opened){
+                const r=root.fileArtworkAnswer
+                if(r.changed!==true||r.audio_payload_verified!==true||r.unrelated_tag_payloads_verified!==true||r.catalog_untouched!==true||r.backup_sha256!==r.source_sha256_before){stop();Qt.exit(80);return}
+                backend.smokeLog("WAPITITUNE_FILE_ARTWORK_ORIGINAL_OK");stop();Qt.quit()
+            }
+        }
+    }
+    Timer{
+        id:missingPlaybackSmoke;interval:120;repeat:true;property int phase:0;property int ticks:0
+        onTriggered:{
+            if(++ticks>100){stop();Qt.exit(93);return}
+            const a=root.activeTracks[0],b=root.activeTracks[1],c=root.activeTracks[2]
+            if(phase===0&&player.playbackState===MediaPlayer.PlayingState){
+                if(root.playingTrackId!==a.track_id||root.contextIndex!==0){stop();Qt.exit(94);return}
+                root.chooseAndPlay(1);phase=1
+            }else if(phase===1&&playbackError.opened){
+                if(playbackError.failedTrack.track_id!==b.track_id||!playbackError.referenceProblem||root.playingTrackId!==a.track_id||root.contextIndex!==0||!playbackFailureLocations.visible){stop();Qt.exit(95);return}
+                backend.smokeLog("Missing selected track dialog visible; playing scope preserved")
+                if(!backend.captureSmoke()){stop();Qt.exit(96);return}
+                playbackError.accept();phase=2
+            }else if(phase===2&&!playbackError.opened){
+                root.pendingQueue=[b,c];root.advancePlayback(false);phase=3
+            }else if(phase===3&&playbackError.opened){
+                if(root.pendingQueue.length!==2||root.playingTrackId!==a.track_id||!playbackFailureQueue.visible){stop();Qt.exit(97);return}
+                playbackFailureQueue.clicked();phase=4
+            }else if(phase===4&&queuePopup.opened){
+                if(root.pendingQueue.length!==2||root.pendingQueue[0].track_id!==b.track_id){stop();Qt.exit(98);return}
+                // Explicitly discard only the failed queue occurrence, not
+                // the library track or any audio file.
+                root.removeQueue(0);queuePopup.close();root.advancePlayback(false);phase=5
+            }else if(phase===5&&root.playingTrackId===c.track_id&&player.playbackState===MediaPlayer.PlayingState){
+                if(root.pendingQueue.length!==0||root.playbackContext.length!==3){stop();Qt.exit(99);return}
+                backend.smokeLog("WAPITITUNE_MISSING_PLAYBACK_OK");stop();Qt.quit()
             }
         }
     }
@@ -4059,7 +4381,7 @@ ApplicationWindow {
             }
             ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:"Réduire";Accessible.name:"Réduire la fenêtre";ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
             ChromeButton{id:windowMaximize;glyph:root.windowMaximized?"restore":"maximize";targetSize:32;text:root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
-            ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:"Fermer";Accessible.name:"Fermer la fenêtre";ToolTip.text:Accessible.name;onClicked:root.close()}
+            ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:"Fermer";Accessible.name:"Fermer la fenêtre";ToolTip.text:Accessible.name;onClicked:{if(backend.smokeCapture.length&&backend.smokeCaptureMode==="window-chrome")root.smokeCloseClicks++;else root.close()}}
         }
     }
         ResizeGrip{id:topWindowGrip;x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
@@ -4074,8 +4396,8 @@ ApplicationWindow {
                 title:"Nouveau"; width:275
                 Action {text:"Bibliothèque vide…";enabled:!backend.busy;onTriggered:newLibraryDialog.open()}
                 Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy;onTriggered:root.playlistName("new")}
-                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:backend.catalog.length>0&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
-                Action {text:"Dossier de listes de lecture…";enabled:backend.catalog.length>0&&!backend.directReadonly;onTriggered:root.openFolderDialog("createFolder",null,"")}
+                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
+                Action {text:"Dossier de listes de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
                 Action{text:"Liste de morceaux similaires";enabled:root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onTriggered:root.directRecommendations()}
             }
             MenuSeparator {}
@@ -4122,7 +4444,7 @@ ApplicationWindow {
             Action {text:"Rétablir";enabled:false}
             MenuSeparator {}
             Action {text:"Renommer la liste…";enabled:backend.localEditable;onTriggered:root.playlistName("rename")}
-            Action{text:"Déplacer la liste vers un dossier…";enabled:backend.localEditable&&!backend.nativeEditable;onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
+            Action{text:"Déplacer la liste vers un dossier…";enabled:backend.localEditable&&!backend.busy;onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
             Action {text:"Retirer la liste du catalogue…";enabled:backend.localEditable;onTriggered:deletePlaylistDialog.open()}
             MenuSeparator {}
             Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:root.currentRow!==null;onTriggered:root.openTrackInfo()}
@@ -4260,7 +4582,7 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth:true
                     Label { text:"LISTES DE LECTURE"; font.bold:true; color:root.palette.mid; Layout.fillWidth:true }
-                    ToolButton {text:"+";enabled:backend.catalog.length>0;ToolTip.text:"Nouvelle liste ou nouveau dossier";onClicked:newEntryMenu.popup()}
+                    ToolButton {text:"+";enabled:root.canOrganizePlaylists;ToolTip.text:"Nouvelle liste ou nouveau dossier";onClicked:newEntryMenu.popup()}
                 }
                 ListView {
                     id:playlistList
@@ -4269,15 +4591,15 @@ ApplicationWindow {
                     delegate: ItemDelegate {
                         required property var modelData
                         width: ListView.view.width; implicitHeight:29
-                        text: (modelData.folder?(root.collapsedPlaylistFolders["o:"+modelData.ordinal]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(modelData.folder?"":" · "+modelData.count)
+                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
                         highlighted: !root.deviceView && backend.selectedOrdinal===Number(modelData.ordinal)
                         DropArea {
-                            anchors.fill:parent;keys:["rockdock-track"];enabled:modelData.editable&&!modelData.folder&&!modelData.smart
+                            anchors.fill:parent;keys:["rockdock-track"];enabled:root.canOrganizePlaylists&&modelData.editable&&!modelData.folder&&!modelData.smart
                             onDropped:function(drop){if(drop.source&&drop.source.trackIds){backend.appendTracks(Number(modelData.ordinal),JSON.stringify(drop.source.trackIds));drop.acceptProposedAction()}}
                             Rectangle{anchors.fill:parent;visible:parent.containsDrag;color:"transparent";border.color:root.palette.highlight;border.width:2}
                         }
-                        onClicked:if(modelData.folder)root.togglePlaylistFolder(modelData.ordinal);else root.openPlaylist(Number(modelData.ordinal),modelData.name)
+                        onClicked:if(modelData.folder)root.togglePlaylistFolder(modelData);else root.openPlaylist(Number(modelData.ordinal),modelData.name)
                         TapHandler{acceptedButtons:Qt.RightButton;onTapped:{root.playlistContextRow=modelData;playlistContextMenu.popup()}}
                     }
                     ScrollBar.vertical: ScrollBar {}

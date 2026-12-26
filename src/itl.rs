@@ -108,7 +108,7 @@ fn text_field(map: &mut Map<String, Value>, key: &str, v: Option<&str>) {
         map.insert(key.to_owned(), json!(v));
     }
 }
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ALPH: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
@@ -181,7 +181,7 @@ pub fn direct_index(source:&Path,cache:&Path,rules:&[crate::media_map::Rule],can
     if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
     let maps=crate::media_map::parse_rules(rules)?;
     let source_hash=format!("{:x}",Sha256::digest(&raw));
-    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v3\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
+    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v4\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
     let key=format!("{:x}",hash.finalize());
     match std::fs::DirBuilder::new().mode(0o700).create(cache){
         Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string())
@@ -388,7 +388,9 @@ pub(crate) fn import_experimental_bytes(raw:&[u8])->Result<Value,String>{
                 json!(format!("{parent:016X}")),
             );
         }
-        if p.is_folder() {
+        // Exact envelope version was checked before parsing. Genuine
+        // 12.10.11.2 folders use the mirror flag rather than the primary.
+        if p.is_folder_v1210() {
             m.insert("Folder".into(), json!(true));
         }
         if let Some(info) = p.smart_info() {

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real offscreen Qt device controls with disposable original silence.
 
-Usage: python3 qt-desktop/tests/device_folder_cd.py [android|cd|all] [capture-directory]
+Usage: python3 qt-desktop/tests/device_folder_cd.py [android|portable|cd|all] [capture-directory]
 No physical device is touched. The CD mock path is explicitly guarded
 inside the Rust bridge, and aborts if the temp fixture marker is missing.
 """
@@ -92,6 +92,27 @@ def verify_android(target, files):
     print("Android real Qt copy, exact selected bytes A+C, M3U8 A+A, no B, unrelated file untouched: PASS")
 
 
+def verify_portable(target, files):
+    exports=[p for p in target.iterdir() if p.is_dir() and p.name.startswith("Wapititune Export - ")]
+    assert len(exports)==1 and not (target/"Wapititune Sync").exists(), exports
+    export=exports[0];manifest=json.loads((export/"WAPITITUNE-EXPORT.json").read_text())
+    assert manifest["owner"]=="Wapititune Portable Export"
+    entries=manifest["entries"]
+    tracks={e["id"]:name for name,e in entries.items() if e["kind"]=="track"}
+    assert set(tracks)=={"1","3"}
+    for track,name in tracks.items():assert digest(export/name)==digest(files[int(track)-1])
+    playlist=next(name for name,e in entries.items() if e["kind"]=="playlist")
+    assert (export/playlist).read_text().splitlines()==["#EXTM3U",tracks["1"],tracks["1"]]
+    sums=(export/"SHA256SUMS").read_text().splitlines()
+    assert len(sums)==len(entries)+1
+    for line in sums:
+        checksum,name=line.split("  ",1)
+        assert "/" not in name and digest(export/name)==checksum, name
+    assert {p.name for p in export.iterdir()}==set(entries)|{"WAPITITUNE-EXPORT.json","SHA256SUMS"}
+    assert {p.name for p in target.iterdir()}=={"unrelated.mp3",export.name}
+    print("Android portable real Qt snapshot, relative M3U8, exact SHA256, no managed folder: PASS")
+
+
 def verify_cd(target):
     albums = [d for d in target.iterdir() if d.is_dir()]
     assert len(albums) == 1, albums
@@ -112,14 +133,14 @@ def verify_cd(target):
 
 
 def run(which, output_dir):
-    mode = {"android": "android-folder-smoke", "cd": "cd-import-mock"}[which]
+    mode = {"android": "android-folder-smoke", "portable":"android-portable-smoke", "cd": "cd-import-mock"}[which]
     with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as temp:
         root = Path(temp).resolve()
         (root / "synthetic-fixture.marker").write_text("Wapititune synthetic silence test only\n")
         catalog, files = synthetic_catalog(root)
         originals = {p: digest(p) for p in files}
         catalog_hash = digest(catalog)
-        target = root / (which + "-target")
+        target = root / (("android" if which=="portable" else which) + "-target")
         target.mkdir()
         (target / "unrelated.mp3").write_bytes(b"sentinel: unrelated test file")
         capture = root / (which + ".png")
@@ -142,6 +163,8 @@ def run(which, output_dir):
         assert digest(catalog) == catalog_hash, "source library modified"
         if which == "android":
             verify_android(target, files)
+        elif which=="portable":
+            verify_portable(target,files)
         else:
             verify_cd(target)
         if output_dir:
@@ -155,5 +178,5 @@ if __name__ == "__main__":
     out = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
     if out:
         out.mkdir(parents=True, exist_ok=True)
-    for which in (("android", "cd") if choice == "all" else (choice,)):
+    for which in (("android","portable","cd") if choice == "all" else (choice,)):
         run(which, out)

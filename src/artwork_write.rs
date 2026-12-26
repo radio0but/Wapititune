@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Explicit local front-cover replacement only. The normal library/tag edits
+//! remain catalogue/ITL operations. No external media retrieval or device I/O.
+//! Keep all unmodified tag frames/blocks and the complete media tail verbatim.
+use lofty::{
+    config::ParseOptions, file::{AudioFile,FileType,TaggedFileExt},
+    picture::{Picture,PictureInformation,PictureType}, probe::Probe, tag::Accessor,
+};
+use serde::Serialize;
+use serde_json::{Value,json};
+use sha2::{Digest,Sha256};
+use std::{
+    ffi::{CString,OsStr}, fs::{self,File,Metadata,OpenOptions},
+    io::{self,BufReader,Read,Seek,SeekFrom,Write},
+    os::{fd::{AsRawFd,FromRawFd},unix::{ffi::OsStrExt,fs::{MetadataExt,OpenOptionsExt}}},
+    path::{Path,PathBuf}, process::{Command,Stdio}, sync::atomic::{AtomicBool,Ordering}, time::{Duration,Instant},
+};
+const ART_MAX:usize=8*1024*1024;
+const TAG_MAX:usize=32*1024*1024;
+const MEDIA_MAX:u64=2*1024*1024*1024;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct Stamp{dev:u64,ino:u64,nlink:u64,mode:u32,uid:u32,gid:u32,size:u64,mtime:i64,mtime_ns:i64,ctime:i64,ctime_ns:i64}
+impl Stamp{
+    fn of(m:&Metadata)->Self{Self{dev:m.dev(),ino:m.ino(),nlink:m.nlink(),mode:m.mode(),uid:m.uid(),gid:m.gid(),size:m.len(),mtime:m.mtime(),mtime_ns:m.mtime_nsec(),ctime:m.ctime(),ctime_ns:m.ctime_nsec()}}
+    fn identity(&self,other:&Self)->bool{self.dev==other.dev&&self.ino==other.ino}
+    fn same_except_ctime(&self,other:&Self)->bool{
+        self.identity(other)&&self.nlink==other.nlink&&self.mode==other.mode&&self.uid==other.uid&&self.gid==other.gid&&self.size==other.size&&self.mtime==other.mtime&&self.mtime_ns==other.mtime_ns
+    }
+}
+fn err(e:impl std::fmt::Display)->String{e.to_string()}
+fn c(s:&OsStr)->Result<CString,String>{CString::new(s.as_bytes()).map_err(|_|"NUL in file name".into())}
+fn stamp(f:&File)->Result<Stamp,String>{f.metadata().map(|m|Stamp::of(&m)).map_err(err)}
+fn owned_regular(f:&File)->Result<Stamp,String>{
+    let m=f.metadata().map_err(err)?;let s=Stamp::of(&m);
+    if !m.is_file()||s.uid!=unsafe{libc::geteuid()}||s.nlink!=1||s.mode&0o7000!=0||s.mode&0o200==0||s.size>MEDIA_MAX{
+        return Err("Only owned writable regular single-link files, no special mode bits, up to 2 GiB are supported".into());
+    }
+    let attrs=unsafe{libc::flistxattr(f.as_raw_fd(),std::ptr::null_mut(),0)};
+    if attrs!=0{return Err("Extended attributes, ACLs or unavailable xattr inspection: source not changed".into())}
+    Ok(s)
+}
+fn regular_read(path:&Path)->Result<File,String>{
+    if !path.is_absolute()||path.canonicalize().ok().as_deref()!=Some(path){return Err("Absolute canonical local regular file path required; symlinks are refused".into())}
+    let f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(err)?;
+    if !f.metadata().map_err(err)?.is_file(){return Err("Regular local file required".into())}Ok(f)
+}
+fn openat(dir:&File,name:&OsStr,flags:i32,mode:u32)->Result<File,String>{
+    let n=c(name)?;let raw=unsafe{libc::openat(dir.as_raw_fd(),n.as_ptr(),flags|libc::O_CLOEXEC|libc::O_NOFOLLOW|libc::O_NONBLOCK,mode as libc::mode_t)};
+    if raw<0{return Err(err(io::Error::last_os_error()))}Ok(unsafe{File::from_raw_fd(raw)})
+}
+fn rename_exchange(dir:&File,a:&OsStr,b:&OsStr)->Result<(),String>{
+    let a=c(a)?;let b=c(b)?;
+    let result=unsafe{libc::syscall(libc::SYS_renameat2,dir.as_raw_fd(),a.as_ptr(),dir.as_raw_fd(),b.as_ptr(),libc::RENAME_EXCHANGE)};
+    if result!=0{return Err(format!("Atomic file exchange unavailable/refused: {}",io::Error::last_os_error()))}Ok(())
+}
+fn unlink_owned(dir:&File,name:&OsStr,expected:&Stamp){
+    if let Ok(f)=openat(dir,name,libc::O_RDONLY,0){
+        if stamp(&f).is_ok_and(|s|s.identity(expected)){
+            if let Ok(n)=c(name){unsafe{libc::unlinkat(dir.as_raw_fd(),n.as_ptr(),0)};}
+        }
+    }
+}
+fn sha_at(f:&mut File,at:u64)->Result<String,String>{
+    f.seek(SeekFrom::Start(at)).map_err(err)?;
+    let mut h=Sha256::new();let mut buf=[0;65536];
+    loop {let n=f.read(&mut buf).map_err(err)?;if n==0{break}h.update(&buf[..n])}
+    Ok(format!("{:x}",h.finalize()))
+}
+fn sha(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum Format{Mp3,Flac}
+impl Format{
+    fn label(self)->&'static str{match self{Self::Mp3=>"MP3 / ID3v2",Self::Flac=>"FLAC / PICTURE"}}
+    fn expected(self)->FileType{match self{Self::Mp3=>FileType::Mpeg,Self::Flac=>FileType::Flac}}
+}
+fn format(path:&Path)->Result<Format,String>{
+    let ext=path.extension().and_then(|s|s.to_str()).ok_or("Unsupported selected format")?;
+    if ext.eq_ignore_ascii_case("mp3"){Ok(Format::Mp3)}else if ext.eq_ignore_ascii_case("flac"){Ok(Format::Flac)}else{Err("Explicit file cover editing supports only MP3 and FLAC".into())}
+}
+#[derive(Debug,Clone,Serialize,PartialEq,Eq)]
+struct NativeBinding{source:PathBuf,sha256:String,marker_sha256:String,library_pid:String,track_pid:String,rules_sha256:String}
+fn source_from_catalog(catalog:&Path,id:&str)->Result<(PathBuf,Value,Option<NativeBinding>),String>{
+    let raw=crate::catalog::track_metadata(catalog,id)?;
+    if crate::media_categories::protected(&raw){return Err("Protected media is not supported".into())}
+    let path=crate::catalog::decode_local_file_uri(raw["Location"].as_str().ok_or("No selected local media location")?)?;
+    let meta=crate::catalog::library_metadata(catalog)?;
+    let direct=meta.as_object().is_some_and(|m|m.keys().any(|key|key.starts_with("Wapititune Direct ")))
+        ||meta["RockDock Import Format"].as_str().is_some_and(|v|v.to_ascii_lowercase().contains("itl"));
+    if !direct{return Ok((path,raw,None))}
+    // A direct/historical native projection is never a sufficient physical
+    // write authorization. Re-open the actual owned library and marker,
+    // bind exact revision + identity, and independently map the selected row.
+    let source=Path::new(meta["Wapititune Direct ITL Source"].as_str().ok_or("Historical ITL projection: no owned native source for file edit")?);
+    let expected=meta["Wapititune Direct Source SHA256"].as_str().ok_or("Direct ITL revision missing; reload owned library")?;
+    let rules:Vec<crate::media_map::Rule>=serde_json::from_value(meta["Wapititune Direct Rules"].clone()).map_err(|_|"Direct ITL mapping rules missing or invalid")?;
+    let revision=crate::itl_constructor::owned_native_revision(source).map_err(|e|format!("Owned native ITL required for file edit: {e}"))?;
+    if revision.source!=source||revision.sha256!=expected{return Err("Direct ITL source or revision changed; reload the owned library before file edit".into())}
+    let library_pid=revision.projection["Library Persistent ID"].as_str().ok_or("Owned ITL library PID missing")?;
+    if meta["Library Persistent ID"].as_str()!=Some(library_pid){return Err("Direct ITL library identity changed; file not modified".into())}
+    let track_pid=raw["Persistent ID"].as_str().ok_or("Selected track PID missing")?;
+    let track_id=id.parse::<u64>().map_err(|_|"Selected track ID invalid")?;
+    let mut selected=revision.projection["Tracks"].get(id).cloned().ok_or("Selected track no longer exists in actual ITL")?;
+    if selected["Track ID"].as_u64()!=Some(track_id)||raw["Track ID"].as_u64()!=Some(track_id)||selected["Persistent ID"].as_str()!=Some(track_pid){return Err("Selected track identity differs from actual ITL; reload before file edit".into())}
+    if crate::media_categories::protected(&selected){return Err("Actual ITL indicates protected media".into())}
+    let maps=crate::media_map::parse_rules(&rules)?;
+    let mut single=serde_json::Map::new();single.insert(id.to_owned(),selected);
+    let mut projection=json!({"Tracks":single});
+    crate::media_map::apply(&mut projection,&maps)?;
+    selected=projection["Tracks"][id].clone();
+    let actual=crate::catalog::decode_local_file_uri(selected["Location"].as_str().ok_or("Actual ITL selected track lacks local mapped reference")?)?;
+    if actual!=path{return Err("Selected file path differs from actual owned ITL mapping; reload before file edit".into())}
+    let binding=NativeBinding{source:revision.source,sha256:revision.sha256,marker_sha256:revision.marker_sha256,library_pid:library_pid.to_owned(),track_pid:track_pid.to_owned(),rules_sha256:sha(&serde_json::to_vec(&rules).map_err(err)?)};
+    Ok((path,raw,Some(binding)))
+}
+fn inspect(f:&mut File,fmt:Format)->Result<lofty::file::TaggedFile,String>{
+    f.seek(SeekFrom::Start(0)).map_err(err)?;
+    let tagged=Probe::new(BufReader::new(f)).guess_file_type().map_err(err)?.options(ParseOptions::new().read_cover_art(true)).read().map_err(err)?;
+    if tagged.file_type()!=fmt.expected(){return Err("File content does not match selected format".into())}
+    if tagged.properties().duration().is_zero(){return Err("No valid audio duration".into())}Ok(tagged)
+}
+fn decode_image(data:&[u8],picture:&Picture)->Result<PictureInformation,String>{
+    if data.len()>ART_MAX||data.len()<8{return Err("Artwork must be a PNG/JPEG under 8 MiB".into())}
+    let (mut info,codec)=if data.starts_with(b"\x89PNG\r\n\x1a\n"){
+        (PictureInformation::from_png(data).map_err(err)?,"png")
+    }else if data.starts_with(&[0xff,0xd8,0xff]){
+        (PictureInformation::from_jpeg(data).map_err(err)?,"mjpeg")
+    }else{return Err("Artwork must be PNG or JPEG".into())};
+    if codec=="png"{
+        let bit_depth=u32::from(*data.get(24).ok_or("PNG bit depth absent")?);
+        let channels=match data.get(25){Some(0|3)=>1,Some(2)=>3,Some(4)=>2,Some(6)=>4,_=>return Err("Unsupported PNG color type".into())};
+        info.color_depth=bit_depth*channels;
+    }
+    if !(1..=4096).contains(&info.width)||!(1..=4096).contains(&info.height)||info.color_depth==0{return Err("Artwork exceeds 4096×4096 or invalid dimensions".into())}
+    if !picture.mime_type().is_some_and(|m|m.as_str()==if codec=="png"{"image/png"}else{"image/jpeg"}){return Err("Picture MIME and signature disagree".into())}
+    // Require a full decoder to produce one actual pixel; dimensions alone
+    // and successful metadata sniffing do not establish image validity.
+    let mut child=Command::new("/usr/bin/ffmpeg")
+        .args(["-nostdin","-v","error","-xerror","-threads","1","-filter_threads","1","-protocol_whitelist","pipe","-max_pixels","16777216","-f","image2pipe","-c:v",codec,"-i","pipe:0","-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|"ffmpeg is required to verify the selected image")?;
+    let mut input=child.stdin.take().ok_or("Image decoder input unavailable")?;
+    let output=child.stdout.take().ok_or("Image decoder output unavailable")?;
+    let bytes=data.to_vec();
+    let writer=std::thread::spawn(move||input.write_all(&bytes));
+    let reader=std::thread::spawn(move||{let mut data=vec![];output.take(4).read_to_end(&mut data).map(|_|data)});
+    let end=Instant::now()+Duration::from_secs(8);
+    let status=loop{
+        match child.try_wait(){Ok(Some(v))=>break Ok(v),Ok(None)if Instant::now()<end=>std::thread::sleep(Duration::from_millis(10)),
+            _=>{let _=child.kill();let _=child.wait();break Err("Image decoder timed out")}}
+    };
+    let wrote=writer.join().map_err(|_|"Image input worker failed")?;
+    let rgb=reader.join().map_err(|_|"Image output worker failed")?.map_err(err)?;
+    if !status?.success()||wrote.is_err()||rgb.len()!=3{return Err("Full PNG/JPEG decoding failed; source not changed".into())}Ok(info)
+}
+struct Cover{bytes:Vec<u8>,pic:Picture,info:PictureInformation,sha:String}
+fn load_cover(path:&Path)->Result<Cover,String>{
+    let f=regular_read(path)?;let before=stamp(&f)?;
+    let mut data=vec![];(&f).take(ART_MAX as u64+1).read_to_end(&mut data).map_err(err)?;
+    if stamp(&f)?!=before||data.len()>ART_MAX{return Err("Cover changed during read or exceeds 8 MiB".into())}
+    let mut pic=Picture::from_reader(&mut io::Cursor::new(&data)).map_err(err)?;
+    pic.set_pic_type(PictureType::CoverFront);
+    let info=decode_image(&data,&pic)?;let digest=sha(&data);
+    Ok(Cover{bytes:data,pic,info,sha:digest})
+}
+fn syncsafe(b:&[u8])->Result<usize,String>{
+    if b.len()!=4||b.iter().any(|v|*v>=128){return Err("Invalid ID3 syncsafe size".into())}
+    Ok(b.iter().fold(0usize,|n,v|(n<<7)|usize::from(*v)))
+}
+fn syncbytes(n:usize)->Result<[u8;4],String>{
+    if n>=1<<28{return Err("ID3 size limit".into())}
+    Ok([((n>>21)&127)as u8,((n>>14)&127)as u8,((n>>7)&127)as u8,(n&127)as u8])
+}
+#[derive(Clone)]
+struct TagLayout{prefix:Vec<u8>,tail_at:u64,nonfront:Vec<Vec<u8>>,front_count:usize}
+// Preserve all untouched raw frame/block payloads for independent read-back.
+fn mp3_layout(f:&mut File,cover:Option<&Cover>)->Result<TagLayout,String>{
+    f.seek(SeekFrom::Start(0)).map_err(err)?;let mut h=[0u8;10];f.read_exact(&mut h).map_err(err)?;
+    let (version,body,tail)=if &h[..3]==b"ID3"{
+        if !matches!(h[3],3|4)||h[4]!=0||h[5]!=0{return Err("Only plain ID3v2.3/v2.4 without special header flags are supported".into())}
+        let n=syncsafe(&h[6..10])?;if n>TAG_MAX{return Err("ID3 tag exceeds 32 MiB".into())}
+        let mut b=vec![0;n];f.read_exact(&mut b).map_err(err)?;(h[3],b,(10+n)as u64)
+    }else{(3,vec![],0)};
+    f.seek(SeekFrom::Start(tail)).map_err(err)?;let mut sync=[0u8;2];f.read_exact(&mut sync).map_err(err)?;
+    if sync[0]!=0xff||sync[1]&0xe0!=0xe0{return Err("No MPEG audio header after ID3".into())}
+    let mut pos=0;let mut nonfront=vec![];let mut front_count=0;let mut new_body=vec![];let mut pad=0;
+    while pos<body.len(){
+        if body[pos]==0{
+            if body[pos..].iter().any(|v|*v!=0){return Err("Unexpected ID3 padding".into())}
+            pad=body.len()-pos;break
+        }
+        let head=body.get(pos..pos+10).ok_or("Truncated ID3 frame")?;
+        if !head[..4].iter().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()){return Err("Unknown ID3 frame header".into())}
+        let n=if version==4{syncsafe(&head[4..8])?}else{u32::from_be_bytes(head[4..8].try_into().unwrap())as usize};
+        let end=pos.checked_add(10+n).filter(|v|*v<=body.len()).ok_or("Truncated ID3 frame body")?;
+        let mut front=false;
+        if &head[..4]==b"APIC"{
+            if head[8]!=0||head[9]!=0||n<4{return Err("Special or malformed APIC frame; no edit".into())}
+            let p=&body[pos+10..end];if p[0]>3{return Err("Unknown APIC encoding".into())}
+            let mime_end=p[1..].iter().position(|b|*b==0).ok_or("Malformed APIC MIME")?+1;
+            let kind=*p.get(mime_end+1).ok_or("APIC type missing")?;front=kind==3;
+        }
+        if front{front_count+=1}else{nonfront.push(body[pos..end].to_vec());new_body.extend_from_slice(&body[pos..end])}pos=end;
+    }
+    if let Some(cover)=cover{
+        let mime=cover.pic.mime_type().ok_or("Image MIME unavailable")?.as_str();
+        let mut p=Vec::with_capacity(cover.bytes.len()+mime.len()+4);p.push(0);p.extend(mime.as_bytes());p.extend([0,3,0]);p.extend(&cover.bytes);
+        new_body.extend(b"APIC");new_body.extend(if version==4{syncbytes(p.len())?}else{(p.len()as u32).to_be_bytes()});new_body.extend([0,0]);new_body.extend(p);
+    }
+    new_body.resize(new_body.len()+pad,0);
+    if new_body.len()>TAG_MAX{return Err("Resulting ID3 tag exceeds 32 MiB".into())}
+    let mut prefix=vec![b'I',b'D',b'3',version,0,0];prefix.extend(syncbytes(new_body.len())?);prefix.extend(new_body);
+    Ok(TagLayout{prefix,tail_at:tail,nonfront,front_count})
+}
+fn flac_layout(f:&mut File,cover:Option<&Cover>)->Result<TagLayout,String>{
+    f.seek(SeekFrom::Start(0)).map_err(err)?;let mut magic=[0;4];f.read_exact(&mut magic).map_err(err)?;
+    if &magic!=b"fLaC"{return Err("Native FLAC envelope required".into())}
+    let mut nonfront=vec![];let mut front_count=0;let mut blocks:Vec<(u8,Vec<u8>)>=vec![];let mut total=0usize;let mut last=false;
+    for i in 0..128{
+        let mut h=[0;4];f.read_exact(&mut h).map_err(err)?;last=h[0]&0x80!=0;let typ=h[0]&0x7f;
+        let n=u32::from_be_bytes([0,h[1],h[2],h[3]])as usize;
+        total=total.checked_add(n+4).filter(|v|*v<=TAG_MAX).ok_or("FLAC metadata exceeds 32 MiB")?;
+        if typ==127||(i==0&&(typ!=0||n!=34))||(i>0&&typ==0){return Err("Invalid FLAC metadata sequence".into())}
+        let mut p=vec![0;n];f.read_exact(&mut p).map_err(err)?;
+        let front=if typ==6{
+            let first=p.get(..4).ok_or("Malformed FLAC picture block")?;
+            u32::from_be_bytes(first.try_into().unwrap())==3
+        }else{false};
+        if front{front_count+=1}else{let mut raw=vec![typ];raw.extend(&p);nonfront.push(raw);blocks.push((typ,p))}
+        if last{break}
+    }
+    if !last{return Err("FLAC metadata block limit".into())}
+    let tail=f.stream_position().map_err(err)?;
+    if let Some(c)=cover{blocks.push((6,c.pic.as_flac_bytes(c.info,false)))}
+    let mut prefix=b"fLaC".to_vec();let count=blocks.len();
+    for (i,(typ,p)) in blocks.into_iter().enumerate(){if p.len()>=1<<24{return Err("FLAC picture block exceeds format limit".into())}prefix.push(typ|if i+1==count{0x80}else{0});prefix.extend(&(p.len()as u32).to_be_bytes()[1..]);prefix.extend(p)}
+    if prefix.len()>TAG_MAX{return Err("Resulting FLAC metadata exceeds 32 MiB".into())}
+    Ok(TagLayout{prefix,tail_at:tail,nonfront,front_count})
+}
+fn layout(f:&mut File,fmt:Format,cover:Option<&Cover>)->Result<TagLayout,String>{match fmt{Format::Mp3=>mp3_layout(f,cover),Format::Flac=>flac_layout(f,cover)}}
+fn old_cover_report(tagged:&lofty::file::TaggedFile)->Result<Vec<Value>,String>{
+    let pics=tagged.tags().iter().flat_map(|t|t.pictures()).filter(|p|p.pic_type()==PictureType::CoverFront).collect::<Vec<_>>();
+    if pics.len()>4{return Err("More than four embedded front covers; manual tag review required".into())}
+    Ok(pics.into_iter().map(|p|{
+        let i=PictureInformation::from_picture(p).ok().filter(|i|i.width>0&&i.height>0);
+        let decoded=decode_image(p.data(),p).is_ok();
+        json!({"mime":p.mime_type().map(|m|m.as_str()),"size":p.data().len(),"sha256":sha(p.data()),"width":i.map(|v|v.width),"height":i.map(|v|v.height),"fully_decoded":decoded})
+    }).collect())
+}
+struct Prepared{
+    file:File,dir:File,source:PathBuf,backup:PathBuf,source_stamp:Stamp,catalog:PathBuf,id:String,native:Option<NativeBinding>,
+    source_sha:String,tail_sha:String,tag_layout:TagLayout,cover:Cover,fmt:Format,report:Value,
+}
+fn prepare(catalog:&Path,id:&str,cover_path:&Path,backup_path:Option<&Path>)->Result<Prepared,String>{
+    let (source,meta,native)=source_from_catalog(catalog,id)?;
+    let fmt=format(&source)?;
+    if source.to_str().is_none()||cover_path.to_str().is_none()||backup_path.is_some_and(|p|p.to_str().is_none()){return Err("UTF-8 paths required for an exact visible file review".into())}
+    if !source.is_absolute()||source.canonicalize().ok().as_deref()!=Some(source.as_path()){return Err("Canonical local source required; symlinks are refused".into())}
+    let dir_path=source.parent().ok_or("Source directory missing")?;
+    let dir=OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW).open(dir_path).map_err(err)?;
+    let dm=dir.metadata().map_err(err)?;
+    if dm.uid()!=unsafe{libc::geteuid()}||dm.mode()&0o022!=0{return Err("Source directory must be owned and not group/world writable".into())}
+    let name=source.file_name().ok_or("Source filename missing")?;
+    let mut file=openat(&dir,name,libc::O_RDONLY,0)?;
+    let source_stamp=owned_regular(&file)?;
+    let source_sha=sha_at(&mut file,0)?;
+    let cover=load_cover(cover_path)?;
+    let tag_layout=layout(&mut file,fmt,Some(&cover))?;
+    let tail_sha=sha_at(&mut file,tag_layout.tail_at)?;
+    let tagged=inspect(&mut file,fmt)?;
+    let old=old_cover_report(&tagged)?;
+    if tag_layout.front_count!=old.len(){return Err("Embedded cover structure differs from decoded tags; no edit".into())}
+    if stamp(&file)?!=source_stamp||sha_at(&mut file,0)?!=source_sha{return Err("Source changed while previewing".into())}
+    let backup=backup_path.map(Path::to_owned).unwrap_or_else(||{
+        let mut n=name.to_os_string();n.push(format!(".wapititune-backup-{}",&source_sha[..12]));dir_path.join(n)
+    });
+    if !backup.is_absolute()||backup.parent()!=Some(dir_path)||backup.file_name().is_none()||backup==source{return Err("Choose a different sibling backup file path".into())}
+    if fs::symlink_metadata(&backup).is_ok(){return Err("Backup path exists; no overwrite".into())}
+    let no_change=old.len()==1&&old[0]["sha256"]==cover.sha;
+    let mut report=json!({"source":source,"source_stamp":source_stamp,"source_sha256":source_sha,"backup":backup,
+      "track_id":id,"persistent_id":meta["Persistent ID"],"name":meta["Name"],"format":fmt.label(),
+      "source_tag_title":tagged.primary_tag().and_then(|t|t.title().map(|v|v.into_owned())),
+      "source_tag_artist":tagged.primary_tag().and_then(|t|t.artist().map(|v|v.into_owned())),
+      "source_tag_album":tagged.primary_tag().and_then(|t|t.album().map(|v|v.into_owned())),
+      "old_front_covers":old,"new_cover":{"path":cover_path,"sha256":cover.sha,"size":cover.bytes.len(),"mime":cover.pic.mime_type().map(|m|m.as_str()),"width":cover.info.width,"height":cover.info.height,"fully_decoded":true},
+      "media_tail_sha256":tail_sha,"changes_required":!no_change,"source_untouched":true,"catalog_untouched":true,
+      "native_owned_revision":native,"operation":"Replace embedded front-cover art only; exact backup retained on success"});
+    let token=sha(&serde_json::to_vec(&report).map_err(err)?);report["token"]=json!(token);
+    Ok(Prepared{file,dir,source,backup,source_stamp,catalog:catalog.to_owned(),id:id.to_owned(),native,source_sha,tail_sha,tag_layout,cover,fmt,report})
+}
+pub fn preview(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>)->Result<Value,String>{Ok(prepare(catalog,id,cover,backup)?.report)}
+fn stage_name()->Result<std::ffi::OsString,String>{
+    let mut b=[0u8;16];File::open("/dev/urandom").and_then(|mut f|f.read_exact(&mut b)).map_err(err)?;
+    Ok(format!(".wapititune-cover-stage-{}",b.iter().map(|v|format!("{v:02x}")).collect::<String>()).into())
+}
+fn cancelled(cancel:&AtomicBool)->Result<(),String>{if cancel.load(Ordering::Relaxed){Err("Cancelled before original replacement; source untouched".into())}else{Ok(())}}
+fn copy_at(f:&mut File,at:u64,out:&mut File,cancel:&AtomicBool)->Result<(),String>{
+    f.seek(SeekFrom::Start(at)).map_err(err)?;let mut buf=[0;65536];loop{cancelled(cancel)?;let n=f.read(&mut buf).map_err(err)?;if n==0{break}out.write_all(&buf[..n]).map_err(err)?}Ok(())
+}
+fn current_stamp(dir:&File,name:&OsStr)->Result<Stamp,String>{stamp(&openat(dir,name,libc::O_RDONLY,0)?)}
+fn current_sha(dir:&File,name:&OsStr)->Result<String,String>{sha_at(&mut openat(dir,name,libc::O_RDONLY,0)?,0)}
+fn verify_native(p:&Prepared)->Result<(),String>{
+    if let Some(expected)=&p.native{
+        let (source,_,actual)=source_from_catalog(&p.catalog,&p.id)?;
+        if source!=p.source||actual.as_ref()!=Some(expected){return Err("Owned ITL binding changed; reload before file edit".into())}
+    }
+    Ok(())
+}
+fn verify_source(p:&mut Prepared)->Result<(),String>{
+    let name=p.source.file_name().unwrap();
+    let parent=p.source.parent().ok_or("Source directory missing")?;
+    let actual=fs::symlink_metadata(parent).map_err(err)?;
+    let pinned=p.dir.metadata().map_err(err)?;
+    if !actual.is_dir()||actual.dev()!=pinned.dev()||actual.ino()!=pinned.ino()||parent.canonicalize().ok().as_deref()!=Some(parent){return Err("Source directory changed since review; no edit".into())}
+    if stamp(&p.file)?!=p.source_stamp||current_stamp(&p.dir,name)?!=p.source_stamp||sha_at(&mut p.file,0)?!=p.source_sha{return Err("Source changed since review; no edit".into())}
+    Ok(())
+}
+fn verify_stage(p:&mut Prepared,stage:&mut File)->Result<(),String>{
+    let raw=layout(stage,p.fmt,None)?;
+    if raw.nonfront!=p.tag_layout.nonfront||raw.front_count!=1||sha_at(stage,raw.tail_at)?!=p.tail_sha{return Err("Unrelated raw metadata or audio/container tail changed; source untouched".into())}
+    let before=inspect(&mut p.file,p.fmt)?;let after=inspect(stage,p.fmt)?;
+    if before.properties().duration()!=after.properties().duration()||before.properties().sample_rate()!=after.properties().sample_rate()||before.properties().channels()!=after.properties().channels(){return Err("Audio properties changed; source untouched".into())}
+    let pics=after.tags().iter().flat_map(|t|t.pictures()).filter(|v|v.pic_type()==PictureType::CoverFront).collect::<Vec<_>>();
+    if pics.len()!=1||pics[0].data()!=p.cover.bytes||pics[0].mime_type()!=p.cover.pic.mime_type(){return Err("Embedded front cover verification failed".into())}
+    Ok(())
+}
+/// Apply requires the exact preview token and a separately supplied explicit
+/// caller confirmation. Never call from routine library metadata edits.
+pub fn apply(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str,confirm_original:bool)->Result<Value,String>{
+    apply_cancellable(catalog,id,cover,backup,token,confirm_original,&AtomicBool::new(false))
+}
+pub fn apply_cancellable(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str,confirm_original:bool,cancel:&AtomicBool)->Result<Value,String>{
+    apply_inner(catalog,id,cover,backup,token,confirm_original,cancel,||{})
+}
+fn apply_inner(catalog:&Path,id:&str,cover:&Path,backup:Option<&Path>,token:&str,confirm_original:bool,cancel:&AtomicBool,before_exchange:impl FnOnce())->Result<Value,String>{
+    cancelled(cancel)?;
+    if !confirm_original{return Err("Explicit confirmation of original file replacement required".into())}
+    let mut p=prepare(catalog,id,cover,backup)?;
+    if p.report["token"].as_str()!=Some(token){return Err("Review token changed; create a fresh preview".into())}
+    if p.report["changes_required"]==false{return Ok(json!({"source":p.source,"changed":false,"source_untouched":true,"catalog_untouched":true,"reason":"Selected cover already present"}))}
+    // Advisory lock blocks cooperative concurrent writers; SHA and identity
+    // checks also detect other changes, including a race at exchange time.
+    if unsafe{libc::flock(p.file.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Source busy; no edit".into())}
+    verify_source(&mut p)?;cancelled(cancel)?;
+    let src=p.source.file_name().unwrap().to_os_string();let bak=p.backup.file_name().unwrap().to_os_string();let staging=stage_name()?;
+    let mut stage=openat(&p.dir,&staging,libc::O_CREAT|libc::O_EXCL|libc::O_RDWR,0o600)?;
+    let stage_stamp=stamp(&stage)?;if let Err(e)=owned_regular(&stage){unlink_owned(&p.dir,&staging,&stage_stamp);return Err(e)}
+    let mut exchanged=false;let mut keep_stage=false;let mut backup_verified=false;
+    let result=(||{
+        if stage_stamp.uid!=p.source_stamp.uid||stage_stamp.gid!=p.source_stamp.gid{return Err("Staging owner/group differs from source; no edit".into())}
+        stage.write_all(&p.tag_layout.prefix).map_err(err)?;copy_at(&mut p.file,p.tag_layout.tail_at,&mut stage,cancel)?;
+        if unsafe{libc::fchmod(stage.as_raw_fd(),p.source_stamp.mode&0o777)}!=0{return Err("Preserving source file mode failed".into())}
+        stage.sync_all().map_err(err)?;
+        verify_stage(&mut p,&mut stage)?;
+        let new_sha=sha_at(&mut stage,0)?;let staged_final=stamp(&stage)?;
+        verify_source(&mut p)?;cancelled(cancel)?;
+        let mut b=openat(&p.dir,&bak,libc::O_CREAT|libc::O_EXCL|libc::O_RDWR,0o600)?;
+        let b_stamp=stamp(&b)?;if let Err(e)=owned_regular(&b){unlink_owned(&p.dir,&bak,&b_stamp);return Err(e)}
+        let backed=(||{copy_at(&mut p.file,0,&mut b,cancel)?;b.sync_all().map_err(err)?;
+          if sha_at(&mut b,0)?!=p.source_sha{return Err("Backup differs from reviewed source".into())}p.dir.sync_all().map_err(err)?;Ok::<(),String>(())})();
+        if let Err(e)=backed{unlink_owned(&p.dir,&bak,&b_stamp);return Err(e)}
+        let b_final=stamp(&b)?;
+        let expected_backup_sha=p.source_sha.clone();
+        let backup_still_exact=|dir:&File|current_stamp(dir,&bak).is_ok_and(|s|s.same_except_ctime(&b_final))&&current_sha(dir,&bak).is_ok_and(|h|h==expected_backup_sha);
+        if !backup_still_exact(&p.dir){return Err("Backup path changed during preparation; source untouched".into())}
+        backup_verified=true;
+        verify_source(&mut p)?;verify_native(&p)?;cancelled(cancel)?;
+        before_exchange();
+        rename_exchange(&p.dir,&src,&staging)?;exchanged=true;
+        let old_now=current_stamp(&p.dir,&staging);let new_now=current_stamp(&p.dir,&src);
+        let valid=old_now.as_ref().is_ok_and(|s|s.same_except_ctime(&p.source_stamp))&&
+            new_now.as_ref().is_ok_and(|s|s.same_except_ctime(&staged_final))&&
+            current_sha(&p.dir,&staging).is_ok_and(|h|h==p.source_sha)&&
+            current_sha(&p.dir,&src).is_ok_and(|h|h==new_sha);
+        backup_verified=backup_still_exact(&p.dir);
+        let native_valid=verify_native(&p).is_ok();
+        if !valid||!native_valid||!backup_verified||p.dir.sync_all().is_err(){
+            // Exchange captured any external replacement at staging. Only
+            // roll back when the visible source is still exactly our new
+            // stage and the captured file is still the same observed inode.
+            let safe=new_now.as_ref().is_ok_and(|s|s.same_except_ctime(&staged_final))&&
+                current_stamp(&p.dir,&src).is_ok_and(|s|s.same_except_ctime(&staged_final))&&
+                current_sha(&p.dir,&src).is_ok_and(|h|h==new_sha)&&
+                old_now.as_ref().is_ok_and(|old|current_stamp(&p.dir,&staging).is_ok_and(|n|n==*old));
+            if safe&&rename_exchange(&p.dir,&src,&staging).is_ok(){
+                exchanged=false;let _=p.dir.sync_all();
+                return Err(if backup_verified{format!("Concurrent source or ITL revision change or sync error; atomic rollback completed; verified backup retained: {}",p.backup.display())}else{"Backup path concurrently changed; atomic rollback completed; source restored; external backup-path content not overwritten".into()})
+            }
+            keep_stage=true;return Err(format!("Concurrent change after exchange; automatic rollback refused to avoid clobber. Preserve original capture {} and backup path {} for manual recovery (backup verified: {backup_verified})",p.source.with_file_name(&staging).display(),p.backup.display()))
+        }
+        // The old source resides under staging after a successful exchange.
+        // Its exact original bytes are already in the durable private backup.
+        unlink_owned(&p.dir,&staging,&p.source_stamp);
+        let _=p.dir.sync_all();
+        Ok(json!({"source":p.source,"backup":p.backup,"changed":true,"source_sha256_before":p.source_sha,
+          "source_sha256_after":new_sha,"backup_sha256":p.source_sha,"audio_payload_verified":true,
+          "unrelated_tag_payloads_verified":true,"new_cover_sha256":p.cover.sha,"catalog_untouched":true}))
+    })();
+    if !exchanged&&!keep_stage{unlink_owned(&p.dir,&staging,&stage_stamp)}
+    match result{Err(e)if backup_verified&&!e.contains("backup")=>Err(format!("{e}; verified backup retained: {}",p.backup.display())),other=>other}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use lofty::{config::WriteOptions,tag::{Tag,Accessor}};
+    use std::os::unix::fs::{DirBuilderExt,PermissionsExt};
+    struct Lab(PathBuf);
+    impl Lab{
+        fn new(label:&str)->Self{
+            let name=stage_name().unwrap();let d=std::env::temp_dir().join(format!("artwork-write-{label}-{}",name.to_string_lossy()));
+            fs::DirBuilder::new().mode(0o700).create(&d).unwrap();Self(d)
+        }
+        fn file(&self,n:&str)->PathBuf{self.0.join(n)}
+    }
+    impl Drop for Lab{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    fn png()->Vec<u8>{
+        let s="89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082";
+        (0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).unwrap()).collect()
+    }
+    fn jpeg(path:&Path){
+        assert!(Command::new("/usr/bin/ffmpeg").args(["-nostdin","-v","error","-threads","1","-filter_threads","1","-f","lavfi","-i","color=c=red:s=16x16","-frames:v","1","-c:v","mjpeg","-threads","1"]).arg(path).status().unwrap().success())
+    }
+    fn decoded_pcm(path:&Path)->Vec<u8>{
+        let out=Command::new("/usr/bin/ffmpeg").args(["-nostdin","-v","error","-threads","1","-protocol_whitelist","file,pipe","-i"]).arg(path).args(["-map","0:a:0","-vn","-f","s16le","-c:a","pcm_s16le","pipe:1"]).output().unwrap();
+        assert!(out.status.success());assert!(!out.stdout.is_empty());out.stdout
+    }
+    fn catalog_for(l:&Lab,path:&Path,protected:bool)->PathBuf{
+        let db=l.file("fixture.sqlite");
+        crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Persistent ID":"0000000000000001","Name":"Synthetic silence","Location":format!("file://{}",path.display()),"Protected":protected}}}),&db).unwrap();db
+    }
+    fn add_initial_tags(path:&Path,png:&[u8]){
+        let mut f=regular_read(path).unwrap();let fmt=format(path).unwrap();let mut tagged=inspect(&mut f,fmt).unwrap();
+        let kind=tagged.file_type();
+        if tagged.primary_tag().is_none(){tagged.insert_tag(Tag::new(kind.primary_tag_type()));}
+        let tag=tagged.primary_tag_mut().unwrap();
+        tag.set_title("Synthetic silence".into());tag.set_artist("Fictional Artist".into());
+        tag.set_album("Fictional Album".into());tag.set_comment("Synthetic-only metadata".into());tag.set_track(2);
+        for kind in [PictureType::CoverFront,PictureType::CoverBack]{
+            let mut picture=Picture::from_reader(&mut io::Cursor::new(png)).unwrap();picture.set_pic_type(kind);tag.push_picture(picture);
+        }
+        tagged.save_to_path(path,WriteOptions::default()).unwrap();
+    }
+    #[test]
+    fn real_mp3_flac_front_cover_and_pcm_exact_backup(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){eprintln!("ffmpeg missing, image/audio decode test skipped");return}
+        for (ext,clip) in [("mp3",include_bytes!("../tests/fixtures/synthetic-silence.mp3").as_slice()),
+                           ("flac",include_bytes!("../tests/fixtures/synthetic-silence.flac").as_slice())]{
+            let lab=Lab::new(ext);let file=lab.file(&format!("source.{ext}"));fs::write(&file,clip).unwrap();
+            add_initial_tags(&file,&png());fs::set_permissions(&file,fs::Permissions::from_mode(0o640)).unwrap();
+            let original=fs::read(&file).unwrap();let pcm=decoded_pcm(&file);
+            let cover=lab.file("red.jpg");jpeg(&cover);
+            let db=catalog_for(&lab,&file,false);let db_original=fs::read(&db).unwrap();
+            let backup=lab.file("old-file.backup");let p=preview(&db,"1",&cover,Some(&backup)).unwrap();
+            assert_eq!(p["old_front_covers"].as_array().unwrap().len(),1);assert_eq!(p["old_front_covers"][0]["fully_decoded"],true);
+            assert_eq!(p["new_cover"]["fully_decoded"],true);assert_eq!(p["new_cover"]["width"],16);
+            assert_eq!(p["new_cover"]["mime"],"image/jpeg");assert!(p["changes_required"]==true);
+            let token=p["token"].as_str().unwrap();
+            assert!(apply(&db,"1",&cover,Some(&backup),token,false).is_err());
+            assert_eq!(fs::read(&file).unwrap(),original);assert!(!backup.exists());
+            let result=apply(&db,"1",&cover,Some(&backup),token,true).unwrap_or_else(|e|panic!("{ext}: {e}"));
+            assert_eq!(result["changed"],true);assert_eq!(result["audio_payload_verified"],true);assert_eq!(result["unrelated_tag_payloads_verified"],true);
+            assert_eq!(fs::read(&backup).unwrap(),original);assert_eq!(fs::read(&db).unwrap(),db_original);
+            assert_eq!(decoded_pcm(&file),pcm);assert_ne!(fs::read(&file).unwrap(),original);
+            assert_eq!(fs::metadata(&file).unwrap().mode()&0o777,0o640);
+            assert_eq!(fs::metadata(&backup).unwrap().mode()&0o777,0o600);
+            let mut f=regular_read(&file).unwrap();let tagged=inspect(&mut f,format(&file).unwrap()).unwrap();
+            let primary=tagged.primary_tag().unwrap();assert_eq!(primary.title().as_deref(),Some("Synthetic silence"));assert_eq!(primary.artist().as_deref(),Some("Fictional Artist"));assert_eq!(primary.track(),Some(2));
+            let pictures=tagged.tags().iter().flat_map(|t|t.pictures()).collect::<Vec<_>>();
+            assert!(pictures.iter().any(|p|p.pic_type()==PictureType::CoverBack&&p.data()==png()));
+            assert!(pictures.iter().any(|p|p.pic_type()==PictureType::CoverFront&&p.data()==fs::read(&cover).unwrap()));
+            assert!(!fs::read_dir(&lab.0).unwrap().any(|x|x.unwrap().file_name().to_string_lossy().starts_with(".wapititune-cover-stage-")));
+            // Same cover, new backup path: no needless mutation or backup.
+            let dest=lab.file("unused.backup");let p=preview(&db,"1",&cover,Some(&dest)).unwrap();
+            assert_eq!(p["changes_required"],false);assert_eq!(apply(&db,"1",&cover,Some(&dest),p["token"].as_str().unwrap(),true).unwrap()["changed"],false);
+            assert!(!dest.exists());
+        }
+    }
+    #[test]
+    fn stale_review_collision_symlink_hardlink_invalid_image_and_protected_refused(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        let lab=Lab::new("guard");let source=lab.file("source.mp3");let original=include_bytes!("../tests/fixtures/synthetic-silence.mp3");fs::write(&source,original).unwrap();
+        let db=catalog_for(&lab,&source,false);let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();
+        let dest=lab.file("old.backup");let plan=preview(&db,"1",&cover,Some(&dest)).unwrap();let token=plan["token"].as_str().unwrap();
+        fs::write(&dest,b"existing unrelated backup").unwrap();
+        assert!(apply(&db,"1",&cover,Some(&dest),token,true).is_err());assert_eq!(fs::read(&dest).unwrap(),b"existing unrelated backup");
+        fs::remove_file(&dest).unwrap();
+        let changed=lab.file("changed.jpg");jpeg(&changed);fs::copy(&changed,&cover).unwrap();
+        assert!(apply(&db,"1",&cover,Some(&dest),token,true).is_err());assert!(!dest.exists());assert_eq!(fs::read(&source).unwrap(),original);
+        let too_large=lab.file("oversized.png");File::create(&too_large).unwrap().set_len((ART_MAX+1)as u64).unwrap();assert!(preview(&db,"1",&too_large,Some(&dest)).is_err());
+        let review=preview(&db,"1",&cover,Some(&dest)).unwrap();let alternate=lab.file("alternate.mp3");fs::write(&alternate,original).unwrap();
+        // An unrelated inode with identical file bytes cannot reuse review.
+        fs::rename(&alternate,&source).unwrap();assert!(apply(&db,"1",&cover,Some(&dest),review["token"].as_str().unwrap(),true).is_err());assert!(!dest.exists());
+        let f=regular_read(&source).unwrap();let name=c(OsStr::new("user.wapititune_test")).unwrap();let attr=b"synthetic";
+        if unsafe{libc::fsetxattr(f.as_raw_fd(),name.as_ptr(),attr.as_ptr().cast(),attr.len(),0)}==0{
+            assert!(preview(&db,"1",&cover,Some(&dest)).is_err());assert_eq!(unsafe{libc::fremovexattr(f.as_raw_fd(),name.as_ptr())},0);
+        }
+        let invalid=lab.file("invalid.png");let data=png();fs::write(&invalid,&data[..33]).unwrap();
+        assert!(preview(&db,"1",&invalid,Some(&dest)).is_err());
+        fs::set_permissions(&source,fs::Permissions::from_mode(0o400)).unwrap();assert!(preview(&db,"1",&cover,Some(&dest)).is_err());fs::set_permissions(&source,fs::Permissions::from_mode(0o600)).unwrap();
+        let alias=lab.file("alias.mp3");fs::hard_link(&source,&alias).unwrap();assert!(preview(&db,"1",&cover,Some(&dest)).is_err());fs::remove_file(&alias).unwrap();
+        let moved=lab.file("real.mp3");fs::rename(&source,&moved).unwrap();std::os::unix::fs::symlink(&moved,&source).unwrap();assert!(preview(&db,"1",&cover,Some(&dest)).is_err());assert_eq!(fs::read(&moved).unwrap(),original);
+        let protected_lab=Lab::new("protected");let p=protected_lab.file("protected.mp3");fs::write(&p,original).unwrap();let d=catalog_for(&protected_lab,&p,true);
+        assert!(preview(&d,"1",&cover,None).is_err());
+    }
+    #[test]
+    fn direct_itl_requires_current_owned_revision_and_exact_mapped_reference(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        use crate::itl_constructor::{create_empty_at,fill_owned_default,edit_native_candidate,NativeEdit};
+        let lab=Lab::new("owned-itl");let itl=lab.file("management/Wapititune Library.itl");create_empty_at(&itl).unwrap();
+        let media=lab.file("media");fs::DirBuilder::new().mode(0o700).create(&media).unwrap();let song=media.join("silence.flac");
+        let original=include_bytes!("../tests/fixtures/synthetic-silence.flac");fs::write(&song,original).unwrap();
+        fill_owned_default(&media,&itl,&AtomicBool::new(false),|_,_|{}).unwrap();
+        let actual=crate::itl::import_experimental(&itl).unwrap();let id=actual["Tracks"].as_object().unwrap().keys().next().unwrap().clone();
+        let itl_bytes=fs::read(&itl).unwrap();let cache=lab.file("cache");
+        let index=crate::itl::direct_index(&itl,&cache,&[],&AtomicBool::new(false)).unwrap();
+        let db=PathBuf::from(index["catalog"].as_str().unwrap());let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();
+        let plan=preview(&db,&id,&cover,None).unwrap();
+        assert_eq!(plan["native_owned_revision"]["sha256"],index["sha256"]);assert_eq!(plan["source"],song.to_str().unwrap());
+        // Genuine direct index of identical native bytes, but no ownership marker.
+        let unowned=lab.file("unowned.itl");fs::copy(&itl,&unowned).unwrap();
+        let historical_index=crate::itl::direct_index(&unowned,&cache,&[],&AtomicBool::new(false)).unwrap();
+        let historical_db=PathBuf::from(historical_index["catalog"].as_str().unwrap());
+        assert!(preview(&historical_db,&id,&cover,None).unwrap_err().contains("Owned native ITL required"));
+        let imported=lab.file("historical.sqlite");crate::catalog::build_catalog(&actual,&imported).unwrap();
+        assert!(preview(&imported,&id,&cover,None).unwrap_err().contains("Historical ITL projection"));
+        // Explicit mapping has to be re-evaluated from current native bytes;
+        // success edits only the mapped fixture, not the historical path.
+        let mapped=lab.file("mapped");fs::DirBuilder::new().mode(0o700).create(&mapped).unwrap();let mapped_song=mapped.join("silence.flac");fs::write(&mapped_song,original).unwrap();
+        let rules=[crate::media_map::Rule{source:media.to_str().unwrap().to_string(),destination:mapped.clone()}];
+        let mapped_index=crate::itl::direct_index(&itl,&cache,&rules,&AtomicBool::new(false)).unwrap();
+        let mapped_db=PathBuf::from(mapped_index["catalog"].as_str().unwrap());
+        let mapped_plan=preview(&mapped_db,&id,&cover,None).unwrap();assert_eq!(mapped_plan["source"],mapped_song.to_str().unwrap());
+        let applied=apply(&mapped_db,&id,&cover,None,mapped_plan["token"].as_str().unwrap(),true).unwrap();
+        assert_eq!(applied["changed"],true);assert_ne!(fs::read(&mapped_song).unwrap(),original);assert_eq!(fs::read(&song).unwrap(),original);assert_eq!(fs::read(&itl).unwrap(),itl_bytes);
+        // A cached row repointed to another file, or swapped PID, is refused
+        // despite still carrying the real current ITL metadata.
+        let mut fake=crate::catalog::library_metadata(&mapped_db).unwrap();let mut row=crate::catalog::track_metadata(&mapped_db,&id).unwrap();
+        row["Location"]=json!(format!("file://{}",song.display()));fake["Tracks"]=json!({});fake["Tracks"][&id]=row;fake["Playlists"]=json!([]);
+        let tampered=lab.file("tampered.sqlite");crate::catalog::build_catalog(&fake,&tampered).unwrap();assert!(preview(&tampered,&id,&cover,None).unwrap_err().contains("path differs"));
+        fake["Tracks"][&id]["Persistent ID"]=json!("0011223344556677");let wrong_pid=lab.file("wrong-pid.sqlite");crate::catalog::build_catalog(&fake,&wrong_pid).unwrap();
+        assert!(preview(&wrong_pid,&id,&cover,None).unwrap_err().contains("identity differs"));
+        edit_native_candidate(&itl,index["sha256"].as_str().unwrap(),NativeEdit::CreatePlaylist{name:"Synthetic edit".into(),members:vec![]}).unwrap();
+        assert!(preview(&db,&id,&cover,None).unwrap_err().contains("revision changed"));
+        assert!(apply(&db,&id,&cover,None,plan["token"].as_str().unwrap(),true).is_err());assert_eq!(fs::read(&song).unwrap(),original);
+    }
+    #[test]
+    fn native_revision_race_rolls_back_physical_artwork_without_changing_library(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        use crate::itl_constructor::{create_empty_at,fill_owned_default,edit_native_candidate,NativeEdit};
+        let lab=Lab::new("native-race");let itl=lab.file("management/Wapititune Library.itl");create_empty_at(&itl).unwrap();
+        let media=lab.file("media");fs::DirBuilder::new().mode(0o700).create(&media).unwrap();let song=media.join("silence.mp3");
+        let original=include_bytes!("../tests/fixtures/synthetic-silence.mp3");fs::write(&song,original).unwrap();
+        fill_owned_default(&media,&itl,&AtomicBool::new(false),|_,_|{}).unwrap();
+        let actual=crate::itl::import_experimental(&itl).unwrap();let id=actual["Tracks"].as_object().unwrap().keys().next().unwrap().clone();
+        let index=crate::itl::direct_index(&itl,&lab.file("cache"),&[],&AtomicBool::new(false)).unwrap();
+        let db=PathBuf::from(index["catalog"].as_str().unwrap());let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();
+        let plan=preview(&db,&id,&cover,None).unwrap();
+        let error=apply_inner(&db,&id,&cover,None,plan["token"].as_str().unwrap(),true,&AtomicBool::new(false),||{
+            edit_native_candidate(&itl,index["sha256"].as_str().unwrap(),NativeEdit::CreatePlaylist{name:"Concurrent synthetic edit".into(),members:vec![]}).unwrap();
+        }).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&song).unwrap(),original);
+        let current=crate::itl::import_experimental(&itl).unwrap();assert!(current["Playlists"].as_array().unwrap().iter().any(|p|p["Name"]=="Concurrent synthetic edit"));
+    }
+    #[test]
+    fn backup_replacement_race_rolls_back_and_never_clobbers_external_backup(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        let lab=Lab::new("backuprace");let source=lab.file("source.mp3");let original=include_bytes!("../tests/fixtures/synthetic-silence.mp3");fs::write(&source,original).unwrap();
+        let db=catalog_for(&lab,&source,false);let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();let backup=lab.file("backup");let external=lab.file("external");let unrelated=b"concurrently placed user file";fs::write(&external,unrelated).unwrap();
+        let plan=preview(&db,"1",&cover,Some(&backup)).unwrap();
+        let error=apply_inner(&db,"1",&cover,Some(&backup),plan["token"].as_str().unwrap(),true,&AtomicBool::new(false),||fs::rename(&external,&backup).unwrap()).unwrap_err();
+        assert!(error.contains("Backup path concurrently changed"),"{error}");assert_eq!(fs::read(&source).unwrap(),original);assert_eq!(fs::read(&backup).unwrap(),unrelated);
+    }
+    #[test]
+    fn atomic_exchange_race_rolls_back_external_replacement_without_clobber(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        let lab=Lab::new("race");let source=lab.file("source.flac");let original=include_bytes!("../tests/fixtures/synthetic-silence.flac");fs::write(&source,original).unwrap();
+        let db=catalog_for(&lab,&source,false);let cover=lab.file("cover.png");fs::write(&cover,png()).unwrap();let backup=lab.file("old.backup");
+        let plan=preview(&db,"1",&cover,Some(&backup)).unwrap();
+        let external=lab.file("external-replacement.flac");fs::write(&external,original).unwrap();add_initial_tags(&external,&png());let unrelated=fs::read(&external).unwrap();assert_ne!(unrelated,original);
+        let error=apply_inner(&db,"1",&cover,Some(&backup),plan["token"].as_str().unwrap(),true,&AtomicBool::new(false),||fs::rename(&external,&source).unwrap()).unwrap_err();
+        assert!(error.contains("rollback completed"),"{error}");assert_eq!(fs::read(&source).unwrap(),unrelated);assert_eq!(fs::read(&backup).unwrap(),original);
+    }
+}
+
+#[cfg(test)]
+mod format_tests{
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+    #[test]
+    fn id3v23_unknown_frame_is_preserved_exactly_and_flagged_tag_refused(){
+        if !Path::new("/usr/bin/ffmpeg").is_file(){return}
+        let dir=std::env::temp_dir().join(stage_name().unwrap());fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        struct Cleanup(PathBuf);impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}let _cleanup=Cleanup(dir.clone());
+        let mp3=dir.join("old.mp3");fs::write(&mp3,include_bytes!("../tests/fixtures/synthetic-silence.mp3")).unwrap();
+        let mut original=regular_read(&mp3).unwrap();let l=mp3_layout(&mut original,None).unwrap();original.seek(SeekFrom::Start(l.tail_at)).unwrap();let mut tail=vec![];original.read_to_end(&mut tail).unwrap();
+        let frame=|id:&[u8;4],p:&[u8]|{let mut b=id.to_vec();b.extend((p.len()as u32).to_be_bytes());b.extend([0,0]);b.extend(p);b};
+        let private=frame(b"PRIV",b"synthetic-owner\0\x01\x02\x03");let title=frame(b"TIT2",b"\0Synthetic ID3v2.3 title");let custom=frame(b"TXXX",b"\0Picard custom test\0Original value");
+        let mut tag=vec![];tag.extend(&title);tag.extend(&private);tag.extend(&custom);tag.extend([0;64]);
+        let mut bytes=b"ID3\x03\0\0".to_vec();bytes.extend(syncbytes(tag.len()).unwrap());bytes.extend(tag);bytes.extend(&tail);fs::write(&mp3,&bytes).unwrap();
+        let img=dir.join("cover.png");let s="89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082";
+        fs::write(&img,(0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).unwrap()).collect::<Vec<_>>()).unwrap();
+        let db=dir.join("catalog.sqlite");crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Name":"Synthetic","Location":format!("file://{}",mp3.display())}}}),&db).unwrap();
+        let p=preview(&db,"1",&img,None).unwrap();let token=p["token"].as_str().unwrap();
+        assert!(apply_cancellable(&db,"1",&img,None,token,true,&AtomicBool::new(true)).is_err());assert_eq!(fs::read(&mp3).unwrap(),bytes);
+        let result=apply(&db,"1",&img,None,token,true).unwrap();assert!(result["changed"]==true);
+        let mut f=regular_read(&mp3).unwrap();let rewritten=mp3_layout(&mut f,None).unwrap();assert_eq!(rewritten.nonfront,vec![title,private,custom]);assert_eq!(rewritten.front_count,1);assert_eq!(sha_at(&mut f,rewritten.tail_at).unwrap(),sha(&tail));
+        let mut flagged=fs::read(&mp3).unwrap();flagged[5]=0x80;fs::write(&mp3,&flagged).unwrap();assert!(preview(&db,"1",&img,Some(&dir.join("another.backup"))).is_err());assert_eq!(fs::read(&mp3).unwrap(),flagged);
+    }
+}
