@@ -45,7 +45,7 @@ ApplicationWindow {
         // The full device panel may own its own hardware/import transaction.
         if(backend.busy||root.deviceView||player.hasVideo||videoWindow.visible)return true
         return [
-            refreshRecommendationConfirm,recommendationDialog,smartMixMosaic,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
+            refreshRecommendationConfirm,recommendationDialog,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
             iosWalPicker,iosTargetDbPicker,iosTargetWalPicker,locationDestinationPicker,locationReportPicker,undoLocationDialog,locationDialog,
             appendReportDialog,nativeMediaReviewDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,sectionDisplayOptions,removeMembersDialog,
             tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,fileTextDialog,
@@ -437,7 +437,7 @@ ApplicationWindow {
         target:backend
         function onCatalogChanged(){
             root.columnBrowser=false;root.columnFilters={};root.selectedSyncPlaylists={};root.selectedSyncFacets={};root.syncDirty=true
-            root.resetPlayback();root.navBack=[];root.navForward=[];root.collapsedPlaylistFolders={}
+            root.resetPlayback();root.navBack=[];root.navForward=[];root.collapsedPlaylistFolders={};root.centralView="library";root.currentPlaylistFolder=""
         }
     }
     property bool locationReviewAfterOpen:false
@@ -703,23 +703,31 @@ ApplicationWindow {
     function sectionView(section){return Object.assign({mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false},root.sectionViews[section]||{})}
     function setSectionView(section,patch){return backend.saveSectionView(section,JSON.stringify(Object.assign({},root.sectionView(section),patch)))}
     readonly property var albumViewSettings:sectionView("albums")
-    readonly property bool canGroupArtwork:!backend.selectedPlaylist&&!root.facetView&&!root.deviceView&&["music","tracks","recent"].includes(backend.mediaCategory)
+    readonly property bool canGroupArtwork:root.libraryContentActive&&!backend.selectedPlaylist&&!root.facetView&&!root.deviceView&&["music","tracks","recent"].includes(backend.mediaCategory)
     readonly property bool groupedArtworkMode:root.canGroupArtwork&&root.sectionView(backend.mediaCategory).mode==="artwork-list"
     readonly property bool artworkListMode:root.playlistArtworkMode||root.groupedArtworkMode
     function trackAlbumGroup(row){return row&&row.track_id?JSON.stringify([row.album_artist||row.artist||"",row.album||""]):""}
     function groupStarts(index,row){if(index===0)return true;const prev=root.continuousTracks?root.virtualRow(index-1):root.trackRows[index-1];return !prev||root.trackAlbumGroup(prev)!==root.trackAlbumGroup(row)}
-    SmartMixMosaic {
-        id:smartMixMosaic
-        anchors.centerIn:parent
-        width:Math.min(root.width-32,940);height:Math.min(root.height-32,720)
-        catalogue:backend.catalog
-        playlists:root.playlistRows
-        thumbnails:root.albumThumbs
-        results:backend.mixTiles.length?JSON.parse(backend.mixTiles):({})
-        loading:backend.mixTilesPending
-        onRequestPage:ids=>backend.requestMixTiles(JSON.stringify(ids))
-        onRequestCover:id=>backend.requestThumbnail(id)
-        onChooseMix:(ordinal,name)=>root.openPlaylist(ordinal,name)
+    property string centralView:"library"
+    onCentralViewChanged:if(centralView!=="visual"&&wapitiVisual&&wapitiVisual.visible)wapitiVisual.hide()
+    readonly property bool libraryContentActive:centralView==="library"&&!root.deviceView
+    property string currentPlaylistFolder:""
+    property bool centralAllPlaylists:true
+    function openPlaylistBrowser(all){
+        if(!backend.catalog.length)return
+        if(root.centralView!=="playlists"||root.deviceView||root.centralAllPlaylists!==all)rememberNavigation()
+        root.deviceView=false;root.centralView="playlists";root.centralAllPlaylists=all;root.currentPlaylistFolder=""
+        root.columnBrowser=false;root.columnFilters={};searchBox.text="";debounce.stop()
+        backend.browseMedia("tracks","Tous les médias")
+    }
+    function openPlaylistFolder(pid){
+        if(root.currentPlaylistFolder===pid)return
+        rememberNavigation();root.currentPlaylistFolder=pid
+    }
+    function closeCentralView(){if(root.centralView!=="library"){rememberNavigation();root.centralView="library";wapitiVisual.hide();searchBox.text="";debounce.stop()}}
+    function toggleVisualView(){
+        if(root.centralView==="visual"){root.closeCentralView();return}
+        rememberNavigation();root.deviceView=false;root.centralView="visual";root.applySelection([]);debounce.stop()
     }
     Timer{interval:90;repeat:true;running:backend.mixTilesPending;onTriggered:backend.pollMixTiles()}
 
@@ -1001,7 +1009,7 @@ ApplicationWindow {
     property var facetWindows:({})
     // The persisted section mode is supplied by the shared view-settings
     // feature. The smoke override permits isolated pre-integration testing.
-    readonly property bool flowActive:backend.mediaCategory==="albums"&&
+    readonly property bool flowActive:root.libraryContentActive&&backend.mediaCategory==="albums"&&
         (typeof root.sectionView==="function"?root.sectionView("albums").mode==="flow":
          backend.smokeCaptureMode==="wapitiflow")
     property int lastFlowIndex:0
@@ -1291,7 +1299,7 @@ ApplicationWindow {
             }finally{inTick=false}
         }
     }
-    property var activeTracks:root.artistView?root.artistTracks:root.trackRows
+    property var activeTracks:!root.libraryContentActive?[]:root.artistView?root.artistTracks:root.trackRows
     property int activeIndex:root.largeArtist?artistVirtualList.currentIndex:root.artistView?root.artistSelectedIndex:songTable.currentIndex
 
     property bool columnBrowser:false
@@ -1439,8 +1447,8 @@ ApplicationWindow {
     property var navBack:[]
     property var navForward:[]
     function navigationState(){
-        if(debounce.running){debounce.stop();backend.search(searchBox.text)}
-        return {backend:backend.navigationSnapshot(),device:root.deviceView,section:root.deviceSection,search:searchBox.text,
+        if(debounce.running){debounce.stop();if(root.libraryContentActive)backend.search(searchBox.text)}
+        return {backend:backend.navigationSnapshot(),device:root.deviceView,section:root.deviceSection,search:searchBox.text,central:root.centralView,folder:root.currentPlaylistFolder,allPlaylists:root.centralAllPlaylists,
             artist:root.selectedArtistKey,artistOffset:root.artistDetail.offset||0,columnBrowser:root.columnBrowser,columnFilters:root.columnFilters,flowIndex:root.flowActive?wapitiFlow.selectedIndex:-1}
     }
     function rememberNavigation(){
@@ -1449,7 +1457,7 @@ ApplicationWindow {
     }
     function restoreNavigation(v){
         if(!backend.restoreNavigation(v.backend))return false
-        root.deviceView=v.device;root.deviceSection=v.section
+        root.deviceView=v.device;root.deviceSection=v.section;root.centralView=v.central||"library";root.currentPlaylistFolder=v.folder||"";root.centralAllPlaylists=v.allPlaylists!==false
         searchBox.text=v.search;debounce.stop()
         root.columnBrowser=v.columnBrowser;root.columnFilters=v.columnFilters
         if(root.columnBrowser)root.columnRefresh++
@@ -1470,24 +1478,24 @@ ApplicationWindow {
         else {root.navForward=source.slice(0,-1);root.navBack=root.navBack.concat([current]).slice(-100)}
     }
     function openDevice(){
-        if(!root.deviceView){rememberNavigation();root.deviceView=true}
+        if(!root.deviceView){rememberNavigation();root.centralView="library";root.deviceView=true}
     }
     function openLibrary(){
-        if(root.deviceView){rememberNavigation();root.deviceView=false}
+        if(root.deviceView||root.centralView!=="library"){rememberNavigation();root.centralView="library";root.deviceView=false;searchBox.text="";debounce.stop()}
     }
     function browse(kind,title) {
-        if(root.deviceView||backend.heading!==title||backend.selectedPlaylist||backend.mediaCategory!==kind)rememberNavigation()
-        root.deviceView=false
+        if(root.deviceView||root.centralView!=="library"||backend.heading!==title||backend.selectedPlaylist||backend.mediaCategory!==kind)rememberNavigation()
+        root.centralView="library";root.deviceView=false
         root.columnBrowser=false;root.columnFilters={}
         searchBox.text="";debounce.stop()
         backend.browseMedia(kind,title)
     }
     function openFacet(kind,key,secondary,title){
-        rememberNavigation();searchBox.text="";debounce.stop()
+        rememberNavigation();root.centralView="library";searchBox.text="";debounce.stop()
         backend.chooseFacet(kind,key,secondary,title)
     }
     function openPlaylist(ordinal,title){
-        rememberNavigation();root.deviceView=false;root.columnBrowser=false;root.columnFilters={}
+        rememberNavigation();root.centralView="library";root.deviceView=false;root.columnBrowser=false;root.columnFilters={}
         searchBox.text="";debounce.stop();backend.selectPlaylist(ordinal,title)
     }
     property var selectedTrackIds:[]
@@ -1527,6 +1535,7 @@ ApplicationWindow {
         return backend.selectedPlaylist&&row.position!==undefined&&row.position!==null?"p:"+String(row.position)+":"+row.track_id:"t:"+row.track_id
     }
     function selectedRows(){
+        if(!root.libraryContentActive)return []
         if(root.virtualTrackScope&&root.selectionExplicit)return Object.keys(root.virtualSelected).map(Number).sort((a,b)=>a-b).map(i=>root.virtualSelected[String(i)])
         if(root.selectionExplicit)return root.activeTracks.filter(r=>root.selectedOccurrenceKeys.indexOf(root.rowKey(r))>=0)
         if(root.selectedTrackIds.length)return root.activeTracks.filter(r=>root.selectedTrackIds.indexOf(r.track_id)>=0)
@@ -2728,7 +2737,7 @@ ApplicationWindow {
             Label{text:root.shuffleActive?"Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires.":root.contextIndex<0?"Aucune sélection en cours.":"La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
         }
     }
-    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke","wapitivisual-smoke"].includes(backend.smokeCaptureMode)) }
+    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke","wapitivisual-smoke","wapitivisual-central"].includes(backend.smokeCaptureMode)) }
     Timer {id:volumeSave;interval:500;onTriggered:backend.saveVolume(root.masterVolume)}
     Timer{interval:20000;repeat:true;running:backend.rememberPlayback&&player.playbackState===MediaPlayer.PlayingState;onTriggered:root.rememberCurrentPosition()}
     MediaPlayer {
@@ -2750,6 +2759,8 @@ ApplicationWindow {
     }
     WapitiVisual{
         id:wapitiVisual
+        embeddedHost:centralVisualHost;embeddedActive:root.centralView==="visual"&&!root.deviceView&&!root.miniPlayer
+        onCloseRequested:root.closeCentralView()
         playing:player.playbackState===MediaPlayer.PlayingState
         paused:player.playbackState===MediaPlayer.PausedState
         trackTitle:root.playingTitle
@@ -2760,10 +2771,11 @@ ApplicationWindow {
         onPreviousTrack:root.stepTrack(-1)
         onSetVolume:function(value){root.masterVolume=value;volumeSave.restart()}
     }
-    Shortcut{sequence:"Ctrl+T";enabled:!root.miniPlayer;onActivated:if(wapitiVisual.visible)wapitiVisual.hide();else wapitiVisual.show()}
+    Shortcut{sequence:"Ctrl+T";enabled:!root.miniPlayer;onActivated:root.toggleVisualView()}
     Timer{
         id:visualSmoke;interval:100;repeat:true
-        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="wapitivisual-smoke"
+        running:backend.smokeCapture.length>0&&["wapitivisual-smoke","wapitivisual-central"].includes(backend.smokeCaptureMode)
+        readonly property bool central:backend.smokeCaptureMode==="wapitivisual-central"
         property int phase:0
         property int tries:0
         property int captureStyle:0
@@ -2774,9 +2786,9 @@ ApplicationWindow {
         onTriggered:{
             if(++tries>240){fail("timeout phase "+phase+" frames="+wapitiVisual.vizFrames);return}
             if(phase===0&&!backend.busy&&root.activeCount>0){
-                wapitiVisual.show();phase=1
+                if(central){root.chooseAndPlay(0);root.toggleVisualView()}else wapitiVisual.show();phase=1
             }else if(phase===1&&wapitiVisual.vizTapAvailable){
-                root.chooseAndPlay(0);phase=2
+                if(central){if(!wapitiVisual.stageInMain||wapitiVisual.visible){fail("not embedded in main pane");return}}else root.chooseAndPlay(0);phase=2
             }else if(phase===2&&player.playbackState===MediaPlayer.PlayingState&&player.position>900){
                 if(wapitiVisual.vizFrames<2||wapitiVisual.vizEnergy<.03||wapitiVisual.vizBass<wapitiVisual.vizMid+.08){fail("bass PCM discrimination");return}
                 player.pause();phase=21
@@ -2788,20 +2800,20 @@ ApplicationWindow {
                 if(captureStyle>=4){player.play();phase=4;return}
                 wapitiVisual.styleIndex=captureStyle;capturing=true
                 const style=captureStyle
-                Qt.callLater(function(){wapitiVisual.contentItem.grabToImage(function(result){
+                Qt.callLater(function(){(central?centralVisualHost:wapitiVisual.contentItem).grabToImage(function(result){
                     if(!result.saveToFile(backend.smokeCapture+".style"+style+".png")){fail("capture failed");return}
                     captureStyle++;capturing=false
                 })})
             }else if(phase===4&&player.position>2900&&player.position<4500){
                 if(wapitiVisual.vizMid>wapitiVisual.vizBass+.10&&wapitiVisual.vizMid>.15){phase=5;wapitiVisual.toggleFullscreen()}
             }else if(phase===5&&player.position>5500&&player.position<7000){
-                if(wapitiVisual.vizTreble>wapitiVisual.vizMid+.10&&wapitiVisual.vizTreble>.15){phase=6;wapitiVisual.toggleFullscreen();wapitiVisual.close()}
+                if(wapitiVisual.vizTreble>wapitiVisual.vizMid+.10&&wapitiVisual.vizTreble>.15){phase=6;wapitiVisual.toggleFullscreen();if(central){if(!wapitiVisual.stageInMain){fail("fullscreen did not return to main pane");return}root.closeCentralView()}else wapitiVisual.close()}
             }else if(phase===6){
                 if(wapitiVisual.visible||player.playbackState!==MediaPlayer.PlayingState){fail("closing visual stopped playback");return}
-                wapitiVisual.show();phase=7
+                if(central)root.toggleVisualView();else wapitiVisual.show();phase=7
             }else if(phase===7){
-                if(!wapitiVisual.visible||player.playbackState!==MediaPlayer.PlayingState){fail("reopening visual stopped playback");return}
-                wapitiVisual.hide()
+                if(!(central?wapitiVisual.stageInMain:wapitiVisual.visible)||player.playbackState!==MediaPlayer.PlayingState){fail("reopening visual stopped playback");return}
+                if(central){root.closeCentralView();backend.smokeLog("WAPITIVISUAL_CENTRAL_OK main pane/fullscreen/return, playback uninterrupted")}else wapitiVisual.hide()
                 backend.smokeLog("WapitiVisual actual playback: bass/mid/treble distinguished, pause frozen, four captures, hide preserves playback; renderer="+(wapitiVisual.software?"software":"shader/RHI"))
                 stop();root.endSmoke()
             }
@@ -3065,7 +3077,7 @@ ApplicationWindow {
             }
         }
     }
-    Timer { id: debounce; interval: 120; repeat: false; onTriggered: backend.search(searchBox.text) }
+    Timer { id: debounce; interval: 120; repeat: false; onTriggered: if(root.libraryContentActive)backend.search(searchBox.text) }
     Timer{
         id:customItlSmoke;interval:200;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="itl-custom-empty"
@@ -4407,7 +4419,7 @@ ApplicationWindow {
                 const p=smartMixMosaic.eligible[12]
                 if(!smartMixMosaic.cardAt(12)||!smartMixMosaic.tileCache[String(p.ordinal)])return
                 if(smartMixMosaic.coverIds(p).length!==1){Qt.exit(206);return}
-                smartMixMosaic.allLists=true;phase=3
+                root.centralAllPlaylists=true;phase=3
             }else if(phase===3){
                 if(smartMixMosaic.cardCount!==14||smartMixMosaic.eligible.length!==14){Qt.exit(207);return}
                 smartMixMosaic.scrollTo(0);phase=4
@@ -4422,10 +4434,38 @@ ApplicationWindow {
             }
         }
     }
+    Timer{
+        id:centralPlaylistSmoke;interval:150;repeat:true;running:backend.smokeCapture.length>0&&["central-playlists","central-playlists-reopen"].includes(backend.smokeCaptureMode)
+        property int phase:0;property int ticks:0;property bool inside:false
+        function fail(message){backend.smokeLog("Central playlists failed "+phase+": "+message);stop();Qt.exit(210)}
+        onTriggered:{
+            if(inside)return;inside=true
+            try{
+                if(++ticks>200){fail("timeout");return}if(backend.busy||!backend.catalog.length)return
+                const reopen=backend.smokeCaptureMode==="central-playlists-reopen"
+                if(phase===0){const p=playlistBrowserButton.mapToItem(null,playlistBrowserButton.width/2,playlistBrowserButton.height/2);phase=1;if(!backend.smokeClick(p.x,p.y,0)){fail("sidebar click");return}}
+                else if(phase===1&&smartMixMosaic.visible){
+                    if(root.centralView!=="playlists"||libraryMediaPane.visible||!root.centralAllPlaylists||smartMixMosaic.grouped.mix.length!==1||smartMixMosaic.grouped.smart.length!==1||smartMixMosaic.grouped.ordinary.length!==101||smartMixMosaic.grouped.folder.length!==1||smartMixMosaic.cardCount!==104||smartMixMosaic.requested.length>12||smartMixMosaic.cachedCount>32){fail("groups or view geometry");return}
+                    if(reopen&&!smartMixMosaic.listMode){fail("mode not persistent");return}
+                    if(!reopen){if(!root.setSectionView("playlists",{mode:"artwork-list"})){fail("save list mode");return}}phase=2
+                }else if(phase===2&&smartMixMosaic.listMode){
+                    const t=smartMixMosaic.cardAt(0);if(!t||t.readyCovers()!==4)return
+                    if(root.sectionView("music").mode!=="standard"||root.activeTracks.length!==0){fail("scope or old selection");return}
+                    searchBox.text="Folder child";phase=3
+                }else if(phase===3){if(smartMixMosaic.cardCount!==1||smartMixMosaic.eligible[0].name!=="Folder child"){fail("playlist filter");return}searchBox.text="";root.openPlaylistFolder("1111111111111111");phase=4}
+                else if(phase===4){if(smartMixMosaic.cardCount!==1||smartMixMosaic.eligible[0].name!=="Folder child"){fail("folder group");return}root.openPlaylist(Number(smartMixMosaic.eligible[0].ordinal),"Folder child");phase=5}
+                else if(phase===5&&libraryMediaPane.visible){if(backend.heading!=="Folder child"||JSON.stringify(root.trackRows.map(r=>String(r.track_id)))!==JSON.stringify(["1","2","1"])){fail("exact repeat membership");return}root.navStep(true);phase=6}
+                else if(phase===6&&smartMixMosaic.visible){if(root.currentPlaylistFolder!=="1111111111111111"||smartMixMosaic.cardCount!==1){fail("back restores folder");return}root.openPlaylistFolder("");root.width=920;root.height=610;phase=7}
+                else if(phase===7&&smartMixMosaic.cardCount===104){smartMixMosaic.scrollTo(103);phase=8}
+                else if(phase===8){if(!smartMixMosaic.cardAt(103))return;if(smartMixMosaic.cachedCount>32||smartMixMosaic.requested.length>12){fail("bounded summaries");return}smartMixMosaic.scrollTo(0);phase=9}
+                else if(phase===9){const t=smartMixMosaic.cardAt(0);if(!t||t.readyCovers()!==4)return;backend.smokeLog("CENTRAL_PLAYLISTS_OK grouped types, original order, search, folder/back, bounded cards, persistent list mode");stop();root.endSmoke()}
+            }finally{inside=false}
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -6815,10 +6855,10 @@ ApplicationWindow {
             ToolButton{id:transportQueue;text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");Accessible.name:"File d’attente";ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
             TextField {
                 id: searchBox; visible:!root.miniPlayer;Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
-                placeholderText: "Rechercher…"; selectByMouse: true;maximumLength:512
+                placeholderText: root.centralView==="playlists"?"Rechercher une liste…":"Rechercher…"; selectByMouse: true;maximumLength:512
                 ToolTip.visible:searchBox.hovered&&searchBox.text.length===0;ToolTip.text:"Titre, artiste, album, compositeur, genre… Utilisez des guillemets pour une phrase exacte.";
-                Keys.onEscapePressed:{text="";debounce.stop();backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
-                onTextChanged: debounce.restart()
+                Keys.onEscapePressed:{text="";debounce.stop();if(root.libraryContentActive)backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
+                onTextChanged: if(root.libraryContentActive)debounce.restart()
             }
             ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:"Réduire";Accessible.name:"Réduire la fenêtre";ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
             ChromeButton{id:windowMaximize;glyph:root.miniPlayer||root.windowMaximized?"restore":"maximize";targetSize:32;text:root.miniPlayer?"Afficher la bibliothèque":root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:root.miniPlayer?"Afficher la bibliothèque complète":text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
@@ -6913,8 +6953,8 @@ ApplicationWindow {
         }
         Menu {
             title:"Affichage";width:310
-            Action{text:"WapitiVisual (Ctrl+T)";checkable:true;checked:wapitiVisual.visible;enabled:!root.miniPlayer;onTriggered:if(wapitiVisual.visible)wapitiVisual.hide();else wapitiVisual.show()}
-            Action{id:smartMixAction;text:"Mosaïque des mix et listes…";enabled:!backend.busy&&backend.catalog.length>0&&!root.miniPlayer;onTriggered:smartMixMosaic.open()}
+            Action{text:"WapitiVisual (Ctrl+T)";checkable:true;checked:root.centralView==="visual";enabled:!root.miniPlayer;onTriggered:root.toggleVisualView()}
+            Action{id:smartMixAction;text:"Mosaïque des mix et listes…";enabled:!backend.busy&&backend.catalog.length>0&&!root.miniPlayer;onTriggered:root.openPlaylistBrowser(false)}
             Action{id:miniToggleAction;text:root.miniPlayer?"Afficher la bibliothèque (Ctrl+Shift+M)":"Mini-lecteur (Ctrl+Shift+M)";checkable:true;checked:root.miniPlayer;enabled:!root.miniTransition;onTriggered:root.toggleMini()}
             Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
             Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
@@ -7043,14 +7083,14 @@ ApplicationWindow {
                         required property var modelData
                         Layout.fillWidth:true; implicitHeight:29
                         text:modelData.icon+"  "+modelData.title
-                        highlighted:!root.deviceView && backend.heading===modelData.title
+                        highlighted:root.libraryContentActive && backend.heading===modelData.title
                         onClicked:root.browse(modelData.kind,modelData.title)
                     }
                 }
                 ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:"▣  Clips vidéo"; highlighted:backend.mediaCategory==="music-videos";onClicked:root.browse("music-videos","Clips vidéo") }
                 RowLayout {
                     Layout.fillWidth:true
-                    Label { text:"LISTES DE LECTURE"; font.bold:true; color:root.palette.mid; Layout.fillWidth:true }
+                    ItemDelegate{id:playlistBrowserButton;text:"LISTES DE LECTURE";font.bold:true;Layout.fillWidth:true;implicitHeight:31;highlighted:root.centralView==="playlists";enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true);Accessible.name:"Toutes les listes de lecture"}
                     ToolButton {text:"+";enabled:root.canOrganizePlaylists;ToolTip.text:"Nouvelle liste ou nouveau dossier";onClicked:newEntryMenu.popup()}
                 }
                 ListView {
@@ -7062,7 +7102,7 @@ ApplicationWindow {
                         width: ListView.view.width; implicitHeight:29
                         text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?" · figée":"")+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
-                        highlighted: !root.deviceView && backend.selectedOrdinal===Number(modelData.ordinal)
+                        highlighted: root.libraryContentActive && backend.selectedOrdinal===Number(modelData.ordinal)
                         ToolTip.text:root.smartPlaylistNotice(modelData)
                         ToolTip.visible:hovered&&ToolTip.text.length>0
                         DropArea {
@@ -7086,7 +7126,7 @@ ApplicationWindow {
         Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.palette.mid }
         StackLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
-            currentIndex: root.deviceView ? 1 : 0
+            currentIndex: root.deviceView ? 3 : root.centralView==="playlists"?1:root.centralView==="visual"?2:0
             Item {
                 id:libraryMediaPane
                 Layout.fillWidth: true; Layout.fillHeight: true
@@ -7529,6 +7569,22 @@ ApplicationWindow {
                     }
                 }
             }
+            SmartMixMosaic{
+                id:smartMixMosaic;Layout.fillWidth:true;Layout.fillHeight:true
+                catalogue:backend.catalog;playlists:root.playlistRows;thumbnails:root.albumThumbs
+                results:backend.mixTiles.length?JSON.parse(backend.mixTiles):({});loading:backend.mixTilesPending
+                allLists:root.centralAllPlaylists;folderPid:root.currentPlaylistFolder;query:root.centralView==="playlists"?searchBox.text:""
+                listMode:root.sectionView("playlists").mode==="artwork-list"
+                onFilterRequested:all=>root.centralAllPlaylists=all
+                onModeRequested:mode=>root.setSectionView("playlists",{mode:mode?"artwork-list":"standard"})
+                onRequestPage:ids=>backend.requestMixTiles(JSON.stringify(ids))
+                onRequestCover:id=>backend.requestThumbnail(id)
+                onChooseMix:(ordinal,name)=>root.openPlaylist(ordinal,name)
+                onChooseFolder:pid=>root.openPlaylistFolder(pid)
+                onShowRequested:root.openPlaylistBrowser(false)
+                onLeaveRequested:root.closeCentralView()
+            }
+            Item{id:centralVisualHost;Layout.fillWidth:true;Layout.fillHeight:true}
             Pane {
                 Layout.fillWidth:true; Layout.fillHeight:true
                 ColumnLayout {

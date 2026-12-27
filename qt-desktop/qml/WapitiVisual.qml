@@ -12,6 +12,11 @@ Window {
     minimumWidth: 520; minimumHeight: 320
     color: "#060915"
     visible: false
+    property Item embeddedHost:null
+    property bool embeddedActive:false
+    readonly property bool visualActive:visible||embeddedActive
+    readonly property bool stageInMain:embeddedActive&&stage.parent===embeddedHost
+    signal closeRequested()
     property bool vizTapAvailable: false
     property real vizBass: 0
     property real vizMid: 0
@@ -34,20 +39,20 @@ Window {
     signal previousTrack()
     signal setVolume(real value)
     function toggleFullscreen(){
-        if(visibility===Window.FullScreen)showNormal();else showFullScreen()
+        if(visibility===Window.FullScreen){if(embeddedActive)hide();else showNormal()}else showFullScreen()
     }
     function nextStyle(){styleIndex=(styleIndex+1)%styleNames.length;hudTimer.restart()}
     onVisibleChanged:if(visible)hudTimer.restart()
     // QWindow’s accepted close hides the window and allows application quit.
-    Shortcut{sequence:"Esc";enabled:visual.visible;context:Qt.WindowShortcut;onActivated:if(visual.visibility===Window.FullScreen)visual.showNormal();else visual.hide()}
+    Shortcut{sequence:"Esc";enabled:visual.visible;context:Qt.WindowShortcut;onActivated:if(visual.visibility===Window.FullScreen)visual.toggleFullscreen();else visual.hide()}
     Shortcut{sequence:"F";enabled:visual.visible;context:Qt.WindowShortcut;onActivated:visual.toggleFullscreen()}
     Shortcut{sequence:"N";enabled:visual.visible;context:Qt.WindowShortcut;onActivated:visual.nextStyle()}
     Timer{id:hudTimer;interval:4000;repeat:false}
     // Paused freezes the same phase and audio bands. Silence remains calm;
     // no random simulated music or playback-source-independent pulses.
-    Timer{interval:visual.software?33:16;repeat:true;running:visual.visible&&visual.playing;onTriggered:visual.phase+=(visual.software?1:0.5)*(0.012+0.028*visual.vizEnergy)}
+    Timer{interval:visual.software?33:16;repeat:true;running:visual.visualActive&&visual.playing;onTriggered:visual.phase+=(visual.software?1:0.5)*(0.012+0.028*visual.vizEnergy)}
     Item{
-        id:stage;anchors.fill:parent
+        id:stage;objectName:"wapitiVisualStage";parent:visual.embeddedActive&&!visual.visible&&visual.embeddedHost?visual.embeddedHost:visual.contentItem;anchors.fill:parent;visible:visual.visualActive
         ShaderEffect{
             anchors.fill:parent;visible:!visual.software
             property real motion:visual.phase
@@ -99,8 +104,8 @@ Window {
                     Label{Layout.fillWidth:true;text:visual.trackArtist;color:"#a0afc8";elide:Text.ElideRight}
                 }
                 ComboBox{model:visual.styleNames;currentIndex:visual.styleIndex;onActivated:visual.styleIndex=currentIndex;Accessible.name:"Style de visualisation"}
-                Button{text:visual.visibility===Window.FullScreen?"Fenêtre":"Plein écran";onClicked:visual.toggleFullscreen()}
-                Button{text:"Fermer";onClicked:visual.hide()}
+                Button{text:visual.visibility===Window.FullScreen?(visual.embeddedActive?"Bibliothèque":"Fenêtre"):"Plein écran";onClicked:visual.toggleFullscreen()}
+                Button{text:"Fermer";onClicked:{visual.hide();if(visual.embeddedActive)visual.closeRequested()}}
             }
         }
         Rectangle{

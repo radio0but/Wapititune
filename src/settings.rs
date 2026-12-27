@@ -84,8 +84,8 @@ impl Default for SectionView{
 }
 impl SectionView{
     pub fn validate(&self,section:&str)->Result<(),String>{
-        if !matches!(section,"tracks"|"music"|"recent"|"albums"|"artists"|"genres"|"composers")&&!crate::media_categories::is_view_category(section){return Err("Section inconnue".into())}
-        let mode=match section{"albums"=>matches!(self.mode.as_str(),"standard"|"flow"),"music"|"tracks"|"recent"=>matches!(self.mode.as_str(),"standard"|"artwork-list"),_=>self.mode=="standard"};
+        if !matches!(section,"tracks"|"music"|"recent"|"albums"|"artists"|"genres"|"composers"|"playlists")&&!crate::media_categories::is_view_category(section){return Err("Section inconnue".into())}
+        let mode=match section{"albums"=>matches!(self.mode.as_str(),"standard"|"flow"),"music"|"tracks"|"recent"|"playlists"=>matches!(self.mode.as_str(),"standard"|"artwork-list"),_=>self.mode=="standard"};
         if !mode||!(80..=320).contains(&self.cover_size)||!(8..=48).contains(&self.spacing)||!matches!(self.sort.as_str(),"title"|"artist"|"year"|"count")||!matches!(self.group.as_str(),"none"|"artist"|"year") {return Err("Options d’affichage invalides".into())}
         Ok(())
     }

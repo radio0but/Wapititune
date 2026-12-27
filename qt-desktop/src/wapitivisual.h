@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QVariant>
 #include <QWindow>
+#include <QQuickItem>
 #include <array>
 #include <complex>
 #include <cmath>
@@ -33,7 +34,8 @@ class WapitiVisualTap final : public QObject {
     float wantedBass=0,wantedMid=0,wantedHigh=0,wantedEnergy=0;
     QElapsedTimer fresh;
     QTimer timer;
-    bool visible() const {return view->property("visible").toBool();}
+    bool tapShown=false;
+    bool visible() const {return view->property("visualActive").toBool();}
     bool playing() const {return player->playbackState()==QMediaPlayer::PlayingState;}
     void clear(){
         ring.fill(0);cursor=count=rate=0;dirty=false;
@@ -100,7 +102,7 @@ class WapitiVisualTap final : public QObject {
         view->setProperty("vizBeat",double(beat));view->setProperty("vizFrames",received);
     }
     void setVisible(bool shown){
-        clear();publish();
+        if(shown==tapShown)return;tapShown=shown;clear();publish();
         if(shown){
             player->setAudioBufferOutput(output);view->setProperty("vizTapAvailable",true);timer.start();
         }else{timer.stop();player->setAudioBufferOutput(nullptr);}
@@ -123,8 +125,10 @@ public:
         QObject::connect(view,&QObject::destroyed,this,[this]{timer.stop();player->setAudioBufferOutput(nullptr);});
         timer.setInterval(33);QObject::connect(&timer,&QTimer::timeout,this,[this]{tick();});
         if(auto *window=qobject_cast<QWindow*>(view)){
-            QObject::connect(window,&QWindow::visibleChanged,this,[this](bool shown){setVisible(shown);});
-            if(window->isVisible())setVisible(true);
+            QObject::connect(window,&QWindow::visibleChanged,this,[this](bool){setVisible(visible());});
+            if(auto *stage=view->findChild<QQuickItem*>("wapitiVisualStage"))
+                QObject::connect(stage,&QQuickItem::visibleChanged,this,[this]{setVisible(visible());});
+            setVisible(visible());
         }
     }
 };

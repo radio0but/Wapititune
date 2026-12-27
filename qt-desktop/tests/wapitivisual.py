@@ -17,11 +17,12 @@ with tempfile.TemporaryDirectory(prefix="wapitivisual-actual-") as tmp:
     db=d/"synthetic.sqlite";subprocess.run([str(CLI),"import-folder",str(music),str(db)],check=True,capture_output=True)
     for name in ("config","cache","runtime"):(d/name).mkdir(mode=0o700)
     cap=d/"capture.png"
-    env=os.environ|{"HOME":str(d),"XDG_CONFIG_HOME":str(d/"config"),"XDG_CACHE_HOME":str(d/"cache"),"XDG_RUNTIME_DIR":str(d/"runtime"),"QT_QPA_PLATFORM":os.environ.get("QT_QPA_PLATFORM","offscreen"),"ROCKDOCK_QT_CAPTURE":str(cap),"ROCKDOCK_QT_CAPTURE_MODE":"wapitivisual-smoke","QT_QUICK_CONTROLS_STYLE":"Fusion"}
+    env=os.environ|{"HOME":str(d),"XDG_CONFIG_HOME":str(d/"config"),"XDG_CACHE_HOME":str(d/"cache"),"XDG_RUNTIME_DIR":str(d/"runtime"),"QT_QPA_PLATFORM":os.environ.get("QT_QPA_PLATFORM","offscreen"),"ROCKDOCK_QT_CAPTURE":str(cap),"ROCKDOCK_QT_CAPTURE_MODE":os.environ.get("WAPITIVISUAL_TEST_MODE","wapitivisual-smoke"),"QT_QUICK_CONTROLS_STYLE":"Fusion"}
     if "QT_QUICK_BACKEND" not in env:env["QT_QUICK_BACKEND"]="software"
     p=subprocess.run([str(BIN),str(db)],env=env,capture_output=True,text=True,timeout=65)
     print(p.stdout,p.stderr);assert p.returncode==0,p.returncode
     assert "bass/mid/treble distinguished" in p.stderr
+    if env["ROCKDOCK_QT_CAPTURE_MODE"]=="wapitivisual-central":assert "WAPITIVISUAL_CENTRAL_OK" in p.stderr
     images=[Path(str(cap)+f".style{i}.png") for i in range(4)]
     assert all(x.stat().st_size>5000 for x in images)
     assert len({hashlib.sha256(x.read_bytes()).hexdigest() for x in images})==4
