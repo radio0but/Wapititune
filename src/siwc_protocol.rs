@@ -191,6 +191,12 @@ impl ScopedRequest{
             "input":[{"role":"user","content":serde_json::to_string(&rows).map_err(|_|"Metadata encoding failed")?}]});
         Ok(Self{body,session:e.session,ids})
     }
+    pub fn build_prompt(export:&str,model_slug:&str,prompt:&str)->Result<Self,&'static str>{
+        let mut request=Self::build(export,model_slug)?;
+        let text=crate::local_assistant::validate_prompt(prompt).map_err(|_|"Invalid playlist request")?;
+        request.body["input"].as_array_mut().ok_or("Invalid request")?.insert(0,json!({"role":"user","content":text}));
+        Ok(request)
+    }
     pub fn body(&self)->&Value{&self.body}
     /// Validate shape/allowlist and bind to the local Aide IA session.
     /// The app must still submit to its original preview + local confirmation.

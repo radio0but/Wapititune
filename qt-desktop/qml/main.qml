@@ -55,7 +55,7 @@ ApplicationWindow {
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
-            about,nativeUndoDialog,aiHelpDialog,siwcAccount
+            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist
         ].some(p=>p&&p.visible)
     }
     function finishMiniEntry(){
@@ -3581,9 +3581,11 @@ ApplicationWindow {
         function fail(s){stop();backend.smokeLog("SIWC browser smoke: "+s);Qt.exit(246)}
         onTriggered:{
             if(++ticks>180){fail("timeout");return}if(backend.busy||!backend.catalog.length)return
-            if(phase===0){if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn||!JSON.parse(backend.siwcStart(-1,true)).error){fail("default gate");return}backend.saveAiOptIn(true);siwcAccount.open();phase=1}
-            else if(phase===1&&siwcAccount.opened){if(!JSON.parse(backend.siwcStart(-1,false)).error||!siwcContinue.enabled){fail("explicit gate");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
-            else if(phase===2){backend.siwcCancel();siwcAccount.refresh();if(siwcAccount.accountState.pending||siwcAccount.accountState.has_session||siwcAccount.accountState.account.connected){fail("cancel gate");return}siwcAccount.close();backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,true)).error){fail("revocation gate");return}backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();root.endSmoke()}
+            if(phase===0){if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn||!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("default gate");return}backend.saveAiOptIn(true);siwcAccount.open();phase=1}
+            else if(phase===1&&siwcAccount.opened){if(!JSON.parse(backend.siwcStart(-1,false,false)).error||!siwcContinue.enabled){fail("explicit gate");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
+            else if(phase===2){backend.siwcCancel();siwcAccount.refresh();if(siwcAccount.accountState.pending||siwcAccount.accountState.has_session||siwcAccount.accountState.account.connected){fail("cancel gate");return}phase=3}
+            else if(phase===3){siwcPlan.checked=true;siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("plan scope gate");return}backend.siwcCancel();siwcAccount.close();phase=4}
+            else if(phase===4){if(!JSON.parse(backend.siwcLoadModels(true)).error||!JSON.parse(backend.siwcPropose("fictional","fake","[]",true)).error){fail("unverified plan denial");return}backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("revocation gate");return}backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();root.endSmoke()}
         }
     }
     Timer{
@@ -6381,6 +6383,8 @@ ApplicationWindow {
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
             Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
             Button{visible:backend.aiOptIn;text:"Compte ChatGPT…";onClicked:{aiHelpDialog.close();siwcAccount.open()}}
+            Button{visible:backend.aiOptIn;text:"Demande via mon compte ChatGPT…";onClicked:{const status=JSON.parse(backend.siwcPoll());aiHelpDialog.close();if(status.account&&status.account.plan)siwcPlaylist.open();else siwcAccount.open()}}
+
 
             ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
                 TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
@@ -6456,37 +6460,82 @@ ApplicationWindow {
 
     Dialog {
         id:siwcAccount;title:"Compte ChatGPT";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,600);height:Math.min(root.height-40,430)
+        width:Math.min(root.width-40,660);height:Math.min(root.height-40,510)
         property var accountState:({})
         property string message:""
         property var accounts:[]
         property bool smokeValid:false
         function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
         function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=0;}
-        onOpened:{message="";refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()}
+        onOpened:{message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()}
         onClosed:{backend.siwcCancel();smokeValid=false}
         Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
         ColumnLayout{
             anchors.fill:parent;spacing:10
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Cette première étape vérifie uniquement votre identité. L’utilisation du forfait et les réponses IA intégrées ne sont pas encore activées. Aucun historique ChatGPT ou Dot, prompt ni collection transmis."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
             ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
+            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
+            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
             Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
-                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,true));if(result.error){siwcAccount.message=result.error;return}
+                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
                 // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
                 if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
-                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&!result.url.includes("offline_access")
+                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&(siwcPlan.checked?(result.url.includes("offline_access")&&result.url.includes("resource.invoke")&&result.url.includes("chatgpt.tokens.use.direct")):!result.url.includes("offline_access"))
                 }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
                 siwcAccount.refresh()
             }}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
             Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
             Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcAccount.refresh()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
+            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan)&&root.selectedRows().length>0&&root.selectedRows().length<=100;onClicked:{siwcAccount.close();siwcPlaylist.open()}}
+
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
             Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
             Item{Layout.fillHeight:true}
             Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:siwcAccount.close()}
+        }
+    }
+    Dialog {
+        id:siwcPlaylist;title:"Créer une liste avec ChatGPT";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
+        width:Math.min(root.width-40,740);height:Math.min(root.height-40,660)
+        property var ids:[]
+        property var models:[]
+        property var review:({})
+        property string message:""
+        property bool loadingModels:false
+        property bool waiting:false
+        property bool authorized:false
+        onOpened:{backend.aiHelpEnable(backend.aiOptIn);ids=root.selectedRows().map(r=>String(r.track_id));models=[];review=({});message="";siwcPrompt.text="";siwcConsent.checked=false;siwcConfirm.checked=false;loadingModels=false;waiting=false;const s=JSON.parse(backend.siwcPoll());authorized=!!(s.account&&s.account.plan)}
+        onClosed:{backend.aiHelpEnable(false);ids=[];models=[];review=({});siwcPrompt.text="";siwcConsent.checked=false;siwcConfirm.checked=false;waiting=false;loadingModels=false}
+        Timer{interval:180;repeat:true;running:siwcPlaylist.opened;onTriggered:{
+            const account=JSON.parse(backend.siwcPoll());siwcPlaylist.authorized=!!(account.account&&account.account.plan)
+            if(!siwcPlaylist.authorized){backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.loadingModels=false;siwcPlaylist.review=({});siwcPlaylist.message="Forfait non autorisé ou session expirée.";return}
+            if(siwcPlaylist.loadingModels){const r=JSON.parse(backend.siwcModelsPoll());if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.loadingModels=false}else if(!r.pending){siwcPlaylist.models=r.models||[];siwcModel.currentIndex=siwcPlaylist.models.length?0:-1;siwcPlaylist.loadingModels=false;siwcPlaylist.message="Choisissez un modèle."}}
+            if(siwcPlaylist.waiting){const r=JSON.parse(backend.siwcProposalPoll());if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.waiting=false}else if(r.proposal){siwcPlaylist.waiting=false;const v=JSON.parse(backend.aiHelpReview(r.proposal));if(v.error)siwcPlaylist.message=v.error;else{siwcPlaylist.review=v;siwcConfirm.checked=false;siwcPlaylist.message="Proposition reçue. Rien n’a été créé."}}}
+        }}
+        ColumnLayout{
+            anchors.fill:parent;spacing:7
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Sélection actuelle : "+siwcPlaylist.ids.length+" morceau(x), 1–100 autorisés. Les métadonnées sélectionnées (titre, artiste, album, genre, durée, alias) et votre demande seront envoyées à OpenAI uniquement après confirmation. Aucun chemin ni audio, aucun accès à la collection entière."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Pour une autre sélection, fermez, recherchez/filtrez vos morceaux puis sélectionnez-les. Les demandes utilisent votre forfait ou crédits éligibles; ne saisissez pas de secrets."}
+            RowLayout{Layout.fillWidth:true
+                Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:siwcPlaylist.authorized&&!siwcPlaylist.loadingModels&&!siwcPlaylist.waiting;onClicked:{const r=JSON.parse(backend.siwcLoadModels(true));siwcPlaylist.loadingModels=!!r.pending;siwcPlaylist.message=r.error||"Chargement des modèles…"}}
+                ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.waiting&&!siwcPlaylist.loadingModels;onCurrentIndexChanged:siwcConsent.checked=false}
+            }
+            ScrollView{Layout.fillWidth:true;Layout.preferredHeight:88;clip:true;TextArea{id:siwcPrompt;enabled:!siwcPlaylist.waiting;placeholderText:"Ex. Propose une liste énergique avec cette sélection.";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;onTextChanged:siwcConsent.checked=false}}
+            CheckBox{id:siwcConsent;Layout.fillWidth:true;text:"J’autorise cet envoi et l’utilisation de mon forfait ou crédits ChatGPT.";enabled:siwcPlaylist.authorized&&!siwcPlaylist.waiting&&siwcModel.currentIndex>=0&&siwcPlaylist.ids.length>0&&siwcPlaylist.ids.length<=100&&siwcPrompt.text.trim().length>0}
+            RowLayout{Layout.fillWidth:true
+                Button{id:siwcSend;text:"Envoyer à ChatGPT";highlighted:true;enabled:siwcConsent.enabled&&siwcConsent.checked&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{siwcPlaylist.review=({});siwcConfirm.checked=false;const r=JSON.parse(backend.siwcPropose(siwcPrompt.text,siwcPlaylist.models[siwcModel.currentIndex].slug,JSON.stringify(siwcPlaylist.ids),siwcConsent.checked));siwcConsent.checked=false;siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Réponse en cours…"}}
+                Button{text:"Ignorer la réponse";enabled:siwcPlaylist.waiting;onClicked:{backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.message="Réponse ignorée; un envoi déjà commencé peut compter dans votre usage."}}
+            }
+            Label{visible:!!siwcPlaylist.review.tracks;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
+            ListView{visible:!!siwcPlaylist.review.tracks;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:65;clip:true;model:siwcPlaylist.review.tracks||[];delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:24;elide:Text.ElideRight;textFormat:Text.PlainText;text:(index+1)+". "+modelData.title+" — "+modelData.artist}}
+            CheckBox{id:siwcConfirm;visible:!!siwcPlaylist.review.tracks;text:"Je confirme ce nom et cet ordre pour une nouvelle liste.";enabled:siwcPlaylist.authorized&&!!siwcPlaylist.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
+            Item{Layout.fillHeight:true;visible:!siwcPlaylist.review.tracks}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.message}
+            RowLayout{Layout.fillWidth:true;Button{text:"Gérer l’usage";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")} Item{Layout.fillWidth:true} Button{text:"Fermer";onClicked:siwcPlaylist.close()} Button{id:siwcCreate;text:"Créer la liste";visible:!!siwcPlaylist.review.tracks;enabled:siwcConfirm.enabled&&siwcConfirm.checked&&!backend.busy;onClicked:{const ok=backend.aiHelpApply(siwcConfirm.checked);siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status}}}
         }
     }
     Dialog {

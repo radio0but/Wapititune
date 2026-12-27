@@ -608,10 +608,22 @@ pub mod qobject {
         fn siwc_profiles(&self)->QString;
         #[qinvokable]
         #[cxx_name="siwcStart"]
-        fn siwc_start(self:Pin<&mut Self>,profile:i32,confirmed:bool)->QString;
+        fn siwc_start(self:Pin<&mut Self>,profile:i32,plan:bool,confirmed:bool)->QString;
         #[qinvokable]
         #[cxx_name="siwcPoll"]
         fn siwc_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcLoadModels"]
+        fn siwc_load_models(self:Pin<&mut Self>,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcModelsPoll"]
+        fn siwc_models_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcPropose"]
+        fn siwc_propose(self:Pin<&mut Self>,prompt:&QString,model:&QString,ids:&QString,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcProposalPoll"]
+        fn siwc_proposal_poll(self:Pin<&mut Self>)->QString;
         #[qinvokable]
         #[cxx_name="siwcCancel"]
         fn siwc_cancel(self:Pin<&mut Self>);
@@ -966,6 +978,10 @@ pub struct Controller {
     siwc_session:Option<rockdock::siwc_browser::Session>,
     siwc_logout:Option<mpsc::Receiver<Result<(),&'static str>>>,
     siwc_message:String,
+    siwc_models:Vec<Value>,
+    siwc_models_rx:Option<mpsc::Receiver<Result<Vec<Value>,&'static str>>>,
+    siwc_proposal_rx:Option<mpsc::Receiver<Result<String,&'static str>>>,
+    siwc_direct:bool,
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
     sort_descending:bool,
@@ -1386,7 +1402,7 @@ impl qobject::LibraryController {
                 rust.get_mut().path = Some(path.clone());
                 let rust = self.as_mut().rust_mut().get_mut();
                 rust.offset = 0;
-                rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+                rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
                 rust.playback_scope=None;rust.shuffle_cycle=None;
                 rust.ordinal = None;
                 rust.query.clear();
@@ -3389,23 +3405,47 @@ impl qobject::LibraryController {
     pub fn siwc_profiles(&self)->QString{
         match rockdock::siwc_browser::profiles(){Ok(v)=>q(&serde_json::json!({"profiles":v}).to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
-    pub fn siwc_start(mut self:Pin<&mut Self>,profile:i32,confirmed:bool)->QString{
+    pub fn siwc_start(mut self:Pin<&mut Self>,profile:i32,plan:bool,confirmed:bool)->QString{
         let result=(||{
             if !confirmed||!self.rust().settings.ai_help_opt_in||self.rust().siwc_login.is_some()||self.rust().siwc_session.is_some()||self.rust().siwc_logout.is_some(){return Err("Connexion explicite requise; terminez la session en cours.")}
-            // This candidate implements identity only. Plan and inference remain disabled.
-            let (login,url)=rockdock::siwc_browser::begin(if profile<0{None}else{Some(profile as usize)},false)?;
+            let (login,url)=rockdock::siwc_browser::begin(if profile<0{None}else{Some(profile as usize)},plan)?;
             let r=self.as_mut().rust_mut().get_mut();r.siwc_login=Some(login);r.siwc_message="En attente de la réponse du navigateur.".into();Ok(serde_json::json!({"url":url}))
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn siwc_cancel(mut self:Pin<&mut Self>){let r=self.as_mut().rust_mut().get_mut();if r.siwc_login.take().is_some(){r.siwc_message="Connexion annulée.".into()}}
-    pub fn siwc_sign_out(mut self:Pin<&mut Self>){self.as_mut().siwc_cancel();let r=self.as_mut().rust_mut().get_mut();if let Some(s)=r.siwc_session.take(){r.siwc_logout=Some(rockdock::siwc_browser::sign_out(s));r.siwc_message="Déconnexion en cours.".into()}}
+    pub fn siwc_sign_out(mut self:Pin<&mut Self>){self.as_mut().siwc_cancel();self.as_mut().ai_help_cancel();let r=self.as_mut().rust_mut().get_mut();r.siwc_models.clear();r.siwc_models_rx=None;if let Some(s)=r.siwc_session.take(){r.siwc_logout=Some(rockdock::siwc_browser::sign_out(s));r.siwc_message="Déconnexion en cours.".into()}}
     pub fn siwc_poll(mut self:Pin<&mut Self>)->QString{
         let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_login.as_ref().and_then(|s|s.poll()){
-            r.siwc_login=None;match result{Ok(s)=>{r.siwc_session=Some(s);r.siwc_message="Identité vérifiée. Aucune inférence ni accès à la collection.".into()},Err(_)=>r.siwc_message="Connexion refusée, annulée ou non disponible. Aucune session activée.".into()}
+            r.siwc_login=None;match result{Ok(s)=>{r.siwc_session=Some(s);r.siwc_message="Identité vérifiée. Aucune demande IA envoyée.".into()},Err(_)=>r.siwc_message="Connexion refusée, annulée ou non disponible. Aucune session activée.".into()}
         }
         if let Some(result)=r.siwc_logout.as_ref().and_then(|rx|match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Déconnexion interrompue")),Err(_)=>None}){r.siwc_logout=None;r.siwc_message=if result.is_ok(){"Déconnecté localement."}else{"Déconnecté localement. Révocation distante non confirmée; consultez les paramètres ChatGPT."}.into()}
         let summary=r.siwc_session.as_ref().map(|s|s.summary()).unwrap_or(serde_json::json!({"connected":false}));
         q(&serde_json::json!({"pending":r.siwc_login.is_some(),"disconnecting":r.siwc_logout.is_some(),"has_session":r.siwc_session.is_some(),"account":summary,"message":r.siwc_message}).to_string())
+    }
+    fn siwc_plan_allowed(&self)->bool {self.rust().settings.ai_help_opt_in&&self.rust().siwc_session.as_ref().is_some_and(|s|s.summary()["plan"]==true)}
+    pub fn siwc_load_models(mut self:Pin<&mut Self>,confirmed:bool)->QString{
+        let r=(||{if !confirmed||!self.siwc_plan_allowed()||self.rust().siwc_models_rx.is_some(){return Err("Forfait non autorisé ou demande en cours")};let rx=self.rust().siwc_session.as_ref().ok_or("Compte absent")?.models()?;let r=self.as_mut().rust_mut().get_mut();r.siwc_models.clear();r.siwc_models_rx=Some(rx);Ok(serde_json::json!({"pending":true}))})();match r{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn siwc_models_poll(mut self:Pin<&mut Self>)->QString{
+        if !self.siwc_plan_allowed(){let r=self.as_mut().rust_mut().get_mut();r.siwc_models.clear();r.siwc_models_rx=None;return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_models_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Requête interrompue")),Err(_)=>None}){r.siwc_models_rx=None;match result{Ok(v)=>r.siwc_models=v,Err(e)=>return q(&serde_json::json!({"error":e}).to_string())}}
+        q(&serde_json::json!({"pending":r.siwc_models_rx.is_some(),"models":r.siwc_models}).to_string())
+    }
+    pub fn siwc_propose(mut self:Pin<&mut Self>,prompt:&QString,model:&QString,ids:&QString,confirmed:bool)->QString{
+        let result=(||{if !confirmed||!self.siwc_plan_allowed()||!self.rust().ai_help_enabled||*self.busy()||self.rust().siwc_proposal_rx.is_some()||self.rust().ai_bridge.is_some(){return Err("Consentement explicite, forfait et sélection requis".to_owned())}
+            if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
+            let model=model.to_string();if !self.rust().siwc_models.iter().any(|m|m["slug"]==model){return Err("Choisissez un modèle renvoyé pour ce compte.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|_|"Sélection invalide")?;
+            let (session,export)=rockdock::ai_help::Session::create(&path,&ids)?;
+            let request=rockdock::siwc_protocol::ScopedRequest::build_prompt(&export.to_string(),&model,&prompt.to_string())?;
+            self.as_mut().ai_help_cancel();let rx=self.rust().siwc_session.as_ref().ok_or("Compte absent")?.propose(request)?;
+            let r=self.as_mut().rust_mut().get_mut();r.ai_help_session=Some(session);r.siwc_proposal_rx=Some(rx);r.siwc_direct=true;Ok::<Value,String>(serde_json::json!({"pending":true}))
+        })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn siwc_proposal_poll(mut self:Pin<&mut Self>)->QString{
+        if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_proposal_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Requête interrompue")),Err(_)=>None}){r.siwc_proposal_rx=None;return match result{Ok(v)=>q(&serde_json::json!({"pending":false,"proposal":v}).to_string()),Err(e)=>{self.as_mut().ai_help_cancel();q(&serde_json::json!({"error":e}).to_string())}}}
+        q(&serde_json::json!({"pending":r.siwc_proposal_rx.is_some()}).to_string())
     }
     pub fn save_ai_opt_in(mut self:Pin<&mut Self>,enabled:bool)->bool{
         let mut settings=self.rust().settings.clone();
@@ -3422,7 +3462,7 @@ impl qobject::LibraryController {
     pub fn ai_help_enable(mut self:Pin<&mut Self>,enabled:bool){
         let rust=self.as_mut().rust_mut().get_mut();
         rust.ai_help_enabled=enabled&&rust.settings.ai_help_opt_in;
-        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
     }
     pub fn ai_bridge_start_prompt(mut self:Pin<&mut Self>,prompt:&QString,catalog:bool,ids:&QString,confirmed:bool)->QString{
         let result=(||{
@@ -3446,7 +3486,7 @@ impl qobject::LibraryController {
     }
     pub fn ai_help_cancel(mut self:Pin<&mut Self>){
         let rust=self.as_mut().rust_mut().get_mut();
-        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
     }
     pub fn ai_bridge_smoke_switch(mut self:Pin<&mut Self>,restore:bool)->bool{
         let Some(target)=crate::smoke_device_fixture::target("ai-help-bridge","ai-target")else{return false};
@@ -3509,6 +3549,7 @@ impl qobject::LibraryController {
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_review(mut self:Pin<&mut Self>,input:&QString)->QString{
+        if self.rust().siwc_direct&&!self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Autorisation ChatGPT expirée.\"}")}
         if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();return q("{\"error\":\"Autorisation locale expirée.\"}")}
         let result=(||{
             if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
@@ -3518,8 +3559,9 @@ impl qobject::LibraryController {
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_apply(mut self:Pin<&mut Self>,confirmed:bool)->bool{
+        if self.rust().siwc_direct&&!self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation ChatGPT expirée."));return false}
         if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation locale expirée."));return false}
-        let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;let session=rust.ai_help_session.take();
+        let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;let session=rust.ai_help_session.take();
         let result=(||{
             if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
             if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
