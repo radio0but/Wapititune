@@ -736,6 +736,7 @@ ApplicationWindow {
     property var playlistCoverIds:playlistTotals.cover_ids||[]
     property var playlistRealCovers:playlistCoverIds.map(id=>root.albumThumbs[id]||"").filter(src=>src.length>0)
     function choosePlaylistPresentation(mode){
+        if(!root.libraryContentActive)root.openLibrary()
         backend.savePlaylistPresentation(mode==="songs")
     }
     function requestPlaylistCovers(){
@@ -1369,20 +1370,20 @@ ApplicationWindow {
         id:sectionDisplayOptions;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30);title:"Présentation de la section";standardButtons:Dialog.Ok|Dialog.Cancel
         property string section:"albums"
         property var draft:({})
-        onOpened:{section=backend.mediaCategory;draft=root.sectionView(section);standardButton(Dialog.Cancel).text="Annuler"}
+        onOpened:{section=root.centralView==="playlists"?"playlists":backend.mediaCategory;draft=root.sectionView(section);standardButton(Dialog.Cancel).text="Annuler"}
         onAccepted:root.setSectionView(section,draft)
         function update(patch){draft=Object.assign({},draft,patch)}
         ColumnLayout{width:sectionDisplayOptions.availableWidth;spacing:10
             Label{text:"Ces préférences sont mémorisées pour cette section uniquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
             RowLayout{Layout.fillWidth:true;Label{text:"Présentation";Layout.preferredWidth:150}
-                ComboBox{Layout.fillWidth:true;id:sectionModeCombo;model:sectionDisplayOptions.section==="albums"?[{key:"standard",label:"Mosaïque"},{key:"flow",label:"WapitiFlow"}]:[{key:"standard",label:"Morceaux"},{key:"artwork-list",label:"Liste groupée avec pochettes"}];textRole:"label";currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.mode));onActivated:sectionDisplayOptions.update({mode:model[currentIndex].key})}}
+                ComboBox{Layout.fillWidth:true;id:sectionModeCombo;model:sectionDisplayOptions.section==="albums"?[{key:"standard",label:"Mosaïque"},{key:"flow",label:"WapitiFlow"}]:sectionDisplayOptions.section==="playlists"?[{key:"standard",label:"Mosaïque des listes"},{key:"artwork-list",label:"Liste avec pochettes"}]:[{key:"standard",label:"Morceaux"},{key:"artwork-list",label:"Liste groupée avec pochettes"}];textRole:"label";currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.mode));onActivated:sectionDisplayOptions.update({mode:model[currentIndex].key})}}
             RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Taille de la pochette";Layout.preferredWidth:150} Slider{id:coverSizeSlider;Layout.fillWidth:true;from:80;to:320;stepSize:2;value:Number(sectionDisplayOptions.draft.cover_size||186);onMoved:sectionDisplayOptions.update({cover_size:Math.round(value)})} Label{text:Math.round(coverSizeSlider.value)+" px"}}
             RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Espacement";Layout.preferredWidth:150} Slider{id:coverSpacingSlider;Layout.fillWidth:true;from:8;to:48;stepSize:2;value:Number(sectionDisplayOptions.draft.spacing||24);onMoved:sectionDisplayOptions.update({spacing:Math.round(value)})} Label{text:Math.round(coverSpacingSlider.value)+" px"}}
             RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Trier par";Layout.preferredWidth:150} ComboBox{id:albumSortCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"title",label:"Titre"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"},{key:"count",label:"Nombre de morceaux"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.sort));onActivated:sectionDisplayOptions.update({sort:model[currentIndex].key})}}
             RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Regrouper par";Layout.preferredWidth:150} ComboBox{id:albumGroupCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"none",label:"Aucun"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.group));onActivated:sectionDisplayOptions.update({group:model[currentIndex].key})}}
             CheckBox{visible:sectionDisplayOptions.section==="albums";text:"Ordre décroissant";checked:!!sectionDisplayOptions.draft.descending;onClicked:sectionDisplayOptions.update({descending:checked})}
-            Label{visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.draft.mode==="artwork-list";text:"Les morceaux sont regroupés par artiste de l’album et album. Les listes de lecture conservent leur ordre.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Button{text:"Options des colonnes…";visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.draft.mode!=="artwork-list";onClicked:{sectionDisplayOptions.close();viewOptions.open()}}
+            Label{visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode==="artwork-list";text:"Les morceaux sont regroupés par artiste de l’album et album. Les listes de lecture conservent leur ordre.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Button{text:"Options des colonnes…";visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode!=="artwork-list";onClicked:{sectionDisplayOptions.close();viewOptions.open()}}
             Button{text:"Réinitialiser cette présentation";onClicked:sectionDisplayOptions.draft={mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false}}
         }
     }
@@ -6904,7 +6905,7 @@ ApplicationWindow {
                 Action{text:"Migration ITL historique (lecture seule)…";enabled:!root.miniPlayer&&backend.directReadonly&&!backend.nativeEditable&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
                 Action {text:"Optimiser la recherche…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:optimizeSearchDialog.open()}
                 Action {text:"Importer une liste de lecture XML…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:importPlaylistPicker.open()}
-                Action {text:"Exporter la liste de lecture XML…";enabled:!root.miniPlayer&&(backend.selectedOrdinal>=0&&!backend.busy);onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
+                Action {text:"Exporter la liste de lecture XML…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedOrdinal>=0&&!backend.busy);onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
                 Action {text:"Exporter la bibliothèque XML…";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0);onTriggered:saveXml.open()}
                 MenuSeparator {}
                 Action {text:"Organiser la bibliothèque…";enabled:false}
@@ -6928,9 +6929,9 @@ ApplicationWindow {
             Action {text:"Annuler le dernier retrait de morceaux…";enabled:!root.miniPlayer&&(!!root.removalUndo.batch&&!backend.busy);onTriggered:root.openTrackRemovalUndo()}
             Action {text:"Rétablir";enabled:false}
             MenuSeparator {}
-            Action {text:"Renommer la liste…";enabled:!root.miniPlayer&&(backend.localEditable);onTriggered:root.playlistName("rename")}
-            Action{text:"Déplacer la liste vers un dossier…";enabled:!root.miniPlayer&&(backend.localEditable&&!backend.busy);onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
-            Action {text:"Retirer la liste du catalogue…";enabled:!root.miniPlayer&&(backend.localEditable);onTriggered:deletePlaylistDialog.open()}
+            Action {text:"Renommer la liste…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:root.playlistName("rename")}
+            Action{text:"Déplacer la liste vers un dossier…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable&&!backend.busy);onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
+            Action {text:"Retirer la liste du catalogue…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:deletePlaylistDialog.open()}
             MenuSeparator {}
             Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.openTrackInfo()}
             MenuSeparator {}
@@ -6947,7 +6948,7 @@ ApplicationWindow {
             Action{text:"Afficher dans l’explorateur de fichiers";enabled:!root.miniPlayer&&(root.selectedRows().length===1);onTriggered:root.openSelectedMediaDirectory()}
             MenuSeparator {}
             Action {text:"Ajouter à une liste de lecture…";enabled:!root.miniPlayer&&(root.currentRow!==null&&root.editablePlaylists.length>0);onTriggered:addTrackDialog.open()}
-            Action {id:copyPlaylistAction;text:"Copier la liste en liste locale…";enabled:!root.miniPlayer&&root.canOrganizePlaylists&&backend.selectedPlaylist&&(!backend.directReadonly||backend.localEditable);onTriggered:root.playlistName("copy")}
+            Action {id:copyPlaylistAction;text:"Copier la liste en liste locale…";enabled:!root.miniPlayer&&root.libraryContentActive&&root.canOrganizePlaylists&&backend.selectedPlaylist&&(!backend.directReadonly||backend.localEditable);onTriggered:root.playlistName("copy")}
             Action {text:"Retirer de la liste";enabled:!root.miniPlayer&&(backend.localEditable&&root.currentRow!==null);onTriggered:root.removeSelectedMembers()}
             Action {id:removeLibraryAction;text:"Supprimer de la bibliothèque…";enabled:!root.miniPlayer&&!backend.directReadonly&&(root.selectedRows().length>0&&!backend.busy&&!root.deviceView);onTriggered:root.openTrackRemoval()}
         }
@@ -6959,8 +6960,8 @@ ApplicationWindow {
             Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
             Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
             MenuSeparator {}
-            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(!root.facetView&&!root.deviceView||backend.mediaCategory==="albums");onTriggered:{if(backend.mediaCategory==="albums"||root.groupedArtworkMode)sectionDisplayOptions.open();else{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}}
-            Action{text:"Présentation de la section…";enabled:!root.miniPlayer&&(backend.mediaCategory==="albums"||root.canGroupArtwork);onTriggered:sectionDisplayOptions.open()}
+            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(!root.facetView||backend.mediaCategory==="albums"));onTriggered:{if(root.centralView==="playlists"||backend.mediaCategory==="albums"||root.groupedArtworkMode)sectionDisplayOptions.open();else{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}}
+            Action{text:"Présentation de la section…";enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(backend.mediaCategory==="albums"||root.canGroupArtwork));onTriggered:sectionDisplayOptions.open()}
             MenuSeparator {}
             Menu {
                 title:"Afficher comme";width:225
@@ -6975,7 +6976,7 @@ ApplicationWindow {
                 title:"Navigateur par colonnes";width:300
                 Action {text:root.columnBrowser?"Masquer le navigateur par colonnes":"Afficher le navigateur par colonnes";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:root.toggleColumnBrowser()}
             }
-            Action {text:"Ordre de la liste de lecture";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:backend.sortTracks("position")}
+            Action {text:"Ordre de la liste de lecture";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedPlaylist);onTriggered:backend.sortTracks("position")}
             Action{text:"Actualiser les pochettes locales";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:backend.refreshArtwork()}
             Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;enabled:!root.miniPlayer;onTriggered:root.showSystemLists=!root.showSystemLists}
             MenuSeparator {}

@@ -83,7 +83,7 @@ Pane {
     Timer{id:refreshTimer;interval:80;onTriggered:mosaic.reload()}
     function rowIndex(index){return visualRows.findIndex(r=>!r.header&&index>=r.start&&index<r.start+r.cards.length)}
     function cardAt(index){let row=rowIndex(index);const item=list.itemAtIndex(row);return item?item.cardsRepeater.itemAt(index-visualRows[row].start):null}
-    function scrollTo(index){const row=rowIndex(index);if(row>=0)list.positionViewAtIndex(row,ListView.Contain);refreshTimer.restart()}
+    function scrollTo(index){const row=rowIndex(index);if(index===0)list.positionViewAtBeginning();else if(row>=0)list.positionViewAtIndex(row,ListView.Contain);refreshTimer.restart()}
     function coverIds(p){return tileCache[String(p.ordinal)]?.cover_ids||[]}
     function requestVisible(){if(visible)for(const p of visibleCards())for(const id of coverIds(p))if(!Object.prototype.hasOwnProperty.call(thumbnails,id))requestCover(String(id))}
     onResultsChanged:{
