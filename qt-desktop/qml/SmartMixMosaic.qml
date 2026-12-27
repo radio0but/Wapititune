@@ -30,7 +30,7 @@ Pane {
         }
         return groups
     }
-    readonly property var eligible:groupDefinitions.flatMap(g=>grouped[g.key])
+    readonly property var eligible:{let rows=[];for(const g of groupDefinitions)rows=rows.concat(grouped[g.key]);return rows}
     readonly property int cardCount:eligible.length
     readonly property int columns:listMode?1:Math.max(1,Math.floor(list.width/180))
     readonly property var visualRows:{
@@ -124,7 +124,7 @@ Pane {
                         delegate:ItemDelegate{
                             id:card;required property var modelData
                             Layout.preferredWidth:Math.floor(groupRow.width/mosaic.columns)-8;Layout.minimumWidth:Layout.preferredWidth;Layout.maximumWidth:Layout.preferredWidth;Layout.fillHeight:true
-                            Accessible.name:modelData.name;enabled:!modelData.folder||mosaic.playlists.filter(p=>p.folder&&p.persistent_id===modelData.persistent_id).length===1
+                            Accessible.name:modelData.name;enabled:!modelData.folder||!!modelData.persistent_id&&mosaic.playlists.filter(p=>p.folder&&p.persistent_id===modelData.persistent_id).length===1
                             function readyCovers(){let n=0;for(let i=0;i<tiles.count;i++)if(tiles.itemAt(i)?.imageReady)n++;return n}
                             onClicked:if(modelData.folder)mosaic.chooseFolder(modelData.persistent_id);else mosaic.chooseMix(Number(modelData.ordinal),modelData.name)
                             contentItem:GridLayout{

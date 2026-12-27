@@ -1163,7 +1163,7 @@ ApplicationWindow {
     property var virtualSelected:({})
     property var focusedVirtualRow:null
     property int focusedVirtualIndex:-1
-    readonly property int activeCount:root.virtualTrackScope?root.virtualTrackCount:root.activeTracks.length
+    readonly property int activeCount:!root.libraryContentActive?0:root.virtualTrackScope?root.virtualTrackCount:root.activeTracks.length
     function virtualPage(index){return Math.floor(index/100)}
     function virtualRow(index){
         const items=trackWindows[String(virtualPage(index))]
