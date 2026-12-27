@@ -126,5 +126,6 @@ pub mod cd_musicbrainz;
 pub mod ai_help;
 
 pub mod siwc_protocol;
+pub mod siwc_browser;
 
 pub mod local_assistant;

@@ -134,6 +134,7 @@ impl Attempt{
         }
         if !fields.get("state").is_some_and(|s|equal_secret(s,&self.state)){return Err("Invalid callback state")}
         if fields.contains_key("error"){return Err("Authorization declined or failed")}
+        if fields.get("iss").is_some_and(|v|v!=ISSUER){return Err("Authorization issuer mismatch")}
         let code=fields.remove("code").filter(|s|!s.is_empty()&&s.len()<=4096).ok_or("Missing authorization code")?;
         let client_id=match self.issued{
             Some(id)=>{if fields.get("client_id").is_some_and(|v|v!=&id){return Err("Client registration mismatch")}id},

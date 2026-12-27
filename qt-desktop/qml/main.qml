@@ -55,7 +55,7 @@ ApplicationWindow {
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
-            about,nativeUndoDialog,aiHelpDialog
+            about,nativeUndoDialog,aiHelpDialog,siwcAccount
         ].some(p=>p&&p.visible)
     }
     function finishMiniEntry(){
@@ -3576,6 +3576,17 @@ ApplicationWindow {
         }
     }
     Timer{
+        interval:150;repeat:true;running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="siwc-browser"
+        property int phase:0;property int ticks:0
+        function fail(s){stop();backend.smokeLog("SIWC browser smoke: "+s);Qt.exit(246)}
+        onTriggered:{
+            if(++ticks>180){fail("timeout");return}if(backend.busy||!backend.catalog.length)return
+            if(phase===0){if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn||!JSON.parse(backend.siwcStart(-1,true)).error){fail("default gate");return}backend.saveAiOptIn(true);siwcAccount.open();phase=1}
+            else if(phase===1&&siwcAccount.opened){if(!JSON.parse(backend.siwcStart(-1,false)).error||!siwcContinue.enabled){fail("explicit gate");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
+            else if(phase===2){backend.siwcCancel();siwcAccount.refresh();if(siwcAccount.accountState.pending||siwcAccount.accountState.has_session||siwcAccount.accountState.account.connected){fail("cancel gate");return}siwcAccount.close();backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,true)).error){fail("revocation gate");return}backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();root.endSmoke()}
+        }
+    }
+    Timer{
         id:aiCatalogSmoke;interval:150;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="ai-catalog-bridge"
         property int phase:0
@@ -4391,7 +4402,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -6367,8 +6378,10 @@ ApplicationWindow {
         ColumnLayout{
             anchors.fill:parent;spacing:8
             Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Votre demande musicale":"Aide IA désactivée"}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Aucun compte ChatGPT n’est lié et rien n’est envoyé automatiquement.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
             Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
+            Button{visible:backend.aiOptIn;text:"Compte ChatGPT…";onClicked:{aiHelpDialog.close();siwcAccount.open()}}
+
             ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
                 TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
             }
@@ -6442,6 +6455,41 @@ ApplicationWindow {
     }
 
     Dialog {
+        id:siwcAccount;title:"Compte ChatGPT";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
+        width:Math.min(root.width-40,600);height:Math.min(root.height-40,430)
+        property var accountState:({})
+        property string message:""
+        property var accounts:[]
+        property bool smokeValid:false
+        function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
+        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=0;}
+        onOpened:{message="";refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()}
+        onClosed:{backend.siwcCancel();smokeValid=false}
+        Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
+        ColumnLayout{
+            anchors.fill:parent;spacing:10
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Cette première étape vérifie uniquement votre identité. L’utilisation du forfait et les réponses IA intégrées ne sont pas encore activées. Aucun historique ChatGPT ou Dot, prompt ni collection transmis."}
+            ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
+            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
+                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,true));if(result.error){siwcAccount.message=result.error;return}
+                // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
+                if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
+                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&!result.url.includes("offline_access")
+                }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
+                siwcAccount.refresh()
+            }}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
+            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
+            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcAccount.refresh()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
+            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
+            Item{Layout.fillHeight:true}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:siwcAccount.close()}
+        }
+    }
+    Dialog {
         id:preferences;popupType:Popup.Item;width:Math.min(root.width-40,730);height:Math.min(root.height-40,540)
         anchors.centerIn:parent;title:"Préférences";modal:true
         property int requestedTab:0
@@ -6502,7 +6550,7 @@ ApplicationWindow {
                 Label{text:"Téléchargements automatiques non pris en charge"}
                 ColumnLayout{
                     Label{text:"Aide IA locale";font.bold:true}
-                    Label{text:"Désactivée par défaut. Activez la fonctionnalité si vous souhaitez utiliser un assistant local. Ce réglage est mémorisé immédiatement, mais ne donne aucun accès permanent : chaque demande nécessite une autorisation de 5 minutes. Aucun compte ChatGPT ni clé API.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Label{text:"Désactivée par défaut. Activez la fonctionnalité si vous souhaitez utiliser un assistant local. Ce réglage est mémorisé immédiatement, mais ne donne aucun accès permanent : chaque demande nécessite une autorisation de 5 minutes. Le compte ChatGPT est une connexion distincte; aucune clé API requise.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA locale";checked:backend.aiOptIn;onClicked:{
                         const requested=checked
                         if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}
@@ -6510,6 +6558,8 @@ ApplicationWindow {
                     }}
                     Label{text:backend.aiOptIn?"Fonctionnalité activée. Aucun accès actif n’est autorisé par ce réglage.":"Désactivée. Les sessions éventuelles sont révoquées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     Button{text:"Ouvrir Aide IA…";enabled:backend.aiOptIn;onClicked:{preferences.close();aiHelpDialog.open()}}
+                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:{preferences.close();siwcAccount.open()}}
+
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{

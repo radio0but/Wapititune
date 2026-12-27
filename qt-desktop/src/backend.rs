@@ -604,6 +604,21 @@ pub mod qobject {
         #[cxx_name="aiHelpSmokeAllowed"]
         fn ai_help_smoke_allowed(&self)->bool;
         #[qinvokable]
+        #[cxx_name="siwcProfiles"]
+        fn siwc_profiles(&self)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcStart"]
+        fn siwc_start(self:Pin<&mut Self>,profile:i32,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcPoll"]
+        fn siwc_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcCancel"]
+        fn siwc_cancel(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="siwcSignOut"]
+        fn siwc_sign_out(self:Pin<&mut Self>);
+        #[qinvokable]
         #[cxx_name="saveAiOptIn"]
         fn save_ai_opt_in(self:Pin<&mut Self>,enabled:bool)->bool;
         #[qinvokable]
@@ -947,6 +962,10 @@ pub struct Controller {
     ai_help_session:Option<rockdock::ai_help::Session>,
     ai_help_snapshot:Option<Value>,
     ai_bridge:Option<rockdock::local_assistant::LocalBridge>,
+    siwc_login:Option<rockdock::siwc_browser::BrowserLogin>,
+    siwc_session:Option<rockdock::siwc_browser::Session>,
+    siwc_logout:Option<mpsc::Receiver<Result<(),&'static str>>>,
+    siwc_message:String,
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
     sort_descending:bool,
@@ -3344,7 +3363,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn ai_help_smoke_allowed(&self)->bool{
-        let Some(target)=crate::smoke_device_fixture::target("ai-help","ai-target").or_else(||crate::smoke_device_fixture::target("ai-help-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("ai-catalog-bridge","ai-target"))else{return false};
+        let Some(target)=crate::smoke_device_fixture::target("ai-help","ai-target").or_else(||crate::smoke_device_fixture::target("ai-help-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("ai-catalog-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("siwc-browser","ai-target"))else{return false};
         let Some(root)=target.parent()else{return false};
         let Some(path)=self.rust().path.as_ref()else{return false};
         if self.smoke_capture_mode().to_string()=="ai-catalog-bridge"&&path==&root.join("catalog.sqlite"){
@@ -3367,12 +3386,34 @@ impl qobject::LibraryController {
         }
         paths==["a.wav","b.wav","c.wav"].iter().map(|name|root.join("source").join(name)).collect()
     }
+    pub fn siwc_profiles(&self)->QString{
+        match rockdock::siwc_browser::profiles(){Ok(v)=>q(&serde_json::json!({"profiles":v}).to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn siwc_start(mut self:Pin<&mut Self>,profile:i32,confirmed:bool)->QString{
+        let result=(||{
+            if !confirmed||!self.rust().settings.ai_help_opt_in||self.rust().siwc_login.is_some()||self.rust().siwc_session.is_some()||self.rust().siwc_logout.is_some(){return Err("Connexion explicite requise; terminez la session en cours.")}
+            // This candidate implements identity only. Plan and inference remain disabled.
+            let (login,url)=rockdock::siwc_browser::begin(if profile<0{None}else{Some(profile as usize)},false)?;
+            let r=self.as_mut().rust_mut().get_mut();r.siwc_login=Some(login);r.siwc_message="En attente de la réponse du navigateur.".into();Ok(serde_json::json!({"url":url}))
+        })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn siwc_cancel(mut self:Pin<&mut Self>){let r=self.as_mut().rust_mut().get_mut();if r.siwc_login.take().is_some(){r.siwc_message="Connexion annulée.".into()}}
+    pub fn siwc_sign_out(mut self:Pin<&mut Self>){self.as_mut().siwc_cancel();let r=self.as_mut().rust_mut().get_mut();if let Some(s)=r.siwc_session.take(){r.siwc_logout=Some(rockdock::siwc_browser::sign_out(s));r.siwc_message="Déconnexion en cours.".into()}}
+    pub fn siwc_poll(mut self:Pin<&mut Self>)->QString{
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_login.as_ref().and_then(|s|s.poll()){
+            r.siwc_login=None;match result{Ok(s)=>{r.siwc_session=Some(s);r.siwc_message="Identité vérifiée. Aucune inférence ni accès à la collection.".into()},Err(_)=>r.siwc_message="Connexion refusée, annulée ou non disponible. Aucune session activée.".into()}
+        }
+        if let Some(result)=r.siwc_logout.as_ref().and_then(|rx|match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Déconnexion interrompue")),Err(_)=>None}){r.siwc_logout=None;r.siwc_message=if result.is_ok(){"Déconnecté localement."}else{"Déconnecté localement. Révocation distante non confirmée; consultez les paramètres ChatGPT."}.into()}
+        let summary=r.siwc_session.as_ref().map(|s|s.summary()).unwrap_or(serde_json::json!({"connected":false}));
+        q(&serde_json::json!({"pending":r.siwc_login.is_some(),"disconnecting":r.siwc_logout.is_some(),"has_session":r.siwc_session.is_some(),"account":summary,"message":r.siwc_message}).to_string())
+    }
     pub fn save_ai_opt_in(mut self:Pin<&mut Self>,enabled:bool)->bool{
         let mut settings=self.rust().settings.clone();
         settings.ai_help_opt_in=enabled;
         if !enabled{
             // Privacy first, revoke immediately even if saving preferences fails.
             self.as_mut().ai_help_enable(false);
+            self.as_mut().siwc_sign_out();
             self.as_mut().rust_mut().get_mut().settings.ai_help_opt_in=false;
             self.as_mut().set_ai_opt_in(false);
         }

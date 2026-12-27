@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Linux system-browser authorization. Tokens remain in memory; no inference.
+use crate::siwc_protocol as protocol;
+use serde::{Deserialize,Serialize};
+use serde_json::{Value,json};
+use std::{fs::{self,File,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream,Ipv4Addr},os::fd::{AsRawFd,FromRawFd},os::unix::{fs::{MetadataExt,OpenOptionsExt,DirBuilderExt},process::CommandExt},path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,atomic::{AtomicBool,Ordering},mpsc},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+const JWKS:&str="https://auth.openai.com/.well-known/jwks.json";
+const REVOKE:&str="https://auth.openai.com/api/accounts/oauth/revoke";
+const MAX_BODY:usize=1024*1024;
+const TTL:Duration=Duration::from_secs(600);
+type Result<T>=std::result::Result<T,&'static str>;
+fn uid()->u32{unsafe{libc::geteuid()}}
+fn now()->Result<u64>{Ok(SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_|"Horloge invalide")?.as_secs())}
+fn client_id(id:&str)->bool{id.starts_with("oaiapp_")&&id.len()>7&&id.len()<=256&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')}
+fn safe_string(s:&str,max:usize)->bool{!s.is_empty()&&s.len()<=max&&!s.chars().any(char::is_control)}
+fn private_dir(path:&Path)->Result<()> {
+    let m=fs::symlink_metadata(path).map_err(|_|"Répertoire compte inaccessible")?;
+    if !m.is_dir()||m.uid()!=uid()||m.mode()&0o777!=0o700||fs::canonicalize(path).ok().as_deref()!=Some(path){return Err("Répertoire compte non privé")};Ok(())
+}
+fn read_private(path:&Path)->Result<Vec<u8>>{
+    let mut f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(|_|"Profil compte inaccessible")?;
+    let m=f.metadata().map_err(|_|"Profil compte inaccessible")?;
+    if !m.is_file()||m.uid()!=uid()||m.mode()&0o777!=0o600||m.nlink()!=1||m.len()>MAX_BODY as u64{return Err("Profil compte non privé")}
+    let mut b=vec![];std::io::Read::by_ref(&mut f).take(MAX_BODY as u64+1).read_to_end(&mut b).map_err(|_|"Profil compte illisible")?;
+    if b.len()>MAX_BODY{return Err("Profil compte trop grand")}Ok(b)
+}
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration{client_id:String,subject:String,email:String}
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profiles{host:String,registrations:Vec<Registration>}
+struct Store{dir:PathBuf,_lock:File,profiles:Profiles}
+impl Drop for Store{fn drop(&mut self){unsafe{libc::flock(self._lock.as_raw_fd(),libc::LOCK_UN);}}}
+impl Store{
+    fn open()->Result<Self>{let parent=crate::settings::settings_path().map_err(|_|"Préférences indisponibles")?.parent().ok_or("Préférences indisponibles")?.to_owned();
+        // Settings are already initialized by the app. Never write outside the explicit config root.
+        let root=fs::canonicalize(&parent).map_err(|_|"Préférences indisponibles")?;
+        let m=fs::metadata(&root).map_err(|_|"Préférences indisponibles")?;if !m.is_dir()||m.uid()!=uid()||m.mode()&0o022!=0{return Err("Préférences non privées")}
+        Self::at(root.join("siwc"))
+    }
+    fn at(dir:PathBuf)->Result<Self>{
+        match fs::DirBuilder::new().mode(0o700).create(&dir){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},_=>return Err("Création du profil impossible")}
+        private_dir(&dir)?;
+        let lock=OpenOptions::new().read(true).write(true).create(true).mode(0o600).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(dir.join("lock")).map_err(|_|"Verrou de compte indisponible")?;
+        let m=lock.metadata().map_err(|_|"Verrou invalide")?;if !m.is_file()||m.uid()!=uid()||m.mode()&0o777!=0o600||m.nlink()!=1{return Err("Verrou invalide")}
+        if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Une autre connexion est en cours")}
+        let file=dir.join("profiles.json");
+        let profiles=match fs::symlink_metadata(&file){Ok(_)=>serde_json::from_slice::<Profiles>(&read_private(&file)?).map_err(|_|"Profil compte invalide")?,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Profiles{host:protocol::new_host_id()?,registrations:vec![]},_=>return Err("Profil compte inaccessible")};
+        if profiles.registrations.len()>32||profiles.registrations.iter().any(|v|!client_id(&v.client_id)||!safe_string(&v.subject,512)||!safe_string(&v.email,320)) {return Err("Profil compte invalide")}
+        // Reuse Attempt's host-validation, without network or side effects.
+        protocol::Attempt::begin(&profiles.host,None,1455,false)?;
+        let store=Self{dir,_lock:lock,profiles};if !file.exists(){store.save()?}Ok(store)
+    }
+    fn save(&self)->Result<()>{private_dir(&self.dir)?;let dst=self.dir.join("profiles.json");
+        if fs::symlink_metadata(&dst).is_ok(){read_private(&dst)?;}
+        let tmp=self.dir.join(format!(".profiles-{}",protocol::new_host_id()?.replace(':',"-")));
+        let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp).map_err(|_|"Enregistrement du profil impossible")?;
+        let result=(||{let bytes=serde_json::to_vec(&self.profiles).map_err(|_|"Profil invalide")?;f.write_all(&bytes).and_then(|_|f.sync_all()).map_err(|_|"Enregistrement du profil impossible")?;fs::rename(&tmp,&dst).map_err(|_|"Enregistrement du profil impossible")?;File::open(&self.dir).and_then(|d|d.sync_all()).map_err(|_|"Enregistrement du profil incertain")?;Ok(())})();if result.is_err(){let _=fs::remove_file(&tmp);}result
+    }
+    fn register(&mut self,reg:Registration)->Result<()> {
+        if let Some(old)=self.profiles.registrations.iter_mut().find(|r|r.client_id==reg.client_id){if old.subject!=reg.subject{return Err("Identité différente du compte choisi")}*old=reg;}else{if self.profiles.registrations.len()>=32{return Err("Trop de profils")}self.profiles.registrations.push(reg);}
+        self.save()
+    }
+}
+/// Only known public metadata, never a token. An empty store is not created by browsing settings.
+pub fn profiles()->Result<Value>{let parent=crate::settings::settings_path().map_err(|_|"Préférences indisponibles")?;let dir=parent.parent().ok_or("Préférences indisponibles")?.join("siwc");if !dir.exists(){return Ok(json!([]))}let s=Store::open()?;Ok(json!(s.profiles.registrations.iter().enumerate().map(|(i,r)|json!({"id":i,"email":r.email})).collect::<Vec<_>>()))}
+fn b64(s:&str)->Result<Vec<u8>>{if s.len()>90_000||s.len()%4==1{return Err("Jeton invalide")};let mut out=Vec::new();let mut acc=0u32;let mut bits=0;for b in s.bytes(){let v=match b{b'A'..=b'Z'=>b-b'A',b'a'..=b'z'=>b-b'a'+26,b'0'..=b'9'=>b-b'0'+52,b'-'=>62,b'_'=>63,_=>return Err("Jeton invalide")};acc=(acc<<6)|v as u32;bits+=6;if bits>=8{bits-=8;out.push((acc>>bits)as u8);acc&=(1<<bits)-1;}}if acc!=0{return Err("Jeton invalide")}Ok(out)}
+fn der(tag:u8,bytes:&[u8])->Vec<u8>{let mut v=vec![tag];if bytes.len()<128{v.push(bytes.len()as u8)}else{let n=bytes.len().to_be_bytes();let p=n.iter().position(|b|*b!=0).unwrap();v.push(0x80|(n.len()-p)as u8);v.extend(&n[p..]);}v.extend(bytes);v}
+fn integer(bytes:&[u8])->Result<Vec<u8>>{if bytes.is_empty()||bytes[0]==0{return Err("Clé invalide")};let mut v=Vec::new();if bytes[0]&0x80!=0{v.push(0)}v.extend(bytes);Ok(der(2,&v))}
+fn rsa_spki(n:&[u8],e:&[u8])->Result<Vec<u8>>{if n.len()<256||n.len()>1024||n.len()==256&&n[0]&0x80==0||e.len()>4||e.is_empty()||e.last().unwrap()&1==0||e.iter().fold(0u64,|a,b|a*256+*b as u64)<3{return Err("Clé RSA invalide")};let mut ints=integer(n)?;ints.extend(integer(e)?);let mut bit=vec![0];bit.extend(der(0x30,&ints));let mut seq=vec![0x30,0x0d,0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0x00];seq.extend(der(3,&bit));Ok(der(0x30,&seq))}
+fn sealed_input(data:&[u8])->Result<File>{let fd=unsafe{libc::memfd_create(c"wapititune-oidc-public".as_ptr(),libc::MFD_CLOEXEC)};if fd<0{return Err("Vérification cryptographique indisponible")};let mut f=unsafe{File::from_raw_fd(fd)};f.write_all(data).map_err(|_|"Vérification indisponible")?;Ok(f)}
+fn verify_rsa(key:&[u8],sig:&[u8],msg:&[u8])->Result<()> {
+    let key=sealed_input(key)?;let sig=sealed_input(sig)?;let (k,s)=(key.as_raw_fd(),sig.as_raw_fd());
+    let mut c=Command::new("/usr/bin/openssl");c.args(["dgst","-sha256","-keyform","DER","-verify","/proc/self/fd/100","-signature","/proc/self/fd/101"]).env_clear().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Only public verification key and signature are inherited, never tokens.
+    unsafe{c.pre_exec(move||{if k==100||k==101||s==100||s==101{return Err(std::io::Error::from_raw_os_error(libc::EBUSY))}if libc::dup2(k,100)<0||libc::dup2(s,101)<0{return Err(std::io::Error::last_os_error())}Ok(())});}
+    let mut p=c.spawn().map_err(|_|"OpenSSL indisponible")?;let result=p.stdin.take().ok_or("Vérification indisponible")?.write_all(msg);if result.is_err(){let _=p.kill();}let status=p.wait().map_err(|_|"Vérification indisponible")?;if result.is_err()||!status.success(){return Err("Signature du jeton invalide")}Ok(())
+}
+#[derive(Deserialize)] struct Header{alg:String,kid:String,#[serde(default)]crit:Option<Value>,#[serde(default)]jku:Option<Value>,#[serde(default)]x5u:Option<Value>,#[serde(default)]jwk:Option<Value>}
+#[derive(Deserialize)] struct Claims{iss:String,aud:Value,exp:u64,iat:u64,#[serde(default)]nbf:Option<u64>,nonce:String,sub:String,#[serde(default)]email:Option<String>,#[serde(default)]azp:Option<String>}
+fn verified_identity(token:&str,jwks:&Value,client:&str,nonce:&str,time:u64)->Result<(Registration,u64)>{
+    if token.len()>65536||!client_id(client){return Err("Jeton invalide")}let p=token.split('.').collect::<Vec<_>>();if p.len()!=3{return Err("Jeton invalide")}
+    let h:Header=serde_json::from_slice(&b64(p[0])?).map_err(|_|"En-tête de jeton invalide")?;
+    if h.alg!="RS256"||!safe_string(&h.kid,256)||h.crit.is_some()||h.jku.is_some()||h.x5u.is_some()||h.jwk.is_some(){return Err("Algorithme ou clé du jeton refusé")}
+    let keys=jwks["keys"].as_array().ok_or("Clés OpenAI indisponibles")?;if keys.len()>128{return Err("Clés OpenAI invalides")};let mut matching=keys.iter().filter(|k|k["kid"].as_str()==Some(h.kid.as_str()));let k=matching.next().ok_or("Clé OpenAI inconnue")?;if matching.next().is_some()||k["kty"]!="RSA"||k.get("alg").is_some_and(|v|v!="RS256")||k.get("use").is_some_and(|v|v!="sig")||k.get("key_ops").is_some_and(|v|!v.as_array().is_some_and(|a|a.iter().any(|x|x=="verify"))){return Err("Clé OpenAI invalide")}
+    let n=b64(k["n"].as_str().ok_or("Clé invalide")?)?;let e=b64(k["e"].as_str().ok_or("Clé invalide")?)?;let sig=b64(p[2])?;if sig.len()!=n.len(){return Err("Signature invalide")}
+    verify_rsa(&rsa_spki(&n,&e)?,&sig,format!("{}.{}",p[0],p[1]).as_bytes())?;
+    let c:Claims=serde_json::from_slice(&b64(p[1])?).map_err(|_|"Identité invalide")?;
+    let aud=if let Some(a)=c.aud.as_str(){a==client}else if let Some(a)=c.aud.as_array(){a.len()==1&&a[0]==client||a.len()>1&&a.iter().all(Value::is_string)&&a.iter().any(|a|a==client)&&c.azp.as_deref()==Some(client)}else{false};
+    if c.iss!=protocol::ISSUER||!aud||c.azp.as_deref().is_some_and(|a|a!=client)||c.exp<=time||c.iat>time.saturating_add(60)||c.exp<=c.iat||c.nbf.is_some_and(|v|v>time)||c.nonce!=nonce||!safe_string(&c.sub,512){return Err("Identité, audience, nonce ou expiration invalide")}
+    let email=c.email.filter(|e|safe_string(e,320)).unwrap_or_else(||"Compte ChatGPT".into());Ok((Registration{client_id:client.into(),subject:c.sub,email},c.exp))
+}
+trait Transport{fn get(&self,url:&str)->Result<Vec<u8>>;fn post(&self,url:&str,body:&str)->Result<Vec<u8>>;}
+struct Https;
+impl Https{fn request(&self,url:&str,body:Option<&str>)->Result<Vec<u8>>{
+    if !matches!(url,protocol::TOKEN_ENDPOINT|protocol::DISCOVERY_ENDPOINT|JWKS|REVOKE)||body.is_some()!=(url==protocol::TOKEN_ENDPOINT||url==REVOKE){return Err("Point de terminaison refusé")}
+    let mut c=Command::new("/usr/bin/curl");c.arg("--disable").args(["--silent","--proto","=https","--tlsv1.2","--max-redirs","0","--noproxy","*","--connect-timeout","5","--max-time","15","--max-filesize","1048576","--write-out","\n%{http_code}"]).env_clear().stdin(if body.is_some(){Stdio::piped()}else{Stdio::null()}).stdout(Stdio::piped()).stderr(Stdio::null());
+    if body.is_some(){c.args(["--header","Content-Type: application/x-www-form-urlencoded","--data-binary","@-"]);}c.arg(url);
+    let mut child=c.spawn().map_err(|_|"Transport HTTPS indisponible")?;
+    if let Some(body)=body{if child.stdin.take().ok_or("Transport indisponible")?.write_all(body.as_bytes()).is_err(){let _=child.kill();let _=child.wait();return Err("Échange HTTPS interrompu")}}
+    let mut data=vec![];let read=child.stdout.take().ok_or("Transport indisponible")?.take(MAX_BODY as u64+5).read_to_end(&mut data);if read.is_err()||data.len()>MAX_BODY+4{let _=child.kill();}let status=child.wait().map_err(|_|"Transport indisponible")?;
+    if read.is_err()||!status.success()||data.len()<4||data.len()>MAX_BODY+4||!data.ends_with(b"\n200"){return Err("Réponse HTTPS OpenAI refusée ou indisponible")}data.truncate(data.len()-4);Ok(data)
+}}
+impl Transport for Https{fn get(&self,url:&str)->Result<Vec<u8>>{self.request(url,None)}fn post(&self,url:&str,body:&str)->Result<Vec<u8>>{self.request(url,Some(body))}}
+#[derive(Deserialize)]struct TokenResponse{id_token:String,access_token:String,#[serde(default)]refresh_token:Option<String>,token_type:String,expires_in:u64,scope:String}
+/// Session credentials never leave this module or persist; identity must be newly verified after restart.
+pub struct Session{registration:Registration,access_token:String,refresh_token:Option<String>,scope:String,expires:Instant}
+impl Session{pub fn summary(&self)->Value{json!({"connected":Instant::now()<self.expires,"email":self.registration.email,"plan":Instant::now()<self.expires&&protocol::plan_scope_granted(&self.scope),"expires_seconds":self.expires.saturating_duration_since(Instant::now()).as_secs()})}}
+fn exchange(p:protocol::PendingExchange,transport:&dyn Transport,expected:Option<&Registration>)->Result<Session>{
+    let body=transport.post(protocol::TOKEN_ENDPOINT,&p.token_exchange_body())?;let t:TokenResponse=serde_json::from_slice(&body).map_err(|_|"Réponse de jeton invalide")?;
+    if !t.token_type.eq_ignore_ascii_case("Bearer")||!safe_string(&t.access_token,65536)||t.expires_in==0||t.expires_in>86400||!t.scope.split_ascii_whitespace().any(|v|v=="openid")||t.refresh_token.as_ref().is_some_and(|t|!safe_string(t,65536)){return Err("Droits ou jeton invalides")}
+    let jwks:Value=serde_json::from_slice(&transport.get(JWKS)?).map_err(|_|"Clés OpenAI invalides")?;
+    let time=now()?;let (registration,id_exp)=verified_identity(&t.id_token,&jwks,&p.client_id,p.expected_nonce(),time)?;
+    if expected.is_some_and(|e|e.client_id!=registration.client_id||e.subject!=registration.subject){return Err("Identité différente du compte choisi")}
+    Ok(Session{registration,access_token:t.access_token,refresh_token:t.refresh_token,scope:t.scope,expires:Instant::now()+Duration::from_secs(t.expires_in.min(id_exp-time))})
+}
+fn form_escape(s:&str)->String{s.bytes().map(|b|if b.is_ascii_alphanumeric()||b"-_.~".contains(&b){(b as char).to_string()}else{format!("%{b:02X}")}).collect()}
+fn revoke(mut session:Session,transport:&dyn Transport)->Result<()>{session.access_token.clear();let Some(token)=session.refresh_token.take()else{return Ok(())};let d:Value=serde_json::from_slice(&transport.get(protocol::DISCOVERY_ENDPOINT)?).map_err(|_|"Découverte OpenAI invalide")?;if d["issuer"]!=protocol::ISSUER||d["revocation_endpoint"]!=REVOKE{return Err("Révocation distante non confirmée")};transport.post(REVOKE,&format!("token={}&token_type_hint=refresh_token&client_id={}",form_escape(&token),form_escape(&session.registration.client_id)))?;Ok(())}
+pub fn sign_out(session:Session)->mpsc::Receiver<Result<()>>{let(tx,rx)=mpsc::channel();thread::spawn(move||{let _=tx.send(revoke(session,&Https));});rx}
+fn callback_request(stream:&mut TcpStream,port:u16)->Result<String>{stream.set_read_timeout(Some(Duration::from_millis(250))).map_err(|_|"Callback indisponible")?;let deadline=Instant::now()+Duration::from_secs(2);let mut raw=vec![];while !raw.ends_with(b"\r\n\r\n"){if raw.len()>=16*1024||Instant::now()>deadline{return Err("Callback trop long")};let mut b=[0];if stream.read(&mut b).ok()!=Some(1){return Err("Callback incomplet")}raw.push(b[0]);}let text=std::str::from_utf8(&raw).map_err(|_|"Callback invalide")?;let mut lines=text[..text.len()-4].split("\r\n");let mut first=lines.next().ok_or("Callback invalide")?.split(' ');if first.next()!=Some("GET"){return Err("Méthode refusée")};let target=first.next().ok_or("Callback invalide")?;if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return Err("Callback invalide")};let mut host=None;
+    for line in lines{let(k,v)=line.split_once(':').ok_or("En-tête invalide")?;if k.eq_ignore_ascii_case("host"){if host.replace(v.trim()).is_some(){return Err("Hôte dupliqué")}}else if k.eq_ignore_ascii_case("content-length")||k.eq_ignore_ascii_case("transfer-encoding"){return Err("Corps non autorisé")}}
+    if host!=Some(format!("127.0.0.1:{port}").as_str())||!target.starts_with("/auth/callback?"){return Err("Destination de callback invalide")};Ok(target.to_owned())}
+fn reply(stream:&mut TcpStream,success:bool){let body=if success{"Authorization response received. Return to Wapititune for validation."}else{"Authorization not completed. Return to Wapititune."};let status=if success{"200 OK"}else{"400 Bad Request"};let _=stream.set_write_timeout(Some(Duration::from_secs(1)));let _=write!(stream,"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());}
+pub struct BrowserLogin{cancel:Arc<AtomicBool>,rx:Option<mpsc::Receiver<Result<Session>>>}
+impl Drop for BrowserLogin{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(rx)=self.rx.take(){thread::spawn(move||{if let Ok(Ok(s))=rx.recv(){let _=revoke(s,&Https);}});}}}
+impl BrowserLogin{pub fn poll(&self)->Option<Result<Session>>{match self.rx.as_ref()?.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Connexion interrompue")),Err(_)=>None}}}
+pub fn begin(profile:Option<usize>,plan:bool)->Result<(BrowserLogin,String)>{let mut store=Store::open()?;let selected=profile.map(|i|store.profiles.registrations.get(i).cloned().ok_or("Compte inconnu")).transpose()?;
+    let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).map_err(|_|"Callback local indisponible")?;listener.set_nonblocking(true).map_err(|_|"Callback local indisponible")?;let port=listener.local_addr().map_err(|_|"Callback local indisponible")?.port();let attempt=protocol::Attempt::begin(&store.profiles.host,selected.as_ref().map(|r|r.client_id.as_str()),port,plan)?;let url=attempt.authorization_url();let(cancel,worker_cancel)={let a=Arc::new(AtomicBool::new(false));(a.clone(),a)};let(tx,rx)=mpsc::channel();thread::spawn(move||{
+        let result=(||{let start=Instant::now();let pending=loop{if worker_cancel.load(Ordering::Acquire)||start.elapsed()>TTL{return Err("Connexion annulée ou expirée")};match listener.accept(){Ok((mut stream,peer))=>{if !peer.ip().is_loopback(){reply(&mut stream,false);continue}match callback_request(&mut stream,port){Ok(target)=>{let result=attempt.callback("GET",&target);reply(&mut stream,result.is_ok());break result?},Err(_)=>{reply(&mut stream,false);continue}}},Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(30)),_=>return Err("Callback local indisponible")}};
+        drop(listener);if worker_cancel.load(Ordering::Acquire){return Err("Connexion annulée")};let session=exchange(pending,&Https,selected.as_ref())?;if worker_cancel.load(Ordering::Acquire){let _=revoke(session,&Https);return Err("Connexion annulée")};if let Err(e)=store.register(session.registration.clone()){let _=revoke(session,&Https);return Err(e)};Ok(session)})();if let Err(mpsc::SendError(Ok(session)))=tx.send(result){let _=revoke(session,&Https);}
+    });Ok((BrowserLogin{cancel,rx:Some(rx)},url))}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ use std::os::unix::fs::PermissionsExt;
+ const CLIENT:&str="oaiapp_synthetic";const NONCE:&str="nonce-fictitious";
+ fn tmp()->PathBuf{let d=std::env::temp_dir().join(protocol::new_host_id().unwrap());let mut b=fs::DirBuilder::new();b.mode(0o700).create(&d).unwrap();d}
+ fn b64e(bytes:&[u8])->String{const A:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";let mut s=String::new();for c in bytes.chunks(3){let n=(c[0]as u32)<<16|(c.get(1).copied().unwrap_or(0)as u32)<<8|c.get(2).copied().unwrap_or(0)as u32;for j in 0..c.len()+1{s.push(A[((n>>(18-6*j))&63)as usize]as char)}}s}
+ struct Key{dir:PathBuf,jwks:Value}
+ impl Key{fn create()->Self{let dir=tmp();let p=dir.join("test-key.pem");assert!(Command::new("/usr/bin/openssl").args(["genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:2048","-out"]).arg(&p).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());let o=Command::new("/usr/bin/openssl").args(["rsa","-in"]).arg(&p).args(["-noout","-modulus"]).output().unwrap();assert!(o.status.success());let m=String::from_utf8(o.stdout).unwrap();let n=m.trim().strip_prefix("Modulus=").unwrap().as_bytes().chunks(2).map(|a|u8::from_str_radix(std::str::from_utf8(a).unwrap(),16).unwrap()).collect::<Vec<_>>();Self{dir,jwks:json!({"keys":[{"kid":"test","kty":"RSA","alg":"RS256","use":"sig","n":b64e(&n),"e":"AQAB"}]})}}
+ fn sign(&self,h:Value,c:Value)->String{let msg=format!("{}.{}",b64e(h.to_string().as_bytes()),b64e(c.to_string().as_bytes()));let mut p=Command::new("/usr/bin/openssl").args(["dgst","-sha256","-sign"]).arg(self.dir.join("test-key.pem")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();p.stdin.take().unwrap().write_all(msg.as_bytes()).unwrap();let o=p.wait_with_output().unwrap();assert!(o.status.success());format!("{msg}.{}",b64e(&o.stdout))}}
+ impl Drop for Key{fn drop(&mut self){fs::remove_file(self.dir.join("test-key.pem")).unwrap();fs::remove_dir(&self.dir).unwrap();}}
+ fn header()->Value{json!({"alg":"RS256","kid":"test","typ":"JWT"})}
+ fn claims(nonce:&str)->Value{let now=now().unwrap();json!({"iss":protocol::ISSUER,"aud":CLIENT,"iat":now-1,"exp":now+3600,"nonce":nonce,"sub":"synthetic-subject","email":"fictional@example.invalid"})}
+ #[test]fn real_signature_and_claims(){let key=Key::create();let good=key.sign(header(),claims(NONCE));let check=|token:&str,jwks:&Value|verified_identity(token,jwks,CLIENT,NONCE,now().unwrap());assert_eq!(check(&good,&key.jwks).unwrap().0.subject,"synthetic-subject");let mut fields=claims(NONCE);for(f,v)in [("iss",json!("https://example.invalid")),("aud",json!("wrong")),("nonce",json!("wrong")),("exp",json!(1)),("sub",json!("")),("iat",json!(now().unwrap()+3600)),("nbf",json!(now().unwrap()+3600)),("azp",json!("wrong"))]{let old=fields[f].clone();fields[f]=v;assert!(check(&key.sign(header(),fields.clone()),&key.jwks).is_err(),"{f}");fields[f]=old;}
+ let mut h=header();h["alg"]=json!("none");assert!(check(&key.sign(h,claims(NONCE)),&key.jwks).is_err());let mut h=header();h["jku"]=json!("https://example.invalid");assert!(check(&key.sign(h,claims(NONCE)),&key.jwks).is_err());let other=Key::create();assert!(check(&good,&other.jwks).is_err());let mut dup=key.jwks.clone();dup["keys"].as_array_mut().unwrap().push(key.jwks["keys"][0].clone());assert!(check(&good,&dup).is_err());}
+ struct Mock{response:Vec<u8>,jwks:Vec<u8>,revocation:String,posts:std::cell::RefCell<Vec<String>>}
+ impl Transport for Mock{fn get(&self,url:&str)->Result<Vec<u8>>{match url{JWKS=>Ok(self.jwks.clone()),protocol::DISCOVERY_ENDPOINT=>Ok(json!({"issuer":protocol::ISSUER,"revocation_endpoint":self.revocation}).to_string().into_bytes()),_=>Err("unexpected")}}fn post(&self,url:&str,body:&str)->Result<Vec<u8>>{self.posts.borrow_mut().push(format!("{url} {body}"));if url==protocol::TOKEN_ENDPOINT{Ok(self.response.clone())}else if url==REVOKE{Ok(vec![])}else{Err("unexpected")}}}
+ fn pending()->protocol::PendingExchange{let a=protocol::Attempt::begin(&protocol::new_host_id().unwrap(),None,1455,true).unwrap();let u=a.authorization_url();let state=u.split('&').find_map(|s|s.strip_prefix("state=")).unwrap().to_owned();a.callback("GET",&format!("/auth/callback?code=fictitious-code&state={state}&client_id={CLIENT}")).unwrap()}
+ #[test]fn exchange_scope_revoke_and_failure(){let key=Key::create();let p=pending();let token=key.sign(header(),claims(p.expected_nonce()));let mut m=Mock{response:json!({"id_token":token,"access_token":"fictional-access","refresh_token":"fictional-refresh","token_type":"Bearer","expires_in":3600,"scope":"openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"}).to_string().into_bytes(),jwks:key.jwks.to_string().into_bytes(),revocation:REVOKE.into(),posts:Default::default()};let session=exchange(p,&m,None).unwrap();assert_eq!(session.summary()["plan"],true);assert!(!session.summary().to_string().contains("fictional-access"));assert!(m.posts.borrow()[0].contains("code_verifier="));assert!(m.posts.borrow()[0].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"));revoke(session,&m).unwrap();assert!(m.posts.borrow()[1].contains("token=fictional-refresh"));let p=pending();let token=key.sign(header(),claims(p.expected_nonce()));m.response=json!({"id_token":token,"access_token":"fictional-access","refresh_token":"fictional-refresh","token_type":"Bearer","expires_in":3600,"scope":"openid profile email"}).to_string().into_bytes();let s=exchange(p,&m,None).unwrap();assert_eq!(s.summary()["plan"],false);m.revocation="https://example.invalid/revoke".into();let count=m.posts.borrow().len();assert!(revoke(s,&m).is_err());assert_eq!(m.posts.borrow().len(),count);assert!(exchange(pending(),&m,None).is_err());assert!(Https.get("https://example.invalid").is_err());}
+ #[test]fn private_profiles_and_lock(){let root=tmp();let dir=root.join("siwc");let mut s=Store::at(dir.clone()).unwrap();let host=s.profiles.host.clone();assert!(Store::at(dir.clone()).is_err());s.register(Registration{client_id:CLIENT.into(),subject:"synthetic".into(),email:"fictional@example.invalid".into()}).unwrap();assert!(s.register(Registration{client_id:CLIENT.into(),subject:"different".into(),email:"fictional@example.invalid".into()}).is_err());drop(s);let s=Store::at(dir.clone()).unwrap();assert_eq!(host,s.profiles.host);assert_eq!(s.profiles.registrations.len(),1);let b=read_private(&dir.join("profiles.json")).unwrap();assert!(!String::from_utf8(b).unwrap().contains("token"));drop(s);fs::set_permissions(dir.join("profiles.json"),fs::Permissions::from_mode(0o644)).unwrap();assert!(Store::at(dir.clone()).is_err());fs::remove_file(dir.join("profiles.json")).unwrap();fs::remove_file(dir.join("lock")).unwrap();fs::remove_dir(dir).unwrap();fs::remove_dir(root).unwrap();}
+ #[test]fn actual_loopback_header_gate(){let run=|req:&str,ok:bool|{let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();let port=listener.local_addr().unwrap().port();let req=req.replace("PORT",&port.to_string());let t=thread::spawn(move||{let mut c=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();c.write_all(req.as_bytes()).unwrap();let mut text=String::new();c.read_to_string(&mut text).unwrap();assert!(text.contains(if ok{"200 OK"}else{"400 Bad Request"}));assert!(!text.contains("secret-test"));});let(mut c,peer)=listener.accept().unwrap();assert!(peer.ip().is_loopback());let r=callback_request(&mut c,port);assert_eq!(r.is_ok(),ok);reply(&mut c,ok);drop(c);t.join().unwrap();};run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",true);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: localhost:PORT\r\n\r\n",false);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);run("POST /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);}
+}
