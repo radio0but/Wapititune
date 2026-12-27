@@ -136,7 +136,12 @@ fn file_uri(path: &str) -> String {
     if path.starts_with("file://") {
         return path.to_owned();
     }
-    let path = path.replace('\\', "/");
+    // Do not turn a relative legacy path into a fictitious Linux root
+    // reference. Preserve the exact text for explicit origin-root review.
+    let bytes=path.as_bytes();
+    let drive=bytes.len()>=3&&bytes[0].is_ascii_alphabetic()&&bytes[1]==b':'&&matches!(bytes[2],b'/'|b'\\');
+    if !path.starts_with('/')&&!drive&&!path.starts_with("\\\\"){return path.to_owned()}
+    let path=if drive||path.starts_with("\\\\"){path.replace('\\',"/")}else{path.to_owned()};
     let mut result = String::from("file://localhost");
     if !path.starts_with('/') {
         result.push('/')
@@ -209,7 +214,7 @@ pub fn direct_index_diagnostic(source:&Path,cache:&Path,rules:&[crate::media_map
     if cancel.load(Ordering::Relaxed){return Err("ITL preview cancelled".into())}
     let maps=crate::media_map::parse_rules(rules)?;
     let source_hash=format!("{:x}",Sha256::digest(&raw));
-    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v5\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
+    let mut hash=Sha256::new();hash.update(b"wapititune-direct-itl-index-v6\0");hash.update(source_hash.as_bytes());hash.update(source.as_os_str().as_bytes());hash.update([0]);hash.update(serde_json::to_vec(rules).map_err(|e|e.to_string())?);
     let key=format!("{:x}",hash.finalize());
     match std::fs::DirBuilder::new().mode(0o700).create(cache){
         Ok(())=>(),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>(),Err(e)=>return Err(e.to_string().into())

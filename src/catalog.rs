@@ -2562,6 +2562,55 @@ pub fn sorted_tracks(
         json!({"library_count":count,"offset":offset,"playlist_revision":playlist_revision,"rows":rows.into_iter().map(|r|display_row(&r,position.is_some())).collect::<Vec<_>>()}),
     )
 }
+/// Dedicated assistant field search. Only fixed columns and modes are
+/// selected by callers; all query text, cursor and limits are bound values.
+/// No media paths are requested or opened. Raw JSON is returned internally
+/// only for identity verification and projection by the Aide IA session.
+pub(crate) fn ai_field_search(path:&Path,field:&str,mode:&str,value:&str,after:&str,limit:usize)->Result<(Vec<(String,Value)>,Option<String>),String>{
+    let column=match field{"artist"=>"t.artist","title"=>"t.title","album"=>"t.album","genre"=>r#"json_extract(t.raw,'$."Genre"')"#,_=>return Err("Champ de recherche non autorisé.".into())};
+    if !matches!(mode,"exact"|"contains")||(value.trim().is_empty() && !(mode=="contains" && value.is_empty()))||value.len()>512||value.chars().any(char::is_control)||
+       (mode=="contains"&&!value.is_empty()&&value.chars().count()<2)||!(1..=100).contains(&limit)||after.len()>128{return Err("Critère de recherche invalide.".into())}
+    let db=Db::open(path,1)?;verify_catalog(&db)?;
+    let _budget=db.restrict_assistant();
+    let rc=unsafe{sqlite3_create_function_v2(db.0.as_ptr(),c"wapititune_ai_match".as_ptr(),3,1|0x800|0x80000,ptr::null_mut(),Some(ai_field_match),None,None,None)};
+    if rc!=0{return Err("Moteur de recherche indisponible.".into())}
+    let active=active_clause(&db,"t.track_id")?;
+    let sql=format!("SELECT t.track_id, CASE WHEN length(CAST(t.raw AS BLOB))<=65536 THEN t.raw ELSE NULL END FROM tracks t WHERE t.track_id>? AND ({active}) AND wapititune_ai_match(COALESCE({column},''),?,?)=1 AND ({})='music' ORDER BY t.track_id LIMIT ?",crate::media_categories::sql_expression());
+    let needle=value.to_lowercase();let n=(limit+1).to_string();
+    let mut rows=db.prepare(&sql)?.run(&[after,&needle,mode,&n],2).map_err(|_|"Recherche interrompue ou catalogue invalide.")?;
+    let more=rows.len()>limit;if more{rows.pop();}
+    let next=if more{rows.last().map(|r|r[0].clone())}else{None};
+    let rows=rows.into_iter().map(|r|{
+        if r[0].is_empty()||r[0].len()>128||r[1].is_empty(){return Err("Une métadonnée correspondante dépasse la limite sûre.".into())}
+        let raw:Value=serde_json::from_str(&r[1]).map_err(|_|"Métadonnée invalide.")?;
+        if crate::media_categories::category(&raw).0!="music"{return Err("Catégorie incohérente.".into())}
+        Ok((r[0].clone(),raw))
+    }).collect::<Result<Vec<_>,String>>()?;
+    Ok((rows,next))
+}
+impl Db{
+    fn restrict_assistant(&self)->ReadBudget<'_>{
+        let mut deadline=Box::new(std::time::Instant::now()+std::time::Duration::from_millis(1200));
+        unsafe{
+            sqlite3_limit(self.0.as_ptr(),0,2*1024*1024);
+            sqlite3_progress_handler(self.0.as_ptr(),1000,Some(read_deadline),(&mut *deadline as *mut std::time::Instant).cast());
+        }
+        ReadBudget{db:self,_deadline:deadline}
+    }
+}
+unsafe extern "C" fn ai_field_match(context:*mut c_void,argc:c_int,argv:*mut *mut c_void){
+    let result=std::panic::catch_unwind(||{
+        if argc!=3||argv.is_null(){return Err(())}
+        let value=|i:usize|->Result<&str,()>{
+            let v=unsafe{*argv.add(i)};let p=unsafe{sqlite3_value_text(v)};let len=unsafe{sqlite3_value_bytes(v)};
+            if p.is_null()||!(0..=2*1024*1024).contains(&len){return Err(())}
+            std::str::from_utf8(unsafe{std::slice::from_raw_parts(p,len as usize)}).map_err(|_|())
+        };
+        let hay=value(0)?.to_lowercase();let needle=value(1)?;
+        match value(2)?{"exact"=>Ok(hay==needle),"contains"=>Ok(hay.contains(needle)),_=>Err(())}
+    });
+    match result{Ok(Ok(v))=>unsafe{sqlite3_result_int(context,v as c_int)},_=>unsafe{sqlite3_result_error(context,c"Invalid assistant search metadata".as_ptr(),-1)}}
+}
 /// Capture only ordered occurrence identities in one read-only DB snapshot.
 #[allow(clippy::too_many_arguments)]
 pub fn playback_occurrences(
@@ -3141,8 +3190,11 @@ pub fn artist_detail_scoped(path:&Path,artist:&str,offset:usize,limit:usize,musi
     verify_catalog(&db)?;
     let mut condition=active_clause(&db,"t.track_id")?;
     if music_only{condition.push_str(&format!(" AND ({})='music'",crate::media_categories::sql_expression()));}
-    let groups=db.prepare(&format!("SELECT album,count(*),MIN(track_id) FROM tracks t WHERE artist=? AND {condition} GROUP BY album ORDER BY lower(album)"))?.run(&[artist],3)?;
-    let album_count = groups.len();
+    let grouped=format!("FROM tracks t WHERE artist=? AND {condition} GROUP BY album");
+    let album_count=count_sql(&db,&format!("SELECT COUNT(*) FROM (SELECT album {grouped})"),&[artist.to_owned()])?;
+    // Large artist detail uses its virtual track rows with an album column.
+    // No full album metadata array needs to cross the UI boundary.
+    let groups=if tracks["library_count"].as_u64().unwrap_or(0)>500{vec![]}else{db.prepare(&format!("SELECT album,count(*),MIN(track_id) {grouped} ORDER BY lower(album)"))?.run(&[artist],3)?};
     let albums=groups.into_iter().map(|r|json!({"album":r[0],"count":r[1].parse::<usize>().unwrap_or(0),"representative":r[2]})).collect::<Vec<_>>();
     tracks["artist"] = json!(artist);
     tracks["album_count"] = json!(album_count);

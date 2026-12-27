@@ -38,6 +38,11 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     print(result.stdout,result.stderr)
     assert result.returncode==0,result.returncode
     assert sha(owned)!=initial
+    historical=target/"historical.itl";historical.write_bytes(owned.read_bytes());historical_sha=sha(historical)
+    historical_env=env|{"ROCKDOCK_QT_CAPTURE_MODE":"native-recommendation-readonly","ROCKDOCK_QT_CAPTURE":str(d/"historical.png"),"XDG_CONFIG_HOME":str(d/"historical-config")}
+    read_only=subprocess.run([str(BIN),str(historical)],env=historical_env,capture_output=True,text=True,timeout=35)
+    print(read_only.stdout,read_only.stderr)
+    assert read_only.returncode==0 and sha(historical)==historical_sha and not historical.with_name(".historical.itl.wapititune-edit-owner.json").exists()
     marker=owned.with_name(".owned.itl.wapititune-edit-owner.json")
     assert marker.stat().st_mode&0o777==0o600 and json.loads(marker.read_text())["sha256"]==sha(owned)
     finaldb=d/"after.sqlite";cmd("import-itl-experimental",owned,finaldb)
@@ -47,6 +52,9 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     playlists={p["Name"]:[x["Track ID"] for x in p.get("Playlist Items",[])] for p in final["Playlists"]}
     assert playlists["Old A-B-A"]==[ids["A first"],ids["B second"],ids["A first"]]
     assert playlists["Synthetic reviewed recommendation"]==[ids["A first"],ids["C third"],ids["B second"]]
+    for name,seed in (("Synthetic local recommendation","B second"),("C third","C third")):
+        members=playlists[name]
+        assert members[0]==ids[seed] and len(members)==3 and set(members)==set(ids.values())
     registry=config/"rockdock/native-recording-ids"
     assert registry.stat().st_mode&0o777==0o700
     files=list(registry.glob("*.json"));assert len(files)==1 and files[0].stat().st_mode&0o777==0o600

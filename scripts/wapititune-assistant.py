@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""User-authorized local Wapititune assistant mailbox. No network or library IO."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import struct
+import sys
+
+MAX_REQUEST = 32 * 1024
+MAX_REPLY = 512 * 1024 + 4096
+PREFIX = re.compile(r"wapititune-ai-[a-f0-9]{24}\Z")
+
+def private_runtime():
+    value = os.environ.get("XDG_RUNTIME_DIR")
+    if not value:
+        raise ValueError("No private XDG_RUNTIME_DIR")
+    p = Path(value)
+    m = p.lstat()
+    if not p.is_absolute() or p.resolve(strict=True) != p or not stat.S_ISDIR(m.st_mode) or m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700:
+        raise ValueError("Unsafe XDG_RUNTIME_DIR")
+    return p
+
+def session_path(root, name):
+    p = Path(name)
+    if not p.is_absolute():
+        p = root / p
+    if p.parent != root or not PREFIX.fullmatch(p.name):
+        raise ValueError("Not a Wapititune session in this runtime")
+    m = p.lstat()
+    if not stat.S_ISDIR(m.st_mode) or m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700 or p.resolve(strict=True) != p:
+        raise ValueError("Unsafe local session")
+    return p
+
+def capability(p):
+    d = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        m = os.fstat(d)
+        if m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700:
+            raise ValueError("Unsafe local session")
+        f = os.open("capability", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+        try:
+            m = os.fstat(f)
+            if not stat.S_ISREG(m.st_mode) or m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o600 or m.st_size != 48:
+                raise ValueError("Unsafe capability")
+            token = os.read(f, 49).decode("ascii")
+            if not re.fullmatch(r"[a-f0-9]{48}", token):
+                raise ValueError("Invalid capability")
+            return token
+        finally:
+            os.close(f)
+    finally:
+        os.close(d)
+
+def request(p, payload):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        m = (p / "bridge.sock").lstat()
+        if not stat.S_ISSOCK(m.st_mode) or m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o600:
+            raise ValueError("Unsafe server socket")
+        s.connect(str(p / "bridge.sock"))
+        _, uid, _ = struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        if uid != os.geteuid():
+            raise ValueError("Server belongs to another user")
+        payload["token"] = capability(p)
+        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(encoded) > MAX_REQUEST:
+            raise ValueError("Request too large")
+        s.sendall(encoded + b"\n")
+        with s.makefile("rb") as f:
+            reply = f.readline(MAX_REPLY + 1)
+        if len(reply) > MAX_REPLY or not reply.endswith(b"\n"):
+            raise ValueError("Invalid bounded server reply")
+        data = json.loads(reply)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid server reply")
+        # Explicit allowlist: never display an unexpected capability/token.
+        if "error" in data:
+            raise ValueError("Local server refused the request")
+        if payload["operation"] in ("metadata", "search"):
+            is_search = payload["operation"] == "search"
+            result = data.get("search" if is_search else "metadata")
+            expected = {"version", "session", "tracks", "next_cursor" if is_search else "instruction"}
+            if not isinstance(result, dict) or set(result) != expected:
+                raise ValueError("Unexpected export")
+            rows = result["tracks"]
+            if not isinstance(rows, list) or not (0 if is_search else 1) <= len(rows) <= 100 or any(not isinstance(row, dict) or set(row) != ({"id", "title", "artist", "album", "genre", "duration_ms", "persistent_id", "year", "rating", "play_count"} if is_search else {"id", "title", "artist", "album", "genre", "duration_ms"}) for row in rows):
+                raise ValueError("Unexpected metadata")
+            return result
+        if data.get("accepted") is not True:
+            raise ValueError("Unexpected proposal acknowledgement")
+        return {"accepted": True, "status": "pending_gui_confirmation"}
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    subs = p.add_subparsers(dest="op", required=True)
+    subs.add_parser("list")
+    for op in ("metadata", "search", "propose"):
+        sub = subs.add_parser(op)
+        sub.add_argument("session", help="Exact private session directory displayed in Wapititune")
+    a = p.parse_args()
+    try:
+        root = private_runtime()
+        if a.op == "list":
+            sessions = []
+            for x in root.iterdir():
+                if PREFIX.fullmatch(x.name):
+                    try:
+                        pth = session_path(root, x.name)
+                        if (pth / "bridge.sock").is_socket() and (pth / "capability").is_file():
+                            sessions.append(str(pth))
+                    except (OSError, ValueError):
+                        continue
+            print(json.dumps({"sessions": sorted(sessions)}))
+            return 0
+        path = session_path(root, a.session)
+        payload = {"operation": a.op}
+        if a.op in ("search","propose"):
+            raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
+            if len(raw) > MAX_REQUEST:
+                raise ValueError("Proposal too large")
+            prop = json.loads(raw)
+            if a.op == "search":
+                if not isinstance(prop, dict) or not {"field","match","value","limit"}.issubset(prop) or not set(prop).issubset({"field","match","value","limit","cursor"}):
+                    raise ValueError("Invalid search structure")
+                payload["query"] = prop
+            else:
+                if not isinstance(prop, dict) or set(prop) != {"session", "name", "tracks"}:
+                    raise ValueError("Invalid proposal structure")
+                payload["proposal"] = prop
+        print(json.dumps(request(path, payload), ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, TypeError):
+        # Redact paths, capability, payload and arbitrary remote replies.
+        print("Local Wapititune request refused or authorization unavailable.", file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(main())

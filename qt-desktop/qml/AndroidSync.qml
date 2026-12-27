@@ -16,7 +16,7 @@ ColumnLayout {
     property var selectedTracks:({})
     property var excludedTracks:({})
     property var selectedLists:({})
-    property int offset:0
+    property var trackWindows:({})
     property var trackPage:({})
     property var lists:controller.playlists.length?JSON.parse(controller.playlists):[]
     property var preview:controller.report.length?JSON.parse(controller.report):({})
@@ -85,12 +85,51 @@ ColumnLayout {
             }
         }
     }
-    function reloadTracks(){
-        trackPage=JSON.parse(controller.tracksPage(search.text,offset,JSON.stringify(Object.keys(selectedLists))))
+    function startVirtualSmoke(){androidVirtualSmoke.start()}
+    Timer{id:androidVirtualSmoke;interval:120;repeat:true;property int phase:0;property int ticks:0
+        function fail(msg){stop();page.smokeResult(false,msg)}
+        onTriggered:{
+            if(++ticks>200){fail("Android virtual timeout "+phase);return}
+            if(controller.busy)return
+            if(phase===0){
+                if(Number(page.trackPage.count||0)!==220||page.lists.length!==1)return
+                songSelection.positionViewAtIndex(219,ListView.End);androidWindowTimer.restart();phase=1
+            }else if(phase===1){
+                const item=songSelection.itemAtIndex(219);if(!item||!item.enabled)return
+                if(page.trackAt(219).id!=="220"||Object.keys(page.trackWindows).length>5){fail("last Android window");return}
+                item.click();if(!page.selectedTracks["220"]){fail("last select");return}
+                playlistSelection.itemAtIndex(0).click();phase=2
+            }else if(phase===2){
+                if(!page.trackAt(219))return
+                const item=songSelection.itemAtIndex(219);if(!item||!item.checked){fail("playlist reload selection");return}
+                songSelection.positionViewAtIndex(0,ListView.Beginning);androidWindowTimer.restart();phase=3
+            }else if(phase===3){
+                const item=songSelection.itemAtIndex(0);if(!item||!item.enabled)return
+                if(!item.checked){fail("playlist checkbox missing");return}
+                item.click();if(!page.excludedTracks["1"]||!page.selectedTracks["220"]||Object.keys(page.selectedLists).length!==1||page.destination.length||page.preview.token){fail("selection or no-write gate");return}
+                stop();page.smokeResult(true,"Android continuous rows and stable playlist/exclusion, no destination or transfer PASS")
+            }
+        }
     }
+    function reloadTracks(reset){
+        trackPage=JSON.parse(controller.tracksPage(search.text,0,JSON.stringify(Object.keys(selectedLists))))
+        trackWindows={"0":trackPage.rows||[]}
+        if(reset!==false)songSelection.positionViewAtBeginning()
+        androidWindowTimer.restart()
+    }
+    function trackAt(index){const rows=trackWindows[String(Math.floor(index/100))];return rows?rows[index%100]||null:null}
+    function prefetchTracks(){
+        const count=Number(trackPage.count||0);if(!count||!visible)return
+        const first=Math.floor(Math.max(0,songSelection.contentY-songSelection.originY)/32),last=Math.min(count-1,first+Math.ceil(songSelection.height/32)+2)
+        const lo=Math.max(0,Math.floor(first/100)-1),hi=Math.min(Math.floor((count-1)/100),Math.floor(last/100)+1)
+        let next={}
+        for(let p=lo;p<=hi;p++)next[String(p)]=trackWindows[String(p)]||JSON.parse(controller.tracksPage(search.text,p*100,JSON.stringify(Object.keys(selectedLists)))).rows||[]
+        trackWindows=next
+    }
+    Timer{id:androidWindowTimer;interval:12;onTriggered:page.prefetchTracks()}
     function refreshCatalog(){
         if(!visible||controller.busy||loadedPath===catalogPath)return
-        loadedPath=catalogPath;selectedTracks={};excludedTracks={};selectedLists={};allTracks=false;offset=0
+        loadedPath=catalogPath;selectedTracks={};excludedTracks={};selectedLists={};allTracks=false;trackWindows={}
         controller.loadCatalog(catalogPath)
     }
     function change(){
@@ -132,30 +171,29 @@ ColumnLayout {
             title:"Morceaux";Layout.fillWidth:true;Layout.preferredHeight:320
             ColumnLayout{
                 anchors.fill:parent
-                TextField{id:search;Layout.fillWidth:true;placeholderText:"Rechercher un titre ou artiste…";onTextChanged:{page.offset=0;searchDebounce.restart()}}
+                TextField{id:search;Layout.fillWidth:true;placeholderText:"Rechercher un titre ou artiste…";onTextChanged:searchDebounce.restart()}
                 ListView{
                     id:songSelection
-                    Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:page.trackPage.rows||[]
+                    Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:Number(page.trackPage.count||0)
+                    cacheBuffer:64;onContentYChanged:androidWindowTimer.restart();onHeightChanged:androidWindowTimer.restart()
                     delegate:CheckBox{
-                        required property var modelData
-                        width:ListView.view.width
-                        text:modelData.title+(modelData.artist?" · "+modelData.artist:"")
-                        enabled:!controller.busy
-                        checked:!page.excludedTracks[modelData.id]&&(page.allTracks||modelData.playlist_selected||!!page.selectedTracks[modelData.id])
+                        required property var modelData;required property int index
+                        readonly property var row:page.trackAt(index)||({})
+                        width:ListView.view.width;height:32
+                        text:(row.title||"")+(row.artist?" · "+row.artist:"")
+                        enabled:!!row.id&&!controller.busy
+                        checked:!page.excludedTracks[row.id]&&(page.allTracks||row.playlist_selected||!!page.selectedTracks[row.id])
                         onToggled:{
+                            if(!row.id)return
                             let inc=Object.assign({},page.selectedTracks),exc=Object.assign({},page.excludedTracks)
-                            if(checked){inc[modelData.id]=true;delete exc[modelData.id]}
-                            else{delete inc[modelData.id];exc[modelData.id]=true}
+                            if(checked){inc[row.id]=true;delete exc[row.id]}
+                            else{delete inc[row.id];exc[row.id]=true}
                             page.selectedTracks=inc;page.excludedTracks=exc;page.change()
                         }
                     }
                     ScrollBar.vertical:ScrollBar{}
                 }
-                RowLayout{
-                    Button{text:"‹";enabled:page.offset>0;onClicked:{page.offset-=100;page.reloadTracks()}}
-                    Label{Layout.fillWidth:true;text:(page.trackPage.count?String(page.offset+1)+"–"+Math.min(page.offset+100,page.trackPage.count):"0")+" / "+(page.trackPage.count||0)}
-                    Button{text:"›";enabled:page.offset+100<(page.trackPage.count||0);onClicked:{page.offset+=100;page.reloadTracks()}}
-                }
+                Label{Layout.fillWidth:true;text:(page.trackPage.count||0)+" résultat(s)"}
             }
         }
         GroupBox{
@@ -167,7 +205,7 @@ ColumnLayout {
                     required property var modelData
                     width:ListView.view.width;enabled:!controller.busy
                     text:modelData.title+" ("+modelData.count+")";checked:!!page.selectedLists[modelData.id]
-                    onToggled:{let n=Object.assign({},page.selectedLists);if(checked)n[modelData.id]=true;else delete n[modelData.id];page.selectedLists=n;page.reloadTracks();page.change()}
+                    onToggled:{let n=Object.assign({},page.selectedLists);if(checked)n[modelData.id]=true;else delete n[modelData.id];page.selectedLists=n;page.reloadTracks(false);page.change()}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }

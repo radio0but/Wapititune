@@ -21,3 +21,42 @@ Vérification synthétique : 36 cas déterministes (108 appels CLI bornés), auc
 ### Ouverture refusée : choix sans modification
 
 La fenêtre d'ouverture directe distingue l'en-tête d'une version non vérifiée (la version numérique indiquée dans le fichier est affichée, pas un résultat de déchiffrement), l'en-tête non reconnu/incomplet et la structure non reconnue de la version vérifiée 12.10.11.2. Annuler conserve la bibliothèque déjà ouverte. Le choix explicite « Choisir un XML… » ouvre seulement le sélecteur de l'importeur XML existant ; il ne convertit rien automatiquement. Exporter la bibliothèque depuis iTunes (Fichier → Bibliothèque → Exporter la bibliothèque), en conservant la VM et l'ITL originaux. Les autres erreurs d'accès, de cache ou de mappage gardent leur diagnostic ordinaire. Un import XML reste un catalogue distinct, pas un remplacement natif ni une validation de la synchronisation.
+
+### Chemins relatifs et dossier original distinct
+
+Un chemin relatif brut dans un ITL n'est pas une référence à la racine
+Linux ni au dossier de la nouvelle copie. Sa chaîne originale est conservée
+et il reste non lisible sans association explicite. Dans l'aperçu de migration,
+la règle spéciale « . » désigne le dossier d'origine choisi par la personne
+(p. ex. le dossier iTunes de l'ancien disque, qui contient iTunes Media).
+Elle ne doit jamais désigner automatiquement le nouveau dossier Wapititune.
+Les références relatives simples utilisent des composants exacts (majuscules
+et caractères Unicode conservés ; pour un chemin brut, « %20 » est littéral,
+alors que dans une véritable URI file://, l'échappement est décodé).
+Les chemins traversant « .. », relatifs à un lecteur Windows sans racine,
+ou ambigus restent non associés. Aucune recherche des fichiers perdus ni
+lecture audio. Une association relative doit aboutir à un fichier régulier
+local sans lien symbolique ni différence de taille connue. Le cache format
+v6 reconstruit les anciennes projections erronées au lieu de les réutiliser.
+
+Le nouveau test synthétique ouvre une copie déplacée dans un autre dossier,
+avec deux fichiers portant des accents et pourcentages, et vérifie que la
+règle « . » vise explicitement le dossier original, pas le nouveau dossier.
+Il conserve les chaînes originales, refuse le chemin traversant et un lien
+hors racine, ne publie pas d'index pour la nouvelle association dangereuse,
+et ne modifie aucun fichier source. Un deuxième test sur une bibliothèque
+indépendante générée et déjà compatible vérifie que la copie ITL détenue dans
+un dossier distinct conserve exactement les deux références absolues
+externes et les octets des sources, sans duplication des médias.
+
+Important : la création de copie ITL modifiable actuelle est une adoption
+d'un graphe indépendant compatible avec le constructeur, pas une conversion
+générique d'un ancien fichier Apple. Les associations Windows/UNC/relatives
+restent dans l'index de consultation (les règles doivent être conservées ou
+réappliquées lors d'une ouverture directe par nom). Elles ne réécrivent pas
+les chemins binaires. Une bibliothèque Apple authentique et ancienne doit
+d'abord être lue à partir d'une copie et comparée à son export XML de même
+révision. Une conversion vers un nouveau maître ITL avec nouvelles références
+Linux absolues, préservation explicite des PID, métadonnées, dossiers et
+occurrences et contrôle des champs non représentables reste à valider;
+aucune conversion automatique ou garantie de compatibilité historique.

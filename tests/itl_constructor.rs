@@ -731,3 +731,36 @@ fn verified_aac_book_source_race_and_unsupported_profile_if_supplied(){
     let out=management.join("invalid.itl");
     assert!(scan_to_new_itl(&books,&out,&cancel,|_,_|{}).unwrap_err().contains("catégorie MP4 non musicale"));assert!(!out.exists());
 }
+
+#[test]
+fn editable_copy_in_separate_folder_preserves_absolute_external_media(){
+    use rockdock::{itl,media_map::Rule,catalog,itl_constructor::create_native_editable_copy};
+    let d=TestDir::new();let source_dir=d.path().join("original library");let new_dir=d.path().join("Wapititune");let media=d.path().join("iTunes Media");
+    for p in [&source_dir,&new_dir,&media]{std::fs::create_dir(p).unwrap();}
+    let source=source_dir.join("old.itl");let copy=new_dir.join("new.itl");
+    let f=media.join("Été 100%.mp3");let g=media.join("B.flac");
+    std::fs::write(&f,[0u8;123]).unwrap();std::fs::write(&g,[0u8;456]).unwrap();
+    let mut spec=candidate();
+    for (t,p) in spec.tracks.iter_mut().zip([&f,&g]){
+        t.native_path=p.to_str().unwrap().to_owned();
+        let mut uri=String::from("file://localhost");
+        use std::fmt::Write;
+        for b in t.native_path.bytes(){if b.is_ascii_alphanumeric()||b"/-_.~".contains(&b){uri.push(b as char)}else{write!(&mut uri,"%{b:02X}").unwrap()}}
+        t.location=uri;
+    }
+    write_new_candidate(&spec,&source).unwrap();
+    let before=std::fs::read(&source).unwrap();
+    create_native_editable_copy(&source,&copy).unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(),before);
+    let index=itl::direct_index(&copy,&d.path().join("cache"),&[] as &[Rule],&AtomicBool::new(false)).unwrap();
+    assert_eq!(index["native_editable"],true);
+    let idx=std::path::Path::new(index["catalog"].as_str().unwrap());
+    let projection=itl::import_experimental(&copy).unwrap();
+    for (id,row) in projection["Tracks"].as_object().unwrap(){
+        let wanted=if row["Name"]=="Piste fictive é"{&f}else{&g};
+        assert_eq!(&catalog::decode_local_file_uri(&catalog::media_uri(idx,id).unwrap()).unwrap(),wanted);
+    }
+    assert_eq!(std::fs::read(&source).unwrap(),before);
+    assert_eq!(std::fs::read(&f).unwrap(),vec![0u8;123]);assert_eq!(std::fs::read(&g).unwrap(),vec![0u8;456]);
+    assert_eq!(std::fs::read_dir(&media).unwrap().count(),2);
+}

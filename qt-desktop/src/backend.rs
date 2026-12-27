@@ -75,6 +75,9 @@ pub mod qobject {
         #[qproperty(bool, can_import_bridge, cxx_name = "canImportBridge")]
         #[qproperty(bool, can_previous, cxx_name = "canPrevious")]
         #[qproperty(i32, page_index, cxx_name="pageIndex")]
+        #[qproperty(i32, facet_count, cxx_name="facetCount")]
+        #[qproperty(i32, track_count, cxx_name="trackCount")]
+        #[qproperty(i32, browse_epoch, cxx_name="browseEpoch")]
         #[qproperty(i32, page_count, cxx_name="pageCount")]
         #[qproperty(bool, can_next, cxx_name = "canNext")]
         #[qproperty(QString, smoke_capture, cxx_name = "smokeCapture")]
@@ -225,6 +228,15 @@ pub mod qobject {
         #[cxx_name="goToPage"]
         fn go_to_page(self:Pin<&mut Self>,index:i32);
         #[qinvokable]
+        #[cxx_name="trackWindow"]
+        fn track_window(self:Pin<&mut Self>,offset:i32)->QString;
+        #[qinvokable]
+        #[cxx_name="facetWindow"]
+        fn facet_window(self:Pin<&mut Self>,offset:i32)->QString;
+        #[qinvokable]
+        #[cxx_name="artistWindow"]
+        fn artist_window(self:Pin<&mut Self>,artist:&QString,offset:i32)->QString;
+        #[qinvokable]
         fn previous(self: Pin<&mut Self>);
         #[qinvokable]
         fn next(self: Pin<&mut Self>);
@@ -283,6 +295,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="previewImportPage"]
         fn preview_import_page(self:Pin<&mut Self>,kind:&QString,key:&QString,secondary:&QString,offset:i32);
+        #[qinvokable]
+        #[cxx_name="previewImportWindow"]
+        fn preview_import_window(&self,offset:i32)->QString;
         #[qinvokable]
         #[cxx_name="previewImportUri"]
         fn preview_import_uri(self:Pin<&mut Self>,id:&QString)->QString;
@@ -571,6 +586,40 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="createSelectionPlaylist"]
         fn create_selection_playlist(self:Pin<&mut Self>,name:&QString,ids:&QString,expected_catalog:&QString,expected_ordinal:i32,expected_revision:&QString)->bool;
+
+        #[qinvokable]
+        #[cxx_name="aiHelpSmokeAllowed"]
+        fn ai_help_smoke_allowed(&self)->bool;
+        #[qinvokable]
+        #[cxx_name="aiHelpEnable"]
+        fn ai_help_enable(self:Pin<&mut Self>,enabled:bool);
+        #[qinvokable]
+        #[cxx_name="aiHelpExport"]
+        fn ai_help_export(self:Pin<&mut Self>,ids:&QString)->QString;
+        #[qinvokable]
+        #[cxx_name="aiHelpReview"]
+        fn ai_help_review(self:Pin<&mut Self>,input:&QString)->QString;
+        #[qinvokable]
+        #[cxx_name="aiHelpApply"]
+        fn ai_help_apply(self:Pin<&mut Self>,confirmed:bool)->bool;
+        #[qinvokable]
+        #[cxx_name="aiBridgeSmokeSwitch"]
+        fn ai_bridge_smoke_switch(self:Pin<&mut Self>,restore:bool)->bool;
+        #[qinvokable]
+        #[cxx_name="aiBridgeStart"]
+        fn ai_bridge_start(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="aiBridgeStartCatalog"]
+        fn ai_bridge_start_catalog(self:Pin<&mut Self>,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="aiBridgePoll"]
+        fn ai_bridge_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="aiBridgeRevoke"]
+        fn ai_bridge_revoke(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="aiHelpCancel"]
+        fn ai_help_cancel(self:Pin<&mut Self>);
 
         #[qinvokable]
         #[cxx_name="saveSmartPlaylist"]
@@ -867,6 +916,10 @@ pub struct Controller {
     recommendation_report:QString,
     native_static_review:QString,
     recording_candidates:QString,
+    ai_help_enabled:bool,
+    ai_help_session:Option<rockdock::ai_help::Session>,
+    ai_help_snapshot:Option<Value>,
+    ai_bridge:Option<rockdock::local_assistant::LocalBridge>,
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
     sort_descending:bool,
@@ -905,6 +958,9 @@ pub struct Controller {
     can_next: bool,
     page_index:i32,
     page_count:i32,
+    facet_count:i32,
+    track_count:i32,
+    browse_epoch:i32,
     smoke_capture: QString,
     smoke_playback: bool,
     smoke_playlist: bool,
@@ -1134,14 +1190,13 @@ impl qobject::LibraryController {
                     self.as_mut().set_facet_rows(q(&v["rows"].to_string()));
                     self.as_mut().set_playlist_revision(q(""));
                     self.as_mut().set_rows(q("[]"));
+                    self.as_mut().set_track_count(0);self.as_mut().set_facet_count(count.min(i32::MAX as usize) as i32);
                     self.as_mut().set_page_index((offset/PAGE) as i32);self.as_mut().set_page_count(count.div_ceil(PAGE).max(1).min(i32::MAX as usize) as i32);
                     self.as_mut().set_can_previous(offset > 0);
                     self.as_mut()
                         .set_can_next(rows == PAGE && offset + PAGE < count);
-                    self.as_mut().set_status(q(&format!(
-                        "{count} éléments · page {} · {rows} affiché(s)",
-                        offset / PAGE + 1
-                    )));
+                    self.as_mut().set_status(q(&format!("{count} éléments · sources protégées")));
+                    let epoch=self.browse_epoch().wrapping_add(1);self.as_mut().set_browse_epoch(epoch);
                 }
                 Err(e) => self.as_mut().set_status(q(&e)),
             }
@@ -1156,14 +1211,13 @@ impl qobject::LibraryController {
                 let count = v["library_count"].as_u64().unwrap_or(0) as usize;
                 self.as_mut().set_playlist_revision(q(&v["playlist_revision"].as_u64().map(|n|n.to_string()).unwrap_or_default()));
                 self.as_mut().set_rows(q(&v["rows"].to_string()));
+                self.as_mut().set_track_count(count.min(i32::MAX as usize) as i32);self.as_mut().set_facet_count(0);
                 self.as_mut().set_page_index((offset/PAGE) as i32);self.as_mut().set_page_count(count.div_ceil(PAGE).max(1).min(i32::MAX as usize) as i32);
                 self.as_mut().set_can_previous(offset > 0);
                 self.as_mut()
                     .set_can_next(rows == PAGE && offset + PAGE < count);
-                self.as_mut().set_status(q(&format!(
-                    "{count} morceau(x) · page {} · {rows} affiché(s) · sources protégées",
-                    offset / PAGE + 1
-                )));
+                self.as_mut().set_status(q(&format!("{count} morceau(x) · sources protégées")));
+                let epoch=self.browse_epoch().wrapping_add(1);self.as_mut().set_browse_epoch(epoch);
             }
             Err(e) => self.as_mut().set_status(q(&e)),
         }
@@ -1171,6 +1225,7 @@ impl qobject::LibraryController {
     pub fn open_catalog(self:Pin<&mut Self>,path:&QString){self.open_catalog_impl(path,false)}
     fn open_catalog_impl(mut self: Pin<&mut Self>, path: &QString, verified_direct:bool) {
         if *self.busy(){return}
+        self.as_mut().ai_help_cancel();
         let candidate=local_path(path);
         if candidate.is_dir()||candidate.extension().is_some_and(|e|e.eq_ignore_ascii_case("itl"))||candidate.file_name().is_some_and(|e|e=="iTunes Library"){
             self.as_mut().open_itl_direct(path,&q(""),&q(""));
@@ -1211,6 +1266,7 @@ impl qobject::LibraryController {
                 rust.get_mut().path = Some(path.clone());
                 let rust = self.as_mut().rust_mut().get_mut();
                 rust.offset = 0;
+                rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
                 rust.playback_scope=None;rust.shuffle_cycle=None;
                 rust.ordinal = None;
                 rust.query.clear();
@@ -1426,6 +1482,27 @@ impl qobject::LibraryController {
         self.as_mut().set_selected_playlist(false);self.as_mut().set_selected_ordinal(-1);self.as_mut().set_local_editable(false);
         self.as_mut().request_playlist_summary();self.refresh();
     }
+    /// A bounded metadata-only row window, for the current browse scope.
+    /// Never changes navigation, selection, or the captured playback scope.
+    pub fn track_window(self:Pin<&mut Self>,offset:i32)->QString {
+        if offset<0||offset as usize%PAGE!=0||offset>=*self.track_count(){return q("[]")}
+        let r=self.rust();let Some(path)=r.path.as_ref()else{return q("[]")};
+        let key=r.sort_key.to_string();
+        let result=rockdock::catalog::sorted_tracks(path,r.ordinal,r.facet_filter.as_ref().map(|(k,v,s)|(k.as_str(),v.as_str(),s.as_str())),r.media_category.to_string()=="recent",&r.column_filter,if key.is_empty(){"default"}else{&key},r.sort_descending,PAGE,offset as usize,&r.query);
+        match result {Ok(v)=>q(&v["rows"].to_string()),Err(_)=>q("[]")}
+    }
+    pub fn facet_window(self:Pin<&mut Self>,offset:i32)->QString {
+        if offset<0||offset as usize%PAGE!=0||offset>=*self.facet_count(){return q("[]")}
+        let r=self.rust();let Some(path)=r.path.as_ref()else{return q("[]")};
+        let kind=r.media_category.to_string();
+        if !matches!(kind.as_str(),"artists"|"albums"|"genres"|"composers")||r.facet_filter.is_some(){return q("[]")}
+        match rockdock::catalog::facets(path,&format!("music-{kind}"),PAGE,offset as usize,&r.query){Ok(v)=>q(&v["rows"].to_string()),Err(_)=>q("[]")}
+    }
+    pub fn artist_window(self:Pin<&mut Self>,artist:&QString,offset:i32)->QString {
+        if offset<0||offset as usize%PAGE!=0||self.media_category().to_string()!="artists"{return q("[]")}
+        let r=self.rust();let Some(path)=r.path.as_ref()else{return q("[]")};
+        match rockdock::catalog::sorted_tracks(path,None,Some(("music-artists",&artist.to_string(),"")),false,&Default::default(),"default",false,PAGE,offset as usize,""){Ok(v)=>q(&v["rows"].to_string()),Err(_)=>q("[]")}
+    }
     pub fn go_to_page(mut self:Pin<&mut Self>,index:i32){
         if index<0||index>=*self.page_count(){return}
         self.as_mut().rust_mut().get_mut().offset=(index as usize).saturating_mul(PAGE);
@@ -1475,11 +1552,11 @@ impl qobject::LibraryController {
         let r=self.rust();
         let Some(path)=r.path.clone() else{return q("{}")};
         let scope=if artist_mode {
-            PlaybackScope {path,ordinal:None,facet:Some(("music-artists".into(),artist.to_string(),"".into())),recent:false,filters:Default::default(),sort:"default".into(),descending:false,query:String::new(),limit:500}
+            PlaybackScope {path,ordinal:None,facet:Some(("music-artists".into(),artist.to_string(),"".into())),recent:false,filters:Default::default(),sort:"default".into(),descending:false,query:String::new(),limit:if serde_json::from_str::<Value>(&self.artist_detail().to_string()).ok().and_then(|v|v["library_count"].as_u64()).unwrap_or(0)>500{PAGE}else{500}}
         }else{
             PlaybackScope{path,ordinal:r.ordinal,facet:r.facet_filter.clone(),recent:r.media_category.to_string()=="recent",filters:r.column_filter.clone(),sort:r.sort_key.to_string(),descending:r.sort_descending,query:r.query.clone(),limit:PAGE}
         };
-        let offset=if artist_mode{artist_offset.max(0) as usize}else{r.offset};
+        let offset=if artist_mode{artist_offset.max(0) as usize}else if artist_offset>=0{artist_offset as usize}else{r.offset};
         let result=serde_json::json!({"offset":offset,"limit":scope.limit});
         self.as_mut().rust_mut().get_mut().playback_scope=Some(scope);
         q(&result.to_string())
@@ -1920,6 +1997,12 @@ impl qobject::LibraryController {
         let kind=kind.to_string();if !matches!(kind.as_str(),"tracks"|"artists"|"albums"|"artist-tracks"|"album-tracks"){return}
         self.as_mut().rust_mut().get_mut().preview_filter=(kind,key.to_string(),secondary.to_string(),offset.max(0) as usize);
         self.as_mut().refresh_import_preview();
+    }
+    pub fn preview_import_window(&self,offset:i32)->QString{
+        if !*self.import_preview_active()||offset<0||offset as usize%PAGE!=0{return q("{}")}
+        let Some(index)=self.rust().preview_index.as_ref()else{return q("{}")};
+        let (kind,key,secondary,_)=&self.rust().preview_filter;
+        match index.page(kind,key,secondary,offset as usize){Ok(v)=>q(&v.to_string()),Err(_)=>q("{}")}
     }
     pub fn preview_import_uri(mut self:Pin<&mut Self>,id:&QString)->QString{
         if !*self.import_preview_active(){return q("")}
@@ -3122,6 +3205,119 @@ impl qobject::LibraryController {
             Err(e)=>{self.as_mut().set_status(q(&e));false}
         }
     }
+    pub fn ai_help_smoke_allowed(&self)->bool{
+        let Some(target)=crate::smoke_device_fixture::target("ai-help","ai-target").or_else(||crate::smoke_device_fixture::target("ai-help-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("ai-catalog-bridge","ai-target"))else{return false};
+        let Some(root)=target.parent()else{return false};
+        let Some(path)=self.rust().path.as_ref()else{return false};
+        if self.smoke_capture_mode().to_string()=="ai-catalog-bridge"&&path==&root.join("catalog.sqlite"){
+            let Ok(page)=rockdock::catalog::page(path,1,0,"")else{return false};
+            return page["library_count"].as_u64()==Some(40000)&&rockdock::catalog::track_metadata(path,"1").is_ok_and(|r|r["Name"]=="Synthetic catalogue item 00001"&&r["Artist"]=="Étoile Fiction")&&
+                rockdock::catalog::track_metadata(path,"40000").is_ok_and(|r|r["Name"]=="Synthetic catalogue item 40000");
+        }
+        let Ok(meta)=rockdock::catalog::library_metadata(path)else{return false};
+        let source=meta["Wapititune Direct ITL Source"].as_str().map(PathBuf::from);
+        if source.as_ref()!=Some(&target.join("owned.itl"))&&source.as_ref()!=Some(&target.join("historical.itl")){return false}
+        let Ok(page)=rockdock::catalog::page(path,4,0,"")else{return false};
+        let Some(rows)=page["rows"].as_array().filter(|v|v.len()==3)else{return false};
+        let mut paths=std::collections::BTreeSet::new();
+        for row in rows{
+            let Some(id)=row["track_id"].as_str()else{return false};
+            let Ok(raw)=rockdock::catalog::track_metadata(path,id)else{return false};
+            let Some(uri)=raw["Location"].as_str()else{return false};
+            let Ok(p)=rockdock::catalog::decode_local_file_uri(uri)else{return false};
+            paths.insert(p);
+        }
+        paths==["a.wav","b.wav","c.wav"].iter().map(|name|root.join("source").join(name)).collect()
+    }
+    pub fn ai_help_enable(mut self:Pin<&mut Self>,enabled:bool){
+        let rust=self.as_mut().rust_mut().get_mut();
+        rust.ai_help_enabled=enabled;rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+    }
+    pub fn ai_help_cancel(mut self:Pin<&mut Self>){
+        let rust=self.as_mut().rust_mut().get_mut();
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+    }
+    pub fn ai_bridge_smoke_switch(mut self:Pin<&mut Self>,restore:bool)->bool{
+        let Some(target)=crate::smoke_device_fixture::target("ai-help-bridge","ai-target")else{return false};
+        let Some(root)=target.parent()else{return false};
+        if !restore&&!self.ai_help_smoke_allowed(){return false}
+        let path=if restore{target.join("owned.itl")}else{root.join("other.sqlite")};
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()){return false}
+        self.as_mut().open_catalog(&q(&path.to_string_lossy()));true
+    }
+    pub fn ai_bridge_revoke(mut self:Pin<&mut Self>){self.as_mut().ai_help_cancel();}
+    pub fn ai_bridge_start(mut self:Pin<&mut Self>)->QString{
+        let result=(||{
+            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".to_owned())}
+            if self.rust().ai_bridge.is_some(){return Err("Révoquez la session avant de recommencer.".into())}
+            if self.rust().ai_help_session.is_none(){return Err("Préparez d'abord une sélection.".into())}
+            let export=self.rust().ai_help_snapshot.clone().ok_or("Préparez d'abord une sélection.")?;
+            let bridge=rockdock::local_assistant::LocalBridge::start(export)?;
+            let response=serde_json::json!({"directory":bridge.directory().to_string_lossy(),"expires_seconds":300});
+            self.as_mut().rust_mut().get_mut().ai_bridge=Some(bridge);
+            Ok::<Value,String>(response)
+        })();
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn ai_bridge_start_catalog(mut self:Pin<&mut Self>,confirmed:bool)->QString{
+        let result=(||{
+            if !confirmed||!self.rust().ai_help_enabled||*self.busy(){return Err("Autorisation catalogue explicite requise.".to_owned())}
+            if self.rust().ai_bridge.is_some(){return Err("Révoquez la session avant de recommencer.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
+            self.as_mut().ai_help_cancel();
+            let bridge=rockdock::local_assistant::LocalBridge::start_catalog(&path)?;
+            let response=serde_json::json!({"directory":bridge.directory().to_string_lossy(),"expires_seconds":300,"scope":"catalog"});
+            self.as_mut().rust_mut().get_mut().ai_bridge=Some(bridge);
+            Ok::<Value,String>(response)
+        })();
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn ai_bridge_poll(mut self:Pin<&mut Self>)->QString{
+        if !self.rust().ai_help_enabled{return q("{\"active\":false}")}
+        if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){
+            self.as_mut().ai_help_cancel();return q("{\"active\":false}")
+        }
+        let Some(b)=self.rust().ai_bridge.as_ref()else{return q("{\"active\":false}")};
+        let received=b.take_proposal();
+        let proposal=received.map(|r|{
+            if let Some(scope)=r.scope{self.as_mut().rust_mut().get_mut().ai_help_session=Some(scope);}
+            r.json
+        });
+        q(&serde_json::json!({"active":true,"proposal":proposal}).to_string())
+    }
+    pub fn ai_help_export(mut self:Pin<&mut Self>,ids:&QString)->QString{
+        self.as_mut().ai_help_cancel();
+        let result=(||{
+            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
+            let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|_|"Sélection invalide.")?;
+            let (session,export)=rockdock::ai_help::Session::create(&path,&ids)?;
+            let rust=self.as_mut().rust_mut().get_mut();rust.ai_help_session=Some(session);rust.ai_help_snapshot=Some(export.clone());
+            Ok::<Value,String>(export)
+        })();
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn ai_help_review(mut self:Pin<&mut Self>,input:&QString)->QString{
+        let result=(||{
+            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
+            self.as_mut().rust_mut().get_mut().ai_help_session.as_mut().ok_or("Aucune session active.")?.review(&path,&input.to_string())
+        })();
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn ai_help_apply(mut self:Pin<&mut Self>,confirmed:bool)->bool{
+        let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;let session=rust.ai_help_session.take();
+        let result=(||{
+            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
+            session.ok_or("Aucune session active.")?.consume(&path,confirmed)
+        })();
+        let (name,ids)=match result{Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let catalog=self.catalog().clone();let ordinal=*self.selected_ordinal();let revision=self.playlist_revision().clone();
+        self.create_selection_playlist(&q(&name),&q(&serde_json::to_string(&ids).unwrap_or_default()),&catalog,ordinal,&revision)
+    }
+
     pub fn create_selection_playlist(mut self:Pin<&mut Self>,name:&QString,ids:&QString,expected_catalog:&QString,expected_ordinal:i32,expected_revision:&QString)->bool{
         if *self.busy(){return false}
         if *self.direct_readonly()&&!*self.native_editable(){self.as_mut().set_status(q("Bibliothèque historique en lecture seule. Créez une copie ITL détenue par Wapititune."));return false}

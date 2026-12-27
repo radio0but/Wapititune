@@ -21,18 +21,23 @@ with tempfile.TemporaryDirectory(prefix="wapititune-qt-progressive-") as td:
         (music/f"{i:03}.mp3").write_bytes(b"synthetic invalid MP3")
     for i in range(200,220):
         fixture(music/f"{i:03}.wav",f"Track {i}","Fictional","Synthetic",2001,i)
-    for cancel in (True,False):
-        dest=management/f"test-{cancel}.itl"
+    long_music=d/"long-music";long_music.mkdir()
+    (long_music/"cover.png").write_bytes(png())
+    for i in range(150):fixture(long_music/f"{i:04}.wav",f"Long track {i:03}","Fictional","Synthetic",2001,i+1)
+    for i in range(150,350):(long_music/f"{i:04}.mp3").write_bytes(b"synthetic invalid MP3")
+    for cancel,continuous in ((True,False),(False,False),(True,True)):
+        dest=management/f"test-{cancel}-{continuous}.itl"
         env=os.environ|{"QT_QPA_PLATFORM":"offscreen","QT_QUICK_BACKEND":"software","QT_QUICK_CONTROLS_STYLE":"Fusion",
-            "XDG_CONFIG_HOME":str(d/f"config-{cancel}"),"XDG_CACHE_HOME":str(d/f"cache-{cancel}"),
-            "ROCKDOCK_QT_CAPTURE_MODE":"progressive-import","ROCKDOCK_QT_CAPTURE":str(d/f"capture-{cancel}.png"),
-            "ROCKDOCK_QT_FOLDER_CHOICE":json.dumps(dict(source=str(music),dest=str(dest),cancel=cancel))}
+            "XDG_CONFIG_HOME":str(d/f"config-{cancel}-{continuous}"),"XDG_CACHE_HOME":str(d/f"cache-{cancel}-{continuous}"),
+            "ROCKDOCK_QT_CAPTURE_MODE":"progressive-import","ROCKDOCK_QT_CAPTURE":str(d/f"capture-{cancel}-{continuous}.png"),
+            "ROCKDOCK_QT_FOLDER_CHOICE":json.dumps(dict(source=str(long_music if continuous else music),dest=str(dest),cancel=cancel,continuous=continuous))}
         result=subprocess.run([str(BIN),str(prior)],env=env,capture_output=True,text=True,timeout=60)
         print(result.stdout,result.stderr)
         assert result.returncode==0,result.returncode
         assert "PROGRESSIVE_FIRST_ROW_MS" in result.stderr
         assert "PROGRESSIVE_ALBUM_ART_PLAYING_MS" in result.stderr
         assert "PROGRESSIVE_DONE_MS" in result.stderr
+        if continuous: assert "PROGRESSIVE_CONTINUOUS_OK" in result.stderr
         assert dest.exists()!=cancel
         assert hashlib.sha256(prior.read_bytes()).hexdigest()==before
     print("Offscreen Qt preview: first playable and album/art before final, explicit muted playback, cancel and commit; prior catalog unchanged.")

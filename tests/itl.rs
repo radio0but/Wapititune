@@ -576,3 +576,42 @@ fn direct_open_diagnostic_distinguishes_version_structure_and_io(){
     assert!(matches!(itl::direct_index_diagnostic(&d.join("absent.itl"),&d.join("missing-cache"),&[],&cancel),Err(DirectOpenError::Other(_))));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn relative_itl_requires_explicit_original_folder_and_preserves_reference(){
+    use rockdock::{itl,catalog,media_map::{Rule,PathMap}};
+    use std::{path::Path,sync::atomic::AtomicBool};
+    let d=std::env::temp_dir().join(format!("wapititune-relative-origin-{}",std::process::id()));
+    fs::create_dir(&d).unwrap();
+    let original=d.join("old iTunes");let new=d.join("Wapititune");fs::create_dir(&original).unwrap();fs::create_dir(&new).unwrap();
+    let rel="iTunes Media/Artiste/Été 100%.wav";
+    let win="D:/Music/Été%20.wav";
+    let data=fixture_1210_paths(&[rel,win,"../outside.wav"]);
+    let source=original.join("iTunes Library.itl");fs::write(&source,&data).unwrap();
+    let relocated=new.join("copied.itl");fs::write(&relocated,&data).unwrap();
+    let cache=d.join("cache");let cancel=AtomicBool::new(false);
+    let base=itl::direct_index(&relocated,&cache,&[],&cancel).unwrap();
+    let idx=Path::new(base["catalog"].as_str().unwrap());
+    let row=catalog::track_metadata(idx,"42").unwrap();
+    assert_eq!(row["RockDock Original Location"],rel);assert_eq!(row["Location"],rel);
+    assert!(catalog::media_uri(idx,"42").is_err());
+    let media=original.join(rel);fs::create_dir_all(media.parent().unwrap()).unwrap();fs::write(&media,[]).unwrap();
+    let wrong=new.join(rel);fs::create_dir_all(wrong.parent().unwrap()).unwrap();fs::write(&wrong,[]).unwrap();
+    let disk=d.join("external");fs::create_dir(&disk).unwrap();let win_file=disk.join("Été%20.wav");fs::write(&win_file,[]).unwrap();
+    let rules=vec![Rule{source:".".into(),destination:original.clone()},Rule{source:"D:/Music".into(),destination:disk.clone()}];
+    let review=itl::historical_mapping_preview(idx,&rules,&cancel,|_,_|{}).unwrap();
+    assert_eq!(review["groups"]["."],1);assert_eq!(review["eligible"],2);assert_eq!(review["can_apply"],true);
+    let got=itl::historical_mapping_open(idx,&cache,&rules,review["token"].as_str().unwrap(),&cancel,|_,_|{}).unwrap();
+    let mapped=Path::new(got["catalog"].as_str().unwrap());
+    assert_eq!(catalog::decode_local_file_uri(catalog::track_metadata(mapped,"42").unwrap()["Location"].as_str().unwrap()).unwrap(),media);
+    assert_eq!(catalog::decode_local_file_uri(catalog::track_metadata(mapped,"43").unwrap()["Location"].as_str().unwrap()).unwrap(),win_file);
+    assert!(catalog::media_uri(mapped,"44").is_err());
+    assert!(PathMap::new("D:Music",&original).is_err());
+    assert!(PathMap::new("iTunes Media",&original).is_err());
+    // Direct association must not follow a symlink outside explicit origin.
+    let outside=d.join("outside.wav");fs::write(&outside,[]).unwrap();fs::remove_file(&media).unwrap();std::os::unix::fs::symlink(&outside,&media).unwrap();
+    let fresh=d.join("fresh-cache");
+    assert!(itl::direct_index(&relocated,&fresh,&rules,&cancel).is_err());
+    assert_eq!(fs::read(&source).unwrap(),data);assert_eq!(fs::read(&relocated).unwrap(),data);
+    fs::remove_dir_all(d).unwrap();
+}

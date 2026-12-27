@@ -122,3 +122,9 @@ pub mod cd_rip_execute;
 
 pub mod native_recording_ids;
 pub mod cd_musicbrainz;
+
+pub mod ai_help;
+
+pub mod siwc_protocol;
+
+pub mod local_assistant;

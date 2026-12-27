@@ -14,6 +14,7 @@ enum Kind {
     Windows,
     Unc,
     Posix,
+    Relative,
 }
 fn decode_percent(value: &str) -> Result<String, String> {
     let bytes = value.as_bytes();
@@ -70,7 +71,15 @@ fn logical(raw: &str) -> Result<(Kind, Vec<String>), String> {
     } else if s.starts_with('/') {
         Kind::Posix
     } else {
-        return Err("Legacy source path is not absolute".into());
+        // A raw relative ITL reference has no prevailing Linux path. Only
+        // an explicitly supplied "." origin-root rule may associate it.
+        // Drive-relative, root-relative Windows and URI-like strings are
+        // deliberately not guessed. Literal percent bytes in raw paths
+        // remain literal (only file URIs are percent-decoded above).
+        if raw.starts_with("file:")||s.is_empty()||s.starts_with('\\')||s.contains(':'){return Err("Unresolved legacy source path".into())}
+        s=s.replace('\\',"/");
+        if let Some(rest)=s.strip_prefix("./"){s=rest.to_owned();}
+        Kind::Relative
     };
     let parts = s
         .split('/')
@@ -83,6 +92,7 @@ fn logical(raw: &str) -> Result<(Kind, Vec<String>), String> {
     {
         return Err("Unsafe path component".into());
     }
+    if kind==Kind::Relative&&parts.is_empty(){return Err("Empty relative source path".into())}
     if kind==Kind::Unc&&parts.len()<2{return Err("Incomplete UNC path".into())}
     Ok((kind, parts))
 }
@@ -90,7 +100,7 @@ fn logical(raw: &str) -> Result<(Kind, Vec<String>), String> {
 pub fn equivalent_source_paths(a:&str,b:&str)->bool{
     if a==b{return true}
     let (Ok((ak,av)),Ok((bk,bv)))=(logical(a),logical(b))else{return false};
-    ak==bk&&av.len()==bv.len()&&av.iter().zip(&bv).all(|(x,y)|if ak==Kind::Posix{x==y}else{x.to_lowercase()==y.to_lowercase()})
+    ak==bk&&av.len()==bv.len()&&av.iter().zip(&bv).all(|(x,y)|if matches!(ak,Kind::Posix|Kind::Relative){x==y}else{x.to_lowercase()==y.to_lowercase()})
 }
 #[derive(Clone,Debug)]
 pub struct PathMap {
@@ -107,7 +117,7 @@ impl PathMap {
         {
             return Err("Destination must be an absolute Linux path without '..'".into());
         }
-        let (kind, source) = logical(source)?;
+        let (kind, source) = if source=="."{(Kind::Relative,vec![])}else{let (kind,parts)=logical(source)?;if kind==Kind::Relative{return Err("Use \".\" for an explicit original relative-library root".into())} (kind,parts)};
         Ok(Self {
             kind,
             source,
@@ -119,7 +129,7 @@ impl PathMap {
             return None;
         }
         let equal = self.source.iter().zip(parts).all(|(a, b)| {
-            if kind == Kind::Posix {
+            if matches!(kind,Kind::Posix|Kind::Relative) {
                 a == b
             } else {
                 a.to_lowercase() == b.to_lowercase()
@@ -169,7 +179,14 @@ pub fn apply(library: &mut Value, maps: &[PathMap]) -> Result<usize, String> {
         let Some(raw)=record.get("RockDock Original Location").or_else(||record.get("Location")).and_then(Value::as_str)else{continue};
         let Ok((kind,parts))=logical(raw)else{continue};
         match best_match(maps,kind,&parts){
-            Match::Unique(path)=>changes.push((id.clone(),raw.to_owned(),uri(&path))),
+            Match::Unique(path)=>{
+                let target=uri(&path);
+                if kind==Kind::Relative{
+                    let size=record["Size"].as_u64().filter(|v|*v>0);
+                    if reference_status(&target,size)!="exists"{return Err(format!("Relative origin association is missing, nonregular, symlinked or size-mismatched for track {id}; no locations changed"))}
+                }
+                changes.push((id.clone(),raw.to_owned(),target))
+            },
             Match::Ambiguous(_)=>return Err(format!("Ambiguous equal-length source rules for track {id}; no locations changed")),
             Match::None=>{},
         }
@@ -206,7 +223,7 @@ fn probe(path:&Path)->(&'static str,Option<StatFingerprint>){
     ("exists",Some(StatFingerprint{dev:md.dev(),ino:md.ino(),size:md.size(),mtime:md.mtime(),mtime_ns:md.mtime_nsec(),ctime:md.ctime(),ctime_ns:md.ctime_nsec()}))
 }
 fn logical_key(kind:Kind,parts:&[String])->String{
-    format!("{kind:?}:{}",if kind==Kind::Posix{parts.join("/")}else{parts.iter().map(|v|v.to_lowercase()).collect::<Vec<_>>().join("/")})
+    format!("{kind:?}:{}",if matches!(kind,Kind::Posix|Kind::Relative){parts.join("/")}else{parts.iter().map(|v|v.to_lowercase()).collect::<Vec<_>>().join("/")})
 }
 /// Compare exact decoded reference paths, never bytes or physical identity.
 pub(crate) fn reference_key(raw:&str)->Option<String>{let(kind,parts)=logical(raw).ok()?;Some(logical_key(kind,&parts))}
@@ -237,13 +254,14 @@ pub(crate) fn reference_status(raw:&str,expected:Option<u64>)->&'static str{
     if expected.is_some_and(|size|u64::try_from(stat.st_size).ok()!=Some(size)){"size_mismatch"}else{"exists"}
 }
 fn display_source(kind:Kind,parts:&[String])->String{
-    match kind{Kind::Windows=>parts.join("/"),Kind::Unc=>format!("//{}",parts.join("/")),Kind::Posix=>format!("/{}",parts.join("/"))}
+    match kind{Kind::Windows=>parts.join("/"),Kind::Unc=>format!("//{}",parts.join("/")),Kind::Posix=>format!("/{}",parts.join("/")),Kind::Relative=>parts.join("/")}
 }
 fn group_prefix(kind:Kind,parts:&[String])->String{
     match kind{
         Kind::Windows=>format!("{}/",parts.first().map(|s|s.to_ascii_uppercase()).unwrap_or_default()),
         Kind::Unc=>format!("//{}/{}",parts[0].to_lowercase(),parts[1].to_lowercase()),
         Kind::Posix=>"/".into(),
+        Kind::Relative=>".".into(),
     }
 }
 fn local_path(raw:&str)->Option<PathBuf>{
