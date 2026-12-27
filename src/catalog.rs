@@ -2599,6 +2599,50 @@ pub(crate) fn ai_field_search(path:&Path,field:&str,mode:&str,value:&str,after:&
     }).collect::<Result<Vec<_>,String>>()?;
     Ok((rows,next))
 }
+/// Rank search hypotheses against the full active music catalogue, locally.
+/// Only projected metadata is read; raw media locations are never selected.
+/// The shortlist is explicit, never an unreported first-page truncation.
+pub(crate) fn siwc_catalogue_candidates(path:&Path,criteria:&[crate::siwc_protocol::SearchCriterion])->Result<(Vec<String>,usize),String>{
+    use std::collections::HashMap;
+    if criteria.is_empty()||criteria.len()>64{return Err("Critères invalides.".into())}
+    let db=Db::open(path,1)?;verify_catalog(&db)?;
+    let _budget=db.restrict_assistant();
+    let active=active_clause(&db,"t.track_id")?;
+    let sql=format!(r#"SELECT t.track_id,substr(COALESCE(t.title,''),1,512),substr(COALESCE(t.artist,''),1,512),substr(COALESCE(t.album,''),1,512),substr(COALESCE(json_extract(t.raw,'$."Genre"'),''),1,512),CAST(COALESCE(json_extract(t.raw,'$."Rating"'),0) AS INTEGER),CAST(COALESCE(json_extract(t.raw,'$."Play Count"'),0) AS INTEGER) FROM tracks t WHERE ({active}) AND ({})='music' ORDER BY t.track_id LIMIT 200001"#,crate::media_categories::sql_expression());
+    let rows=db.prepare(&sql)?.run(&[],7).map_err(|_|"Recherche locale interrompue ou catalogue invalide.")?;
+    if rows.len()>200000{return Err("Bibliothèque de plus de 200 000 morceaux : précisez une sélection pour cette version.".into())}
+    let rules=criteria.iter().map(|q|{
+        let col=match q.field.as_str(){"title"=>1,"artist"=>2,"album"=>3,"genre"=>4,_=>0};
+        let exact=q.mode=="exact";
+        let priority=match(q.field.as_str(),exact,q.artist.is_some()){
+            ("title",true,true)=>0,("title",false,true)=>1,("title",true,false)=>2,("title",false,false)=>3,
+            ("album",true,_)=>4,("artist",true,_)=>5,("album",false,_)=>6,("artist",false,_)=>7,
+            ("genre",true,_)=>8,_=>9
+        };
+        (col,exact,priority,q.value.to_lowercase(),q.artist.as_ref().map(|a|a.to_lowercase()))
+    }).collect::<Vec<_>>();
+    struct Candidate{id:String,artist:String,title:String,rank:u8,hits:usize,rating:u64,plays:u64,round:usize}
+    let mut matches=Vec::new();
+    for row in rows{
+        let lower=row[1..5].iter().map(|x|x.to_lowercase()).collect::<Vec<_>>();
+        let mut rank=10;let mut hits=0;
+        for (col,exact,priority,value,artist) in &rules{
+            if *col==0||artist.as_ref().is_some_and(|a|a!=&lower[1]){continue}
+            let v=&lower[*col-1];
+            if if *exact{v==value}else{v.contains(value)}{rank=rank.min(*priority);hits+=1}
+        }
+        if hits!=0{matches.push(Candidate{id:row[0].clone(),artist:lower[1].clone(),title:lower[0].clone(),rank,hits,rating:row[5].parse().unwrap_or(0),plays:row[6].parse().unwrap_or(0),round:0});}
+    }
+    let total=matches.len();
+    // Within a relevance tier choose diverse artists, then favor multiple
+    // criteria, local rating/play count (not global popularity), and stable ties.
+    use std::cmp::Reverse;
+    matches.sort_unstable_by(|a,b|(a.rank,Reverse(a.hits),Reverse(a.rating),Reverse(a.plays),&a.artist,&a.title,&a.id).cmp(&(b.rank,Reverse(b.hits),Reverse(b.rating),Reverse(b.plays),&b.artist,&b.title,&b.id)));
+    let mut per_artist=HashMap::<(u8,String),usize>::new();
+    for m in &mut matches{let n=per_artist.entry((m.rank,m.artist.clone())).or_default();m.round=*n;*n+=1;}
+    matches.sort_unstable_by(|a,b|(a.rank,a.round,Reverse(a.hits),Reverse(a.rating),Reverse(a.plays),&a.artist,&a.title,&a.id).cmp(&(b.rank,b.round,Reverse(b.hits),Reverse(b.rating),Reverse(b.plays),&b.artist,&b.title,&b.id)));
+    Ok((matches.into_iter().take(100).map(|m|m.id).collect(),total))
+}
 impl Db{
     fn restrict_assistant(&self)->ReadBudget<'_>{
         let mut deadline=Box::new(std::time::Instant::now()+std::time::Duration::from_millis(1200));
