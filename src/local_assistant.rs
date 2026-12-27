@@ -3,6 +3,7 @@
 //! same-user client may read authorized metadata pages or a prepared selection
 //! and deposit ONE proposal for GUI review. No track mutations or media access.
 use serde::Deserialize;
+use sha2::{Digest,Sha256};
 use serde_json::{Value,json};
 use std::{collections::{BTreeSet,BTreeMap},fs::{self,DirBuilder,OpenOptions},io::{self,Read,Write},
     os::{fd::AsRawFd,unix::{fs::{DirBuilderExt,MetadataExt,OpenOptionsExt,PermissionsExt},net::{UnixListener,UnixStream}}},
@@ -13,6 +14,9 @@ const MAX_REQUEST:usize=32*1024;
 const MAX_EXPORT:usize=512*1024;
 const MAX_AUTH_REQUESTS:usize=20_000;
 const MAX_PROMPT_BYTES:usize=8192;
+const REMOTE_TTL:Duration=Duration::from_secs(2*60*60);
+const REMOTE_PROMPTS:usize=20;
+const REMOTE_QUERIES:usize=128;
 pub fn validate_prompt(prompt:&str)->Result<String,String>{
     let value=prompt.trim();
     if value.is_empty()||prompt.len()>MAX_PROMPT_BYTES||prompt.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("Demande locale vide, invalide ou trop longue (8 Kio UTF-8).".into())}
@@ -46,12 +50,19 @@ struct Export {version:u8,session:String,tracks:Vec<Track>,instruction:String}
 struct Proposal {session:String,name:String,tracks:Vec<String>}
 #[derive(Deserialize)]
 #[serde(tag="operation",rename_all="snake_case",deny_unknown_fields)]
-enum Request { Prompt{token:String}, Metadata{token:String}, Search{token:String,query:SearchQuery}, Propose{token:String,proposal:Proposal} }
+enum Request { Prompt{token:String}, Metadata{token:String}, Search{token:String,query:SearchQuery}, Propose{token:String,proposal:Proposal},
+    RemoteBegin{token:String,prompt:String,confirmed:bool}, RemoteStatus{token:String}, RemoteConfirm{token:String,session:String,review_hash:String,nonce:String,confirmed:bool},RemoteCancel{token:String,session:String} }
 #[derive(Clone,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 struct SearchQuery {field:String,#[serde(rename="match")] mode:String,value:String,limit:usize,cursor:Option<String>}
 struct CatalogAccess {scope:crate::ai_help::Session,cursors:BTreeMap<String,(SearchQuery,String)>}
 pub struct ReceivedProposal {pub json:String,pub scope:Option<crate::ai_help::Session>}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum RemoteStage{Idle,Search,AwaitReview,Reviewing,Reviewed,Confirmed,Committing,Created,Cancelled,Blocked}
+impl RemoteStage{fn name(self)->&'static str{match self{Self::Idle=>"idle",Self::Search=>"search",Self::AwaitReview|Self::Reviewing=>"pending_review",Self::Reviewed=>"reviewed",Self::Confirmed|Self::Committing=>"pending_commit",Self::Created=>"created",Self::Cancelled=>"cancelled",Self::Blocked=>"verification_required"}}}
+struct RemoteLease{path:PathBuf,count:usize,queries:usize,started:Option<Instant>,stage:RemoteStage,review:Option<Value>,nonce:Option<String>,hash:Option<String>,receipt:Option<Value>}
+impl RemoteLease{fn expired(&self)->bool{self.started.is_some_and(|s|s.elapsed()>=TTL)&&matches!(self.stage,RemoteStage::Search|RemoteStage::AwaitReview|RemoteStage::Reviewing|RemoteStage::Reviewed|RemoteStage::Confirmed)}}
+
 
 struct Mailbox{
     export:Value,
@@ -63,6 +74,7 @@ struct Mailbox{
     inbox:Option<String>,
     authenticated:usize,
     catalog:Option<CatalogAccess>,
+    remote:Option<RemoteLease>,
 }
 impl Mailbox{
     fn new(export:Value,capability:String)->Result<Self,String>{
@@ -79,14 +91,31 @@ impl Mailbox{
             }
             let _=t.duration_ms;
         }
-        Ok(Self{export,prompt:None,session:e.session,aliases,capability,submitted:false,inbox:None,authenticated:0,catalog:None})
+        Ok(Self{export,prompt:None,session:e.session,aliases,capability,submitted:false,inbox:None,authenticated:0,catalog:None,remote:None})
     }
     fn new_catalog(path:&Path,capability:String)->Result<Self,String>{
         let scope=crate::ai_help::Session::catalog_scope(path)?;
         let session=scope.token().to_owned();
-        Ok(Self{export:Value::Null,prompt:None,session,aliases:BTreeSet::new(),capability,submitted:false,inbox:None,authenticated:0,catalog:Some(CatalogAccess{scope,cursors:BTreeMap::new()})})
+        Ok(Self{export:Value::Null,prompt:None,session,aliases:BTreeSet::new(),capability,submitted:false,inbox:None,authenticated:0,catalog:Some(CatalogAccess{scope,cursors:BTreeMap::new()}),remote:None})
+    }
+    fn remote_expire(&mut self){if self.remote.as_ref().is_some_and(RemoteLease::expired){self.remote_reset(RemoteStage::Cancelled);}}
+    fn remote_reset(&mut self,stage:RemoteStage){if let Some(r)=self.remote.as_mut(){r.stage=stage;r.review=None;r.nonce=None;r.hash=None;r.started=None;r.queries=0;r.receipt=None;}self.catalog=None;self.prompt=None;self.inbox=None;self.aliases.clear();self.submitted=false;}
+    fn remote_status(&mut self)->Value{self.remote_expire();let Some(r)=self.remote.as_ref()else{return json!({"error":"Mode distant non autorisé."})};
+        json!({"remote":{"status":r.stage.name(),"session":self.session,"review":r.review,"nonce":r.nonce,"review_hash":r.hash,"receipt":r.receipt,"remaining_prompts":REMOTE_PROMPTS.saturating_sub(r.count),"expires_seconds":r.started.map(|s|TTL.saturating_sub(s.elapsed()).as_secs()).unwrap_or(0)}})
+    }
+    fn remote_begin(&mut self,prompt:&str,confirmed:bool)->Value{
+        self.remote_expire();let Some(r)=self.remote.as_mut()else{return json!({"error":"Mode distant non autorisé."})};
+        if !confirmed||r.count>=REMOTE_PROMPTS||!matches!(r.stage,RemoteStage::Idle|RemoteStage::Created|RemoteStage::Cancelled){return json!({"error":"Autorisation ou état distant invalide."})}
+        let Ok(prompt)=validate_prompt(prompt)else{return json!({"error":"Demande invalide."})};let Ok(scope)=crate::ai_help::Session::catalog_scope(&r.path)else{return json!({"error":"Bibliothèque indisponible."})};
+        self.session=scope.token().into();self.catalog=Some(CatalogAccess{scope,cursors:BTreeMap::new()});self.prompt=Some(prompt);self.inbox=None;self.submitted=false;self.aliases.clear();r.count+=1;r.queries=0;r.stage=RemoteStage::Search;r.started=Some(Instant::now());r.review=None;r.nonce=None;r.hash=None;r.receipt=None;self.remote_status()
+    }
+    fn remote_confirm(&mut self,session:&str,hash:&str,nonce:&str,confirmed:bool)->Value{
+        self.remote_expire();let Some(r)=self.remote.as_mut()else{return json!({"error":"Mode distant non autorisé."})};
+        if !confirmed||r.stage!=RemoteStage::Reviewed||!same(session,&self.session)||!r.nonce.as_ref().is_some_and(|n|same(n,nonce))||!r.hash.as_ref().is_some_and(|h|same(h,hash)){return json!({"error":"Confirmation distante invalide ou expirée."})}
+        r.nonce=None;r.stage=RemoteStage::Confirmed;json!({"remote":{"status":"pending_commit","session":self.session}})
     }
     fn search(&mut self,mut query:SearchQuery)->Value{
+        self.remote_expire();if let Some(r)=self.remote.as_mut(){if r.stage!=RemoteStage::Search||r.queries>=REMOTE_QUERIES||query.value.trim().is_empty(){return json!({"error":"Recherche distante hors périmètre."})}r.queries+=1;}
         if self.submitted{return json!({"error":"Une proposition est déjà en attente de confirmation."})}
         let Some(c)=self.catalog.as_mut()else{return json!({"error":"Recherche catalogue non autorisée dans cette session."})};
         let cursor=query.cursor.take();
@@ -107,22 +136,27 @@ impl Mailbox{
     }
     fn request(&mut self,r:Request,peer:u32,owner:u32)->Value{
         if peer!=owner{return json!({"error":"Accès refusé."})}
-        let token=match &r{Request::Prompt{token}|Request::Metadata{token}|Request::Search{token,..}|Request::Propose{token,..}=>token};
+        let token=match &r{Request::Prompt{token}|Request::Metadata{token}|Request::Search{token,..}|Request::Propose{token,..}|Request::RemoteBegin{token,..}|Request::RemoteStatus{token}|Request::RemoteConfirm{token,..}|Request::RemoteCancel{token,..}=>token};
         if !same(token,&self.capability){return json!({"error":"Accès refusé."})}
         if self.authenticated>=MAX_AUTH_REQUESTS{return json!({"error":"Session épuisée, demandez une nouvelle autorisation."})}
-        self.authenticated+=1;
+        self.authenticated+=1;self.remote_expire();
         match r{
+            Request::RemoteBegin{prompt,confirmed,..}=>self.remote_begin(&prompt,confirmed),
+            Request::RemoteStatus{..}=>self.remote_status(),
+            Request::RemoteConfirm{session,review_hash,nonce,confirmed,..}=>self.remote_confirm(&session,&review_hash,&nonce,confirmed),
+            Request::RemoteCancel{session,..}=>{if !same(&session,&self.session)||!self.remote.as_ref().is_some_and(|r|matches!(r.stage,RemoteStage::Search|RemoteStage::AwaitReview|RemoteStage::Reviewing|RemoteStage::Reviewed|RemoteStage::Confirmed)){return json!({"error":"Annulation distante invalide."})}self.remote_reset(RemoteStage::Cancelled);self.remote_status()},
             Request::Prompt{..}=>if self.submitted{json!({"error":"Proposition déjà déposée."})}else if let Some(text)=self.prompt.as_ref(){json!({"prompt":{"version":1,"session":self.session,"text":text,"scope":if self.catalog.is_some(){"catalog"}else{"selection"}}})}else{json!({"error":"Aucune demande préparée pour cette session."})},
-            Request::Metadata{..}=>if self.submitted||self.catalog.is_some(){json!({"error":"Mode catalogue : utilisez une recherche explicite."})}else{json!({"metadata":self.export})},
+            Request::Metadata{..}=>if self.remote.is_some()||self.submitted||self.catalog.is_some(){json!({"error":"Mode catalogue : utilisez une recherche explicite."})}else{json!({"metadata":self.export})},
             Request::Search{query,..}=>self.search(query),
             Request::Propose{proposal:p,..}=>{
-                if self.submitted{return json!({"error":"Une proposition a déjà été déposée. Nouvelle autorisation nécessaire."})}
+                if self.remote.as_ref().is_some_and(|r|r.stage!=RemoteStage::Search)||self.submitted{return json!({"error":"Une proposition a déjà été déposée ou la session est inactive."})}
                 if !same(&p.session,&self.session)||p.name.trim().is_empty()||p.name.len()>512||p.name.chars().any(char::is_control)||
                    p.tracks.is_empty()||p.tracks.len()>100||!p.tracks.iter().all(|id|self.catalog.as_ref().map(|c|c.scope.has_alias(id)).unwrap_or_else(||self.aliases.contains(id))){
                     return json!({"error":"Proposition hors du périmètre autorisé."})
                 }
                 self.inbox=Some(json!({"session":p.session,"name":p.name.trim(),"tracks":p.tracks}).to_string());
                 self.submitted=true;self.prompt=None;
+                if let Some(r)=self.remote.as_mut(){r.stage=RemoteStage::AwaitReview;return json!({"accepted":true,"remote":true,"message":"Proposition distante en attente de revue. Aucun enregistrement."})}
                 json!({"accepted":true,"message":"Proposition en attente de révision et confirmation dans Wapititune. Aucun enregistrement."})
             }
         }
@@ -142,6 +176,14 @@ impl LocalBridge{
     pub fn start(export:Value)->Result<Self,String>{
         let path=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
         Self::start_for(&path,export,TTL)
+    }
+    /// A separately and explicitly enabled local lease, never enabled by default.
+    pub fn start_remote_catalog(path:&Path)->Result<Self,String>{
+        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let token=random_hex().map_err(|_|"Aléa indisponible.")?;Self::start_remote_for(&runtime,path,token,REMOTE_TTL)
+    }
+    fn start_remote_for(runtime:&Path,path:&Path,token:String,ttl:Duration)->Result<Self,String>{
+        let mut m=Mailbox::new_catalog(path,token)?;m.catalog=None;m.session.clear();m.remote=Some(RemoteLease{path:path.to_owned(),count:0,queries:0,started:None,stage:RemoteStage::Idle,review:None,nonce:None,hash:None,receipt:None});Self::start_mailbox(runtime,m,ttl)
     }
     pub fn start_catalog(path:&Path)->Result<Self,String>{
         let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
@@ -170,10 +212,10 @@ impl LocalBridge{
     }
     fn start_mailbox(runtime:&Path,mailbox:Mailbox,ttl:Duration)->Result<Self,String>{
         if !private_runtime(runtime){return Err("Répertoire de session non privé (0700) ou invalide.".into())}
-        let token=mailbox.capability.clone();
+        let token=mailbox.capability.clone();let remote=mailbox.remote.is_some();
         let mailbox=Arc::new(Mutex::new(mailbox));
         let id=random_hex().map_err(|_|"Aléa indisponible.")?;
-        let directory=runtime.join(format!("wapititune-ai-{}",&id[..24]));
+        let directory=runtime.join(format!("wapititune-ai-{}{}",if remote{"remote-"}else{""},&id[..24]));
         DirBuilder::new().mode(0o700).create(&directory).map_err(|_|"Impossible de créer la session locale.")?;
         let sock=directory.join("bridge.sock");let cap=directory.join("capability");
         let init=(||->io::Result<UnixListener>{
@@ -209,7 +251,7 @@ impl LocalBridge{
                 }
             }
             flag.store(false,Ordering::Release);
-            if let Ok(mut m)=box_.lock(){m.inbox=None;m.prompt=None;m.capability.clear();m.export=Value::Null;m.aliases.clear();m.session.clear();m.catalog=None;}
+            if let Ok(mut m)=box_.lock(){m.inbox=None;m.prompt=None;m.capability.clear();m.export=Value::Null;m.aliases.clear();m.session.clear();m.catalog=None;m.remote=None;}
             drop(listener);cleanup(&dir);
         });
         let worker=match worker{Ok(w)=>w,Err(_)=>{cleanup(&directory);return Err("Impossible de lancer la session locale.".into())}};
@@ -217,10 +259,16 @@ impl LocalBridge{
     }
     pub fn directory(&self)->&Path{&self.directory}
     pub fn active(&self)->bool{self.active.load(Ordering::Acquire)&&Instant::now()<self.expires_at}
+    pub fn remote_ui_state(&self)->Value{if !self.active(){return json!({"active":false})}let Ok(mut m)=self.mailbox.try_lock()else{return json!({"active":true,"status":"busy"})};m.remote_expire();match m.remote.as_ref(){Some(r)=>json!({"active":true,"status":r.stage.name(),"remaining_prompts":REMOTE_PROMPTS.saturating_sub(r.count),"expires_seconds":self.expires_at.saturating_duration_since(Instant::now()).as_secs()}),None=>json!({"active":false})}}
+    pub fn remote_publish_review(&self,session:&str,review:Value,authority:&str)->bool{if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};m.remote_expire();if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};if r.stage!=RemoteStage::Reviewing{return false}let Ok(nonce)=random_hex()else{return false};let hash=format!("{:x}",Sha256::digest(json!({"session":session,"review":review,"authority":authority}).to_string().as_bytes()));r.review=Some(review);r.nonce=Some(nonce);r.hash=Some(hash);r.stage=RemoteStage::Reviewed;true}
+    pub fn remote_take_confirmed(&self)->Option<String>{if !self.active(){return None}let mut m=self.mailbox.try_lock().ok()?;m.remote_expire();let r=m.remote.as_mut()?;if r.stage!=RemoteStage::Confirmed{return None}r.stage=RemoteStage::Committing;Some(m.session.clone())}
+    pub fn remote_fail(&self,session:&str){if let Ok(mut m)=self.mailbox.lock(){if same(session,&m.session)&&m.remote.is_some(){m.remote_reset(RemoteStage::Blocked);}}}
+    pub fn remote_finish(&self,session:&str,new_path:&Path,receipt:Value)->bool{if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};if r.stage!=RemoteStage::Committing{return false}r.path=new_path.to_owned();r.stage=RemoteStage::Created;r.started=None;r.nonce=None;r.hash=None;r.review=None;r.receipt=Some(receipt);m.catalog=None;m.inbox=None;m.prompt=None;true}
     pub fn take_proposal(&self)->Option<ReceivedProposal>{
         if !self.active(){return None}
         let mut m=self.mailbox.try_lock().ok()?;
         if !self.active(){return None}
+        m.remote_expire();if let Some(r)=m.remote.as_mut(){if r.stage!=RemoteStage::AwaitReview{return None}r.stage=RemoteStage::Reviewing;}
         let json=m.inbox.take()?;
         let scope=m.catalog.take().map(|c|c.scope);
         Some(ReceivedProposal{json,scope})
@@ -303,6 +351,22 @@ mod tests{
         let p=bridge.directory().to_owned();
         thread::sleep(Duration::from_millis(200));assert!(!bridge.active()&&!p.exists());drop(bridge);
         fs::remove_dir(runtime).unwrap();
+    }
+    #[test]
+    fn remote_lease_separate_review_nonce_and_expiry(){
+        let runtime=runtime();let db=runtime.join("fixture.sqlite");crate::catalog::build_catalog(&json!({"Tracks":{"1":{"Track ID":1,"Persistent ID":"1111111111111111","Name":"Fictional A","Artist":"Fictional"},"2":{"Track ID":2,"Persistent ID":"2222222222222222","Name":"Fictional B","Artist":"Fictional"}},"Playlists":[]}),&db).unwrap();let before=fs::read(&db).unwrap();
+        let bridge=LocalBridge::start_remote_for(&runtime,&db,"a".repeat(48),Duration::from_secs(10)).unwrap();let dir=bridge.directory().to_owned();let token=fs::read_to_string(dir.join("capability")).unwrap();
+        let request=|v:Value|{let mut v=v;v["token"]=json!(token);send(&dir,v)};
+        assert!(request(json!({"operation":"search","query":{"field":"artist","match":"exact","value":"Fictional","limit":2}}))["error"].is_string());
+        assert!(request(json!({"operation":"remote_begin","prompt":"Fictional request","confirmed":false}))["error"].is_string());
+        assert!(bridge.mailbox.lock().unwrap().request(Request::RemoteBegin{token:token.clone(),prompt:"Fictional".into(),confirmed:true},uid().wrapping_add(1),uid())["error"].is_string());
+        let begin=request(json!({"operation":"remote_begin","prompt":"Fictional request","confirmed":true}));let session=begin["remote"]["session"].as_str().unwrap().to_owned();let result=request(json!({"operation":"search","query":{"field":"artist","match":"exact","value":"Fictional","limit":2}}));let a=result["search"]["tracks"][0]["id"].as_str().unwrap();let b=result["search"]["tracks"][1]["id"].as_str().unwrap();
+        assert!(request(json!({"operation":"search","query":{"field":"title","match":"contains","value":"","limit":100}}))["error"].is_string());
+        assert_eq!(request(json!({"operation":"propose","proposal":{"session":session,"name":"Fictional","tracks":[a,b,a]}}))["remote"],true);
+        assert!(bridge.remote_take_confirmed().is_none());let mut received=bridge.take_proposal().unwrap();let review=received.scope.as_mut().unwrap().review(&db,&received.json).unwrap();assert!(bridge.remote_publish_review(&session,review,"synthetic revision"));let info=request(json!({"operation":"remote_status"}));let n=info["remote"]["nonce"].as_str().unwrap();let h=info["remote"]["review_hash"].as_str().unwrap();
+        assert!(request(json!({"operation":"remote_confirm","session":session,"nonce":n,"review_hash":h,"confirmed":false}))["error"].is_string());assert!(request(json!({"operation":"remote_confirm","session":session,"nonce":"bad","review_hash":h,"confirmed":true}))["error"].is_string());
+        assert_eq!(request(json!({"operation":"remote_confirm","session":session,"nonce":n,"review_hash":h,"confirmed":true}))["remote"]["status"],"pending_commit");assert!(request(json!({"operation":"remote_confirm","session":session,"nonce":n,"review_hash":h,"confirmed":true}))["error"].is_string());assert_eq!(bridge.remote_take_confirmed().as_deref(),Some(session.as_str()));assert!(bridge.remote_take_confirmed().is_none());
+        let(_,ids)=received.scope.take().unwrap().consume(&db,true).unwrap();assert_eq!(ids,vec!["1","2","1"]);assert_eq!(before,fs::read(&db).unwrap());assert!(bridge.remote_finish(&session,&db,json!({"name":"Fictional","track_count":3,"playlist_pid":"synthetic"})));let second=request(json!({"operation":"remote_begin","prompt":"Another fictional request","confirmed":true}));assert_ne!(second["remote"]["session"],session);bridge.mailbox.lock().unwrap().remote.as_mut().unwrap().started=Some(Instant::now()-TTL);assert_eq!(request(json!({"operation":"remote_status"}))["remote"]["status"],"cancelled");assert!(request(json!({"operation":"search","query":{"field":"artist","match":"exact","value":"Fictional","limit":2}}))["error"].is_string());drop(bridge);assert!(!dir.exists());fs::remove_file(db).unwrap();fs::remove_dir(runtime).unwrap();
     }
     #[test]
     fn prompt_is_bounded_scoped_and_memory_only(){

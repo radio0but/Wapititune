@@ -604,6 +604,15 @@ pub mod qobject {
         #[cxx_name="aiHelpSmokeAllowed"]
         fn ai_help_smoke_allowed(&self)->bool;
         #[qinvokable]
+        #[cxx_name="remoteEnable"]
+        fn remote_enable(self:Pin<&mut Self>,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="remoteStop"]
+        fn remote_stop(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="remotePoll"]
+        fn remote_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
         #[cxx_name="siwcProfiles"]
         fn siwc_profiles(&self)->QString;
         #[qinvokable]
@@ -805,6 +814,7 @@ enum Outcome {
     FirstImportNoOp(Value,String),
     NativeMediaReview(Value),
     NativeEdited(PathBuf,String,Option<String>),
+    RemoteNativeEdited(PathBuf,String,Option<String>,String,String,usize),
     NativeUndoReview(Value),
     NativeUndoApplied(Result<PathBuf,String>,Value,Option<String>),
     NativeUndoFailed(String),
@@ -842,6 +852,9 @@ enum Outcome {
 }
 #[derive(Clone)]
 struct NativeContext{source:PathBuf,sha:String,rules:Vec<rockdock::media_map::Rule>}
+struct RemotePending{session:String,scope:rockdock::ai_help::Session,ctx:NativeContext}
+struct RemoteBound{index:PathBuf,source:PathBuf,pid:String}
+
 fn native_capability(meta:&Value)->bool{
     let (Some(path),Some(sha),Some(pid))=(meta["Wapititune Direct ITL Source"].as_str(),meta["Wapititune Direct Source SHA256"].as_str(),meta["Library Persistent ID"].as_str())else{return false};
     rockdock::itl_constructor::is_native_editable_revision(std::path::Path::new(path),sha,pid)
@@ -983,6 +996,11 @@ pub struct Controller {
     ai_help_session:Option<rockdock::ai_help::Session>,
     ai_help_snapshot:Option<Value>,
     ai_bridge:Option<rockdock::local_assistant::LocalBridge>,
+    remote_bridge:Option<rockdock::local_assistant::LocalBridge>,
+    remote_bound:Option<RemoteBound>,
+    remote_pending:Option<RemotePending>,
+    remote_tx:Option<String>,
+    remote_reopen:bool,
     siwc_login:Option<rockdock::siwc_browser::BrowserLogin>,
     siwc_session:Option<rockdock::siwc_browser::Session>,
     siwc_logout:Option<mpsc::Receiver<Result<(),&'static str>>>,
@@ -1372,7 +1390,7 @@ impl qobject::LibraryController {
     pub fn open_catalog(self:Pin<&mut Self>,path:&QString){self.open_catalog_impl(path,false)}
     fn open_catalog_impl(mut self: Pin<&mut Self>, path: &QString, verified_direct:bool) {
         if *self.busy(){return}
-        self.as_mut().ai_help_cancel();
+        self.as_mut().ai_help_cancel();if !self.rust().remote_reopen{self.as_mut().remote_stop();}
         let candidate=local_path(path);
         if candidate.is_dir()||candidate.extension().is_some_and(|e|e.eq_ignore_ascii_case("itl"))||candidate.file_name().is_some_and(|e|e=="iTunes Library"){
             self.as_mut().open_itl_direct(path,&q(""),&q(""));
@@ -2481,6 +2499,7 @@ impl qobject::LibraryController {
     }
     fn open_itl_direct_rules(mut self:Pin<&mut Self>,source:PathBuf,rules:Vec<rockdock::media_map::Rule>){
         if *self.busy(){return}
+        self.as_mut().remote_stop();
         self.as_mut().set_direct_open_failure(q(""));
         self.start(move|cancel,_|{
             let cache=rockdock::itl::direct_cache_home()?;
@@ -3390,7 +3409,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn ai_help_smoke_allowed(&self)->bool{
-        let Some(target)=crate::smoke_device_fixture::target("ai-help","ai-target").or_else(||crate::smoke_device_fixture::target("ai-help-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("ai-catalog-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("siwc-browser","ai-target"))else{return false};
+        let Some(target)=crate::smoke_device_fixture::target("ai-help","ai-target").or_else(||crate::smoke_device_fixture::target("ai-help-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("ai-catalog-bridge","ai-target")).or_else(||crate::smoke_device_fixture::target("siwc-browser","ai-target")).or_else(||crate::smoke_device_fixture::target("remote-assistant","ai-target"))else{return false};
         let Some(root)=target.parent()else{return false};
         let Some(path)=self.rust().path.as_ref()else{return false};
         if self.smoke_capture_mode().to_string()=="ai-catalog-bridge"&&path==&root.join("catalog.sqlite"){
@@ -3412,6 +3431,41 @@ impl qobject::LibraryController {
             paths.insert(p);
         }
         paths==["a.wav","b.wav","c.wav"].iter().map(|name|root.join("source").join(name)).collect()
+    }
+    pub fn remote_enable(mut self:Pin<&mut Self>,confirmed:bool)->QString{
+        let result=(||{if !confirmed||!self.rust().settings.ai_help_opt_in||!*self.native_editable()||*self.busy()||self.rust().remote_bridge.is_some(){return Err("Consentement distant distinct et ITL détenu requis.".to_owned())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let m=rockdock::catalog::library_metadata(&path)?;if !native_capability(&m){return Err("Autorité ITL invalide.".into())}
+            let ctx=native_context(&path)?;let pid=m["Library Persistent ID"].as_str().ok_or("Identité bibliothèque absente")?.to_owned();let bridge=rockdock::local_assistant::LocalBridge::start_remote_catalog(&path)?;
+            let r=self.as_mut().rust_mut().get_mut();r.remote_bound=Some(RemoteBound{index:path,source:ctx.source,pid});r.remote_bridge=Some(bridge);Ok::<Value,String>(serde_json::json!({"active":true,"status":"idle","remaining_prompts":20,"expires_seconds":7200}))
+        })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn remote_stop(mut self:Pin<&mut Self>){let r=self.as_mut().rust_mut().get_mut();if r.remote_tx.is_some(){if let Some(cancel)=r.cancel.as_ref(){cancel.store(true,Ordering::Relaxed)}}r.remote_bridge=None;r.remote_pending=None;r.remote_bound=None;r.remote_tx=None;}
+    pub fn remote_poll(mut self:Pin<&mut Self>)->QString{
+        if !self.rust().settings.ai_help_opt_in||!self.rust().remote_bridge.as_ref().is_some_and(|b|b.active())||!self.rust().remote_bound.as_ref().is_some_and(|b|self.rust().path.as_ref()==Some(&b.index)){
+            self.as_mut().remote_stop();return q("{\"active\":false}")
+        }
+        if !*self.busy(){
+            let received=self.rust().remote_bridge.as_ref().and_then(|b|b.take_proposal());
+            if let Some(received)=received{
+                let session=serde_json::from_str::<Value>(&received.json).ok().and_then(|v|v["session"].as_str().map(str::to_owned)).unwrap_or_default();
+                let prepared=(||{let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let m=rockdock::catalog::library_metadata(&path)?;
+                    if !*self.native_editable()||!native_capability(&m){return Err("Autorité ITL invalide".to_owned())}let ctx=native_context(&path)?;
+                    let mut scope=received.scope.ok_or("Périmètre absent")?;let review=scope.review(&path,&received.json)?;Ok::<_,String>((scope,ctx,review))})();
+                match prepared{Ok((scope,ctx,review))=>{if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_publish_review(&session,review,&ctx.sha)){self.as_mut().rust_mut().get_mut().remote_pending=Some(RemotePending{session,scope,ctx});}},Err(_)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}}}
+            }
+            let confirmed=self.rust().remote_bridge.as_ref().and_then(|b|b.remote_take_confirmed());
+            if let Some(session)=confirmed{
+                let pending=self.as_mut().rust_mut().get_mut().remote_pending.take();
+                let prepared=(||{let p=pending.ok_or("Revue distante absente")?;if p.session!=session||!*self.native_editable(){return Err("Revue distante invalide".to_owned())}
+                    let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let m=rockdock::catalog::library_metadata(&path)?;let fresh=native_context(&path)?;
+                    if !native_capability(&m)||fresh.source!=p.ctx.source||fresh.sha!=p.ctx.sha{return Err("Révision ITL changée".to_owned())}
+                    let (name,ids)=p.scope.consume(&path,true)?;let members=native_track_ids(ids)?;Ok::<_,String>((p.ctx,name,members))})();
+                match prepared{Ok((ctx,name,members))=>{let count=members.len();let request=session.clone();let title=name.clone();self.as_mut().rust_mut().get_mut().remote_tx=Some(session);self.as_mut().start(move|cancel,_|{
+                    match native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)?{Outcome::NativeEdited(path,message,pid)=>Ok(Outcome::RemoteNativeEdited(path,message,pid,request,title,count)),_=>Err("Résultat distant inattendu".into())}
+                });},Err(_)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}}}
+            }
+        }
+        let state=self.rust().remote_bridge.as_ref().map(|b|b.remote_ui_state()).unwrap_or(serde_json::json!({"active":false}));if matches!(state["status"].as_str(),Some("idle"|"search"|"cancelled"|"created"|"verification_required")){self.as_mut().rust_mut().get_mut().remote_pending=None;}q(&state.to_string())
     }
     pub fn siwc_profiles(&self)->QString{
         match rockdock::siwc_browser::profiles(){Ok(v)=>q(&serde_json::json!({"profiles":v}).to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
@@ -3487,6 +3541,7 @@ impl qobject::LibraryController {
             // Privacy first, revoke immediately even if saving preferences fails.
             self.as_mut().ai_help_enable(false);
             self.as_mut().siwc_sign_out();
+            self.as_mut().remote_stop();
             self.as_mut().rust_mut().get_mut().settings.ai_help_opt_in=false;
             self.as_mut().set_ai_opt_in(false);
         }
@@ -3522,7 +3577,7 @@ impl qobject::LibraryController {
         rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;
     }
     pub fn ai_bridge_smoke_switch(mut self:Pin<&mut Self>,restore:bool)->bool{
-        let Some(target)=crate::smoke_device_fixture::target("ai-help-bridge","ai-target")else{return false};
+        let Some(target)=crate::smoke_device_fixture::target("ai-help-bridge","ai-target").or_else(||crate::smoke_device_fixture::target("remote-assistant","ai-target"))else{return false};
         let Some(root)=target.parent()else{return false};
         if !restore&&!self.ai_help_smoke_allowed(){return false}
         let path=if restore{target.join("owned.itl")}else{root.join("other.sqlite")};
@@ -3856,6 +3911,19 @@ impl qobject::LibraryController {
                         self.as_mut().open_catalog(&q(&path.to_string_lossy()));
                         self.as_mut().set_status(q(&message));
                     }
+                    Ok(Outcome::RemoteNativeEdited(path,message,pid,request,name,count))=>{
+                        let exact=self.rust().remote_tx.as_deref()==Some(&request)&&self.rust().remote_bridge.as_ref().is_some_and(|b|b.active())&&self.rust().remote_bound.as_ref().is_some_and(|bound|{
+                            rockdock::catalog::library_metadata(&path).is_ok_and(|m|m["Wapititune Direct ITL Source"].as_str().is_some_and(|s|PathBuf::from(s)==bound.source)&&m["Library Persistent ID"]==bound.pid&&native_capability(&m))
+                        });
+                        self.as_mut().rust_mut().get_mut().remote_reopen=exact;
+                        self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
+                        self.as_mut().rust_mut().get_mut().remote_reopen=false;
+                        let verified=exact&&self.rust().path.as_ref()==Some(&path)&&pid.as_ref().is_some_and(|pid|serde_json::from_str::<Value>(&self.playlists().to_string()).ok().and_then(|v|v.as_array().map(|a|a.iter().any(|p|p["persistent_id"]==*pid&&p["name"]==name))).unwrap_or(false));
+                        if verified{let pid=pid.unwrap();if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_finish(&request,&path,serde_json::json!({"name":name,"track_count":count,"playlist_pid":pid}))){if let Some(bound)=self.as_mut().rust_mut().get_mut().remote_bound.as_mut(){bound.index=path.clone();}}else{self.as_mut().remote_stop()}}
+                        else if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&request)}
+                        self.as_mut().rust_mut().get_mut().remote_tx=None;
+                        self.as_mut().set_status(q(&message));
+                    }
                     Ok(Outcome::NativeEdited(path,message,pid))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
                         if let Some(pid)=pid{
@@ -4055,6 +4123,7 @@ impl qobject::LibraryController {
                         }
                     }
                     Err(e) => {
+                        if let Some(request)=self.as_mut().rust_mut().get_mut().remote_tx.take(){if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&request)}}
                         if e.starts_with("Native media selection refused:"){
                             self.as_mut().set_native_media_review(q(&serde_json::json!({"blocked":true,"error":e}).to_string()));
                             self.as_mut().set_status(q("Ajout ITL refusé · sélectionnez manuellement des médias compatibles · originaux intacts."));

@@ -13,7 +13,7 @@ import sys
 
 MAX_REQUEST = 32 * 1024
 MAX_REPLY = 512 * 1024 + 4096
-PREFIX = re.compile(r"wapititune-ai-[a-f0-9]{24}\Z")
+PREFIX = re.compile(r"wapititune-ai-(?:remote-)?[a-f0-9]{24}\Z")
 
 def private_runtime():
     value = os.environ.get("XDG_RUNTIME_DIR")
@@ -81,6 +81,21 @@ def request(p, payload):
         # Explicit allowlist: never display an unexpected capability/token.
         if "error" in data:
             raise ValueError("Local server refused the request")
+        if payload["operation"].startswith("remote_"):
+            result = data.get("remote")
+            allowed = {"status", "session", "review", "nonce", "review_hash", "receipt", "remaining_prompts", "expires_seconds"}
+            if not isinstance(result,dict) or not {"status","session"}.issubset(result) or not set(result).issubset(allowed) or result["status"] not in {"idle","search","pending_review","reviewed","pending_commit","created","cancelled","verification_required"} or not isinstance(result["session"],str) or (result["session"] and not re.fullmatch(r"[a-f0-9]{48}",result["session"])):
+                raise ValueError("Unexpected remote status")
+            for key,size in (("nonce",48),("review_hash",64)):
+                if result.get(key) is not None and (not isinstance(result[key],str) or not re.fullmatch(rf"[a-f0-9]{{{size}}}",result[key])):
+                    raise ValueError("Unexpected remote confirmation")
+            review=result.get("review")
+            if review is not None and (not isinstance(review,dict) or set(review)!={"name","tracks"} or not isinstance(review["name"],str) or not isinstance(review["tracks"],list) or not 1<=len(review["tracks"])<=100 or any(not isinstance(row,dict) or set(row)!={"id","title","artist","album","genre","duration_ms","persistent_id","year","rating","play_count"} for row in review["tracks"])):
+                raise ValueError("Unexpected remote review")
+            receipt=result.get("receipt")
+            if receipt is not None and (not isinstance(receipt,dict) or set(receipt)!={"name","track_count","playlist_pid"}):
+                raise ValueError("Unexpected remote receipt")
+            return result
         if payload["operation"] == "prompt":
             result = data.get("prompt")
             if not isinstance(result,dict) or set(result)!={"version","session","text","scope"} or result["version"]!=1 or result["scope"] not in ("catalog","selection") or not isinstance(result["session"],str) or not re.fullmatch(r"[a-f0-9]{48}",result["session"]) or not isinstance(result["text"],str) or not (0<len(result["text"].encode())<=8192):
@@ -98,22 +113,23 @@ def request(p, payload):
             return result
         if data.get("accepted") is not True:
             raise ValueError("Unexpected proposal acknowledgement")
-        return {"accepted": True, "status": "pending_gui_confirmation"}
+        return {"accepted": True, "status": "pending_remote_review" if data.get("remote") is True else "pending_gui_confirmation"}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     subs = p.add_subparsers(dest="op", required=True)
     subs.add_parser("list")
-    for op in ("prompt", "metadata", "search", "propose"):
+    subs.add_parser("remote-list")
+    for op in ("prompt", "metadata", "search", "propose", "remote-begin", "remote-status", "remote-confirm", "remote-cancel"):
         sub = subs.add_parser(op)
         sub.add_argument("session", help="Exact private session directory displayed in Wapititune")
     a = p.parse_args()
     try:
         root = private_runtime()
-        if a.op == "list":
+        if a.op in ("list","remote-list"):
             sessions = []
             for x in root.iterdir():
-                if PREFIX.fullmatch(x.name):
+                if PREFIX.fullmatch(x.name) and (x.name.startswith("wapititune-ai-remote-") == (a.op=="remote-list")):
                     try:
                         pth = session_path(root, x.name)
                         if (pth / "bridge.sock").is_socket() and (pth / "capability").is_file():
@@ -123,8 +139,8 @@ def main():
             print(json.dumps({"sessions": sorted(sessions)}))
             return 0
         path = session_path(root, a.session)
-        payload = {"operation": a.op}
-        if a.op in ("search","propose"):
+        payload = {"operation": a.op.replace("-","_")}
+        if a.op in ("search","propose","remote-begin","remote-confirm","remote-cancel"):
             raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
             if len(raw) > MAX_REQUEST:
                 raise ValueError("Proposal too large")
@@ -133,6 +149,11 @@ def main():
                 if not isinstance(prop, dict) or not {"field","match","value","limit"}.issubset(prop) or not set(prop).issubset({"field","match","value","limit","cursor"}):
                     raise ValueError("Invalid search structure")
                 payload["query"] = prop
+            elif a.op.startswith("remote-"):
+                expected={"remote-begin":{"prompt","confirmed"},"remote-confirm":{"session","review_hash","nonce","confirmed"},"remote-cancel":{"session"}}[a.op]
+                if not isinstance(prop,dict) or set(prop)!=expected:
+                    raise ValueError("Invalid remote request")
+                payload.update(prop)
             else:
                 if not isinstance(prop, dict) or set(prop) != {"session", "name", "tracks"}:
                     raise ValueError("Invalid proposal structure")

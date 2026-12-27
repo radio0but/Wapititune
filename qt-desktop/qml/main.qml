@@ -55,7 +55,7 @@ ApplicationWindow {
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
-            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist
+            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist,remoteControl
         ].some(p=>p&&p.visible)
     }
     function finishMiniEntry(){
@@ -177,7 +177,9 @@ ApplicationWindow {
         radius:root.windowCornerRadius
         antialiasing:radius>0
     }
-    onClosing:{wapitiVisual.hide();root.rememberCurrentPosition()}
+    onClosing:{backend.remoteStop();wapitiVisual.hide();root.rememberCurrentPosition()}
+    property var remoteLease:({active:false})
+    Timer{interval:200;repeat:true;running:!!root.remoteLease.active;onTriggered:root.remoteLease=JSON.parse(backend.remotePoll())}
     // Auto only suppresses the local menu after Qt has actually exported it.
     property string menuPreference:"auto"
     property bool menuHostAvailable:false
@@ -3590,6 +3592,24 @@ ApplicationWindow {
         }
     }
     Timer{
+        interval:150;repeat:true;running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="remote-assistant"
+        property int phase:0;property int ticks:0;property int prior:0;property int receiptTicks:0
+        property string scenario:"normal"
+        function fail(s){stop();backend.smokeLog("Remote assistant smoke: "+s);Qt.exit(247)}
+        onTriggered:{
+            if(++ticks>400){fail("timeout "+phase);return}if(backend.busy||!backend.catalog.length)return
+            if(phase===0){scenario=JSON.parse(backend.smokeFolderChoice()||"{}").remote||"normal";if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn!==(scenario!=="normal")||JSON.parse(backend.remotePoll()).active||!JSON.parse(backend.remoteEnable(false)).error){fail("default/restart gate");return}if(scenario==="normal"){if(!JSON.parse(backend.remoteEnable(true)).error){fail("default gate");return}backend.saveAiOptIn(true)}if(!backend.nativeEditable){if(!JSON.parse(backend.remoteEnable(true)).error){fail("historical gate");return}backend.smokeLog("REMOTE_HISTORICAL_DENIED");stop();root.endSmoke();return}prior=root.playlistRows.length;remoteControl.open();phase=1}
+            else if(phase===1&&remoteControl.opened){remoteConsent.checked=true;if(!remoteEnableButton.enabled){fail("activation");return}remoteEnableButton.clicked();if(!root.remoteLease.active){fail("listener");return}remoteControl.close();backend.smokeLog("REMOTE_LEASE_READY");phase=2}
+            else if(phase===2&&scenario==="switch"){if(!backend.aiBridgeSmokeSwitch(false)){fail("switch fixture");return}phase=3}
+            else if(phase===3&&scenario==="switch"&&!backend.busy){if(JSON.parse(backend.remotePoll()).active||backend.nativeEditable){fail("switch revocation");return}backend.smokeLog("REMOTE_SWITCH_REVOKED");stop();root.endSmoke()}
+            else if(phase===2&&scenario==="close"){backend.smokeLog("REMOTE_CLOSE_REVOKED");stop();root.close()}
+            else if(phase===2&&scenario==="revoke"&&root.remoteLease.status==="reviewed"){remoteControl.open();phase=4}
+            else if(phase===4&&remoteControl.opened){remoteRevokeButton.clicked();if(JSON.parse(backend.remotePoll()).active){fail("revoke");return}backend.smokeLog("REMOTE_REVIEW_REVOKED");stop();root.endSmoke()}
+            else if(phase===2&&scenario==="stale"&&root.remoteLease.status==="verification_required"){if(++receiptTicks>20){backend.remoteStop();root.remoteLease=({active:false});backend.smokeLog("REMOTE_STALE_REFUSED");stop();root.endSmoke()}}
+            else if(phase===2&&scenario==="normal"&&root.playlistRows.length===prior+2&&root.remoteLease.status==="created") {if(++receiptTicks>20){backend.remoteStop();root.remoteLease=({active:false});backend.smokeLog("REMOTE_TWO_PROMPTS_CREATED");stop();root.endSmoke()}}
+        }
+    }
+    Timer{
         id:aiCatalogSmoke;interval:150;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="ai-catalog-bridge"
         property int phase:0
@@ -4405,7 +4425,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -6549,6 +6569,25 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id:remoteControl;title:"Commande distante locale";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
+        width:Math.min(root.width-40,680);height:Math.min(root.height-40,490)
+        property string message:""
+        onOpened:{root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
+        ColumnLayout{
+            anchors.fill:parent;spacing:9
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Vous pouvez ensuite demander une liste et la confirmer dans votre conversation sur le téléphone, sans revenir à l’écran de l’ordinateur."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats maximum par page, 128 recherches par demande, 20 demandes pendant 2 h. Une seule nouvelle liste par confirmation (100 occurrences). Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
+            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
+            Button{id:remoteEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer pour cette session (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
+            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
+            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Une transaction déjà enregistrée n’est pas annulée automatiquement."}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
+            Item{Layout.fillHeight:true}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteControl.close()}
+        }
+    }
+    Dialog {
         id:preferences;popupType:Popup.Item;width:Math.min(root.width-40,730);height:Math.min(root.height-40,540)
         anchors.centerIn:parent;title:"Préférences";modal:true
         property int requestedTab:0
@@ -6618,6 +6657,8 @@ ApplicationWindow {
                     Label{text:backend.aiOptIn?"Fonctionnalité activée. Aucun accès actif n’est autorisé par ce réglage.":"Désactivée. Les sessions éventuelles sont révoquées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     Button{text:"Ouvrir Aide IA…";enabled:backend.aiOptIn;onClicked:{preferences.close();aiHelpDialog.open()}}
                     Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:{preferences.close();siwcAccount.open()}}
+                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:{preferences.close();remoteControl.open()}}
+
 
                     Item{Layout.fillHeight:true}
                 }
@@ -6976,6 +7017,8 @@ ApplicationWindow {
                 Item { Layout.fillWidth:true }
                 ToolButton { text:"Bibliothèque"; checked:!root.deviceView; checkable:true; onClicked:root.openLibrary() }
                 ToolButton {id:aiHelpButton;text:"Aide IA";enabled:!backend.busy;onClicked:aiHelpDialog.open()}
+                ToolButton{visible:!!root.remoteLease.active;text:"Distant actif";onClicked:remoteControl.open();ToolTip.visible:hovered;ToolTip.text:"Autorisation locale temporaire; cliquez pour révoquer"}
+
                 Item { Layout.fillWidth:true }
             }
         }

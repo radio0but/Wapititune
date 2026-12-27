@@ -64,3 +64,7 @@ python3 scripts/wapititune-assistant.py prompt SESSION
 ```
 
 La réponse est un objet strict `{version,session,text,scope}`, le texte UTF-8 est limité à 8 Kio. Même UID + capacité, cinq minutes maximum, aucune lecture de la demande après révocation, expiration ou dépôt de la proposition. Aucun fichier de prompt ou historique durable. L’assistant utilise les commandes existantes `metadata` ou `search` selon le périmètre, puis `propose`. L’ordre et le nom de la liste restent à vérifier et confirmer dans Wapititune. Les détails techniques et le copier-coller JSON manuel restent disponibles derrière un choix explicite. Une future intégration de connexion à ChatGPT nécessitera un chantier distinct.
+
+## Mode téléphone distant facultatif
+
+Le parcours ci-dessus garde sa confirmation dans Qt par défaut. Un bail distant distinct, désactivé par défaut, permet à l’assistant local déjà connecté de présenter la revue et recevoir l’accord dans la conversation du téléphone, puis soumettre la confirmation unique. Il ne prouve pas l’identité Dot ni téléphone; il exige une activation locale distincte, ne dure que pour la session et la bibliothèque autorisées, et n’expose aucun port réseau. Voir [le mode distant et son protocole](REMOTE_ASSISTANT_FR.md).
