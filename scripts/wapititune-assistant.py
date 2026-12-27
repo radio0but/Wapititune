@@ -83,8 +83,8 @@ def request(p, payload):
             raise ValueError("Local server refused the request")
         if payload["operation"].startswith("remote_"):
             result = data.get("remote")
-            allowed = {"status", "session", "review", "nonce", "review_hash", "receipt", "remaining_prompts", "expires_seconds"}
-            if not isinstance(result,dict) or not {"status","session"}.issubset(result) or not set(result).issubset(allowed) or result["status"] not in {"idle","search","pending_review","reviewed","pending_commit","created","cancelled","verification_required"} or not isinstance(result["session"],str) or (result["session"] and not re.fullmatch(r"[a-f0-9]{48}",result["session"])):
+            allowed = {"status", "session", "review", "nonce", "review_hash", "receipt", "remaining_prompts", "expires_seconds", "deferred"}
+            if not isinstance(result,dict) or not {"status","session"}.issubset(result) or not set(result).issubset(allowed) or result["status"] not in {"idle","search","pending_review","reviewed","pending_commit","created","queued","local_approval_in_progress","cancelled","verification_required"} or not isinstance(result["session"],str) or (result["session"] and not re.fullmatch(r"[a-f0-9]{48}",result["session"])):
                 raise ValueError("Unexpected remote status")
             for key,size in (("nonce",48),("review_hash",64)):
                 if result.get(key) is not None and (not isinstance(result[key],str) or not re.fullmatch(rf"[a-f0-9]{{{size}}}",result[key])):
@@ -93,8 +93,12 @@ def request(p, payload):
             if review is not None and (not isinstance(review,dict) or set(review)!={"name","tracks"} or not isinstance(review["name"],str) or not isinstance(review["tracks"],list) or not 1<=len(review["tracks"])<=100 or any(not isinstance(row,dict) or set(row)!={"id","title","artist","album","genre","duration_ms","persistent_id","year","rating","play_count"} for row in review["tracks"])):
                 raise ValueError("Unexpected remote review")
             receipt=result.get("receipt")
-            if receipt is not None and (not isinstance(receipt,dict) or set(receipt)!={"name","track_count","playlist_pid"}):
-                raise ValueError("Unexpected remote receipt")
+            if "deferred" in result and not isinstance(result["deferred"],bool):
+                raise ValueError("Unexpected deferred mode")
+            if receipt is not None:
+                expected={"name","track_count","status"} if result.get("status")=="queued" else {"name","track_count","playlist_pid"}
+                if not isinstance(receipt,dict) or set(receipt)!=expected or (result.get("status")=="queued" and (receipt.get("status")!="queued" or not result.get("deferred"))):
+                    raise ValueError("Unexpected remote receipt")
             return result
         if payload["operation"] == "prompt":
             result = data.get("prompt")

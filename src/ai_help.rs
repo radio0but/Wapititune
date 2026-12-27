@@ -122,6 +122,12 @@ impl Session {
         self.proposal=Some(p);
         Ok(result)
     }
+    /// Snapshot a reviewed proposal for a local pending inbox, not an approval.
+    /// The persisted track identities must be revalidated before any write.
+    pub fn deferred_snapshot(&self,path:&Path)->Result<(String,Vec<String>),String>{
+        let p=self.proposal.as_ref().ok_or("Aucune proposition vérifiée.")?;
+        Ok((p.name.trim().to_owned(),self.check(path,p)?))
+    }
     pub fn consume(mut self,path:&Path,confirmed:bool)->Result<(String,Vec<String>),String>{
         if !confirmed{return Err("Confirmation explicite requise.".into())}
         let p=self.proposal.take().ok_or("Aucune proposition vérifiée.")?;

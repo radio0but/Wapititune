@@ -129,3 +129,4 @@ pub mod siwc_protocol;
 pub mod siwc_browser;
 
 pub mod local_assistant;
+pub mod pending_playlists;

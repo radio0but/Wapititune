@@ -607,6 +607,18 @@ pub mod qobject {
         #[cxx_name="remoteEnable"]
         fn remote_enable(self:Pin<&mut Self>,confirmed:bool)->QString;
         #[qinvokable]
+        #[cxx_name="remoteEnableDeferred"]
+        fn remote_enable_deferred(self:Pin<&mut Self>,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="remoteQueueList"]
+        fn remote_queue_list(&self)->QString;
+        #[qinvokable]
+        #[cxx_name="remoteQueueApprove"]
+        fn remote_queue_approve(self:Pin<&mut Self>,id:&QString,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="remoteQueueDiscard"]
+        fn remote_queue_discard(self:Pin<&mut Self>,id:&QString,confirmed:bool)->QString;
+        #[qinvokable]
         #[cxx_name="remoteStop"]
         fn remote_stop(self:Pin<&mut Self>);
         #[qinvokable]
@@ -815,6 +827,7 @@ enum Outcome {
     NativeMediaReview(Value),
     NativeEdited(PathBuf,String,Option<String>),
     RemoteNativeEdited(PathBuf,String,Option<String>,String,String,usize),
+    QueuedNativeEdited(PathBuf,String,Option<String>),
     NativeUndoReview(Value),
     NativeUndoApplied(Result<PathBuf,String>,Value,Option<String>),
     NativeUndoFailed(String),
@@ -854,6 +867,7 @@ enum Outcome {
 struct NativeContext{source:PathBuf,sha:String,rules:Vec<rockdock::media_map::Rule>}
 struct RemotePending{session:String,scope:rockdock::ai_help::Session,ctx:NativeContext}
 struct RemoteBound{index:PathBuf,source:PathBuf,pid:String}
+struct QueuedTx{id:String,source:PathBuf,library_pid:String,name:String}
 
 fn native_capability(meta:&Value)->bool{
     let (Some(path),Some(sha),Some(pid))=(meta["Wapititune Direct ITL Source"].as_str(),meta["Wapititune Direct Source SHA256"].as_str(),meta["Library Persistent ID"].as_str())else{return false};
@@ -1000,6 +1014,7 @@ pub struct Controller {
     remote_bound:Option<RemoteBound>,
     remote_pending:Option<RemotePending>,
     remote_tx:Option<String>,
+    queued_tx:Option<QueuedTx>,
     remote_reopen:bool,
     siwc_login:Option<rockdock::siwc_browser::BrowserLogin>,
     siwc_session:Option<rockdock::siwc_browser::Session>,
@@ -3432,12 +3447,40 @@ impl qobject::LibraryController {
         }
         paths==["a.wav","b.wav","c.wav"].iter().map(|name|root.join("source").join(name)).collect()
     }
-    pub fn remote_enable(mut self:Pin<&mut Self>,confirmed:bool)->QString{
+    pub fn remote_enable(self:Pin<&mut Self>,confirmed:bool)->QString{self.remote_enable_mode(confirmed,false)}
+    pub fn remote_enable_deferred(self:Pin<&mut Self>,confirmed:bool)->QString{self.remote_enable_mode(confirmed,true)}
+    fn remote_enable_mode(mut self:Pin<&mut Self>,confirmed:bool,deferred:bool)->QString{
         let result=(||{if !confirmed||!self.rust().settings.ai_help_opt_in||!*self.native_editable()||*self.busy()||self.rust().remote_bridge.is_some(){return Err("Consentement distant distinct et ITL détenu requis.".to_owned())}
             let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let m=rockdock::catalog::library_metadata(&path)?;if !native_capability(&m){return Err("Autorité ITL invalide.".into())}
-            let ctx=native_context(&path)?;let pid=m["Library Persistent ID"].as_str().ok_or("Identité bibliothèque absente")?.to_owned();let bridge=rockdock::local_assistant::LocalBridge::start_remote_catalog(&path)?;
-            let r=self.as_mut().rust_mut().get_mut();r.remote_bound=Some(RemoteBound{index:path,source:ctx.source,pid});r.remote_bridge=Some(bridge);Ok::<Value,String>(serde_json::json!({"active":true,"status":"idle","remaining_prompts":20,"expires_seconds":7200}))
+            let ctx=native_context(&path)?;let pid=m["Library Persistent ID"].as_str().ok_or("Identité bibliothèque absente")?.to_owned();
+            let bridge=if deferred{rockdock::local_assistant::LocalBridge::start_deferred_catalog(&path)?}else{rockdock::local_assistant::LocalBridge::start_remote_catalog(&path)?};
+            let ui=bridge.remote_ui_state();let r=self.as_mut().rust_mut().get_mut();r.remote_bound=Some(RemoteBound{index:path,source:ctx.source,pid});r.remote_bridge=Some(bridge);Ok::<Value,String>(ui)
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    fn queue_context(&self)->Result<(PathBuf,NativeContext,String),String>{
+        let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;
+        let m=rockdock::catalog::library_metadata(&path)?;
+        Ok((path.clone(),native_context(&path)?,m["Library Persistent ID"].as_str().ok_or("Identité bibliothèque absente")?.to_owned()))
+    }
+    pub fn remote_queue_list(&self)->QString{
+        let result=(||{let(_,ctx,pid)=self.queue_context()?;rockdock::pending_playlists::list(&ctx.source,&pid)})();
+        match result{Ok(v)=>q(&serde_json::json!({"drafts":v}).to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn remote_queue_discard(mut self:Pin<&mut Self>,id:&QString,confirmed:bool)->QString{
+        let result=(||{if !confirmed||*self.busy(){return Err("Confirmation locale requise.".into())}let(_,ctx,pid)=self.queue_context()?;rockdock::pending_playlists::discard(&ctx.source,&pid,&id.to_string())})();
+        match result{Ok(())=>q("{\"ok\":true}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn remote_queue_approve(mut self:Pin<&mut Self>,id:&QString,confirmed:bool)->QString{
+        let result=(||{if !confirmed||!*self.native_editable()||*self.busy()||self.rust().queued_tx.is_some(){return Err("Confirmation locale et bibliothèque éditable requises.".to_owned())}
+            let(path,ctx,pid)=self.queue_context()?;if !native_capability(&rockdock::catalog::library_metadata(&path)?){return Err("Révision ITL invalide.".into())}
+            let paused=if let Some(b)=self.rust().remote_bridge.as_ref(){if !b.remote_pause_for_local_approval(){return Err("Terminez la demande distante en cours ou révoquez le hook avant d’approuver.".into())}true}else{false};
+            let id=id.to_string();let claim=rockdock::pending_playlists::claim(&ctx.source,&pid,&path,&id,confirmed);
+            let(name,ids)=match claim{Ok(v)=>v,Err(e)=>{if paused{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_resume_after_local_approval(&path);}}return Err(e)}};
+            let members=match native_track_ids(ids){Ok(v)=>v,Err(e)=>{let _=rockdock::pending_playlists::finish(&ctx.source,&pid,&id,false);if paused{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_resume_after_local_approval(&path);}}return Err(e)}};
+            self.as_mut().rust_mut().get_mut().queued_tx=Some(QueuedTx{id,source:ctx.source.clone(),library_pid:pid,name:name.clone()});
+            self.as_mut().start(move|cancel,_|match native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)?{Outcome::NativeEdited(p,m,pid)=>Ok(Outcome::QueuedNativeEdited(p,m,pid)),_=>Err("Résultat de la boîte inattendu".into())});
+            Ok::<_,String>(())
+        })();match result{Ok(())=>q("{\"ok\":true}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn remote_stop(mut self:Pin<&mut Self>){let r=self.as_mut().rust_mut().get_mut();if r.remote_tx.is_some(){if let Some(cancel)=r.cancel.as_ref(){cancel.store(true,Ordering::Relaxed)}}r.remote_bridge=None;r.remote_pending=None;r.remote_bound=None;r.remote_tx=None;}
     pub fn remote_poll(mut self:Pin<&mut Self>)->QString{
@@ -3451,7 +3494,16 @@ impl qobject::LibraryController {
                 let prepared=(||{let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let m=rockdock::catalog::library_metadata(&path)?;
                     if !*self.native_editable()||!native_capability(&m){return Err("Autorité ITL invalide".to_owned())}let ctx=native_context(&path)?;
                     let mut scope=received.scope.ok_or("Périmètre absent")?;let review=scope.review(&path,&received.json)?;Ok::<_,String>((scope,ctx,review))})();
-                match prepared{Ok((scope,ctx,review))=>{if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_publish_review(&session,review,&ctx.sha)){self.as_mut().rust_mut().get_mut().remote_pending=Some(RemotePending{session,scope,ctx});}},Err(_)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}}}
+                match prepared{Ok((scope,ctx,review))=>{
+                    if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_deferred()){
+                        let queued=(||{let path=self.rust().path.as_ref().ok_or("Bibliothèque absente")?;let bound=self.rust().remote_bound.as_ref().ok_or("Bibliothèque distante absente")?;
+                            if ctx.source!=bound.source{return Err("Bibliothèque changée".into())}
+                            let (name,ids)=scope.deferred_snapshot(path)?;
+                            rockdock::pending_playlists::enqueue(&ctx.source,&bound.pid,path,&session,name,ids)
+                        })();
+                        match queued{Ok(receipt)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_publish_queued(&session,receipt);}},Err(e)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}self.as_mut().set_status(q(&e));}}
+                    }else if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_publish_review(&session,review,&ctx.sha)){self.as_mut().rust_mut().get_mut().remote_pending=Some(RemotePending{session,scope,ctx});}
+                },Err(_)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}}}
             }
             let confirmed=self.rust().remote_bridge.as_ref().and_then(|b|b.remote_take_confirmed());
             if let Some(session)=confirmed{
@@ -3911,6 +3963,21 @@ impl qobject::LibraryController {
                         self.as_mut().open_catalog(&q(&path.to_string_lossy()));
                         self.as_mut().set_status(q(&message));
                     }
+                    Ok(Outcome::QueuedNativeEdited(path,message,pid))=>{
+                        let tx=self.as_mut().rust_mut().get_mut().queued_tx.take();
+                        if let Some(tx)=tx{
+                            let same_library=rockdock::catalog::library_metadata(&path).is_ok_and(|m|m["Wapititune Direct ITL Source"].as_str().is_some_and(|s|PathBuf::from(s)==tx.source)&&m["Library Persistent ID"]==tx.library_pid&&native_capability(&m));
+                            let keep_hook=same_library&&self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_deferred()&&b.active())&&self.rust().remote_bound.as_ref().is_some_and(|b|b.source==tx.source&&b.pid==tx.library_pid);
+                            self.as_mut().rust_mut().get_mut().remote_reopen=keep_hook;
+                            self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
+                            self.as_mut().rust_mut().get_mut().remote_reopen=false;
+                            let verified=same_library&&self.rust().path.as_ref()==Some(&path)&&pid.as_ref().is_some_and(|pid|serde_json::from_str::<Value>(&self.playlists().to_string()).ok().and_then(|v|v.as_array().map(|a|a.iter().any(|p|p["persistent_id"]==*pid&&p["name"]==tx.name))).unwrap_or(false));
+                            if keep_hook&&self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_resume_after_local_approval(&path)){if let Some(bound)=self.as_mut().rust_mut().get_mut().remote_bound.as_mut(){bound.index=path.clone();}}
+                            else if keep_hook{self.as_mut().remote_stop();}
+                            let saved=rockdock::pending_playlists::finish(&tx.source,&tx.library_pid,&tx.id,verified);
+                            self.as_mut().set_status(q(if verified&&saved.is_ok(){&message}else{"Vérification nécessaire : la transaction peut avoir créé la liste. Ne pas la soumettre de nouveau."}));
+                        }
+                    }
                     Ok(Outcome::RemoteNativeEdited(path,message,pid,request,name,count))=>{
                         let exact=self.rust().remote_tx.as_deref()==Some(&request)&&self.rust().remote_bridge.as_ref().is_some_and(|b|b.active())&&self.rust().remote_bound.as_ref().is_some_and(|bound|{
                             rockdock::catalog::library_metadata(&path).is_ok_and(|m|m["Wapititune Direct ITL Source"].as_str().is_some_and(|s|PathBuf::from(s)==bound.source)&&m["Library Persistent ID"]==bound.pid&&native_capability(&m))
@@ -4123,6 +4190,8 @@ impl qobject::LibraryController {
                         }
                     }
                     Err(e) => {
+                        if let Some(tx)=self.as_mut().rust_mut().get_mut().queued_tx.take(){let _=rockdock::pending_playlists::finish(&tx.source,&tx.library_pid,&tx.id,false);
+                            if let (Some(b),Some(path))=(self.rust().remote_bridge.as_ref(),self.rust().path.as_ref()){b.remote_resume_after_local_approval(path);}}
                         if let Some(request)=self.as_mut().rust_mut().get_mut().remote_tx.take(){if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&request)}}
                         if e.starts_with("Native media selection refused:"){
                             self.as_mut().set_native_media_review(q(&serde_json::json!({"blocked":true,"error":e}).to_string()));

@@ -55,7 +55,7 @@ ApplicationWindow {
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
-            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist,remoteControl
+            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist,remoteControl,remoteInbox
         ].some(p=>p&&p.visible)
     }
     function finishMiniEntry(){
@@ -181,6 +181,13 @@ ApplicationWindow {
     }
     onClosing:{backend.remoteStop();wapitiVisual.hide();root.rememberCurrentPosition()}
     property var remoteLease:({active:false})
+    property var remoteDrafts:[]
+    function refreshRemoteDrafts(){
+        if(!backend.nativeEditable){remoteDrafts=[];return}
+        const result=JSON.parse(backend.remoteQueueList())
+        if(result.drafts&&JSON.stringify(result.drafts)!==JSON.stringify(remoteDrafts))remoteDrafts=result.drafts
+    }
+    Timer{interval:1200;repeat:true;running:backend.nativeEditable;onTriggered:root.refreshRemoteDrafts()}
     Timer{interval:200;repeat:true;running:!!root.remoteLease.active;onTriggered:root.remoteLease=JSON.parse(backend.remotePoll())}
     // Auto only suppresses the local menu after Qt has actually exported it.
     property string menuPreference:"auto"
@@ -3614,8 +3621,12 @@ ApplicationWindow {
         function fail(s){stop();backend.smokeLog("Remote assistant smoke: "+s);Qt.exit(247)}
         onTriggered:{
             if(++ticks>400){fail("timeout "+phase);return}if(backend.busy||!backend.catalog.length)return
-            if(phase===0){scenario=JSON.parse(backend.smokeFolderChoice()||"{}").remote||"normal";if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn!==(scenario!=="normal")||JSON.parse(backend.remotePoll()).active||!JSON.parse(backend.remoteEnable(false)).error){fail("default/restart gate");return}if(scenario==="normal"){if(!JSON.parse(backend.remoteEnable(true)).error){fail("default gate");return}backend.saveAiOptIn(true)}if(!backend.nativeEditable){if(!JSON.parse(backend.remoteEnable(true)).error){fail("historical gate");return}backend.smokeLog("REMOTE_HISTORICAL_DENIED");stop();root.endSmoke();return}prior=root.playlistRows.length;remoteControl.open();phase=1}
-            else if(phase===1&&remoteControl.opened){remoteConsent.checked=true;if(!remoteEnableButton.enabled){fail("activation");return}remoteEnableButton.clicked();if(!root.remoteLease.active){fail("listener");return}remoteControl.close();backend.smokeLog("REMOTE_LEASE_READY");phase=2}
+            if(phase===0){scenario=JSON.parse(backend.smokeFolderChoice()||"{}").remote||"normal";if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn!==!(scenario==="normal"||scenario==="queue"||scenario==="queue-live")||JSON.parse(backend.remotePoll()).active||!JSON.parse(backend.remoteEnable(false)).error){fail("default/restart gate");return}if(scenario==="normal"||scenario==="queue"||scenario==="queue-live"){if(!JSON.parse(backend.remoteEnable(true)).error){fail("default gate");return}backend.saveAiOptIn(true)}if(!backend.nativeEditable){if(!JSON.parse(backend.remoteEnable(true)).error){fail("historical gate");return}backend.smokeLog("REMOTE_HISTORICAL_DENIED");stop();root.endSmoke();return}prior=root.playlistRows.length;if(scenario==="queue-resume"){root.refreshRemoteDrafts();if(root.remoteDrafts.length!==2){fail("persistent queue");return}remoteInbox.open();phase=20}else{remoteControl.open();phase=1}}
+            else if(phase===1&&remoteControl.opened){remoteConsent.checked=true;if(!remoteEnableButton.enabled){fail("activation");return}if(scenario==="queue"||scenario==="queue-live")remoteDeferredEnableButton.clicked();else remoteEnableButton.clicked();if(!root.remoteLease.active){fail("listener");return}remoteControl.close();backend.smokeLog("REMOTE_LEASE_READY");phase=2}
+            else if(phase===2&&(scenario==="queue"||scenario==="queue-live")){root.refreshRemoteDrafts();if(root.remoteDrafts.length===2){if(root.playlistRows.length!==prior||root.remoteLease.status!=="queued"){fail("staged only");return}backend.smokeLog("REMOTE_QUEUE_STAGED");if(scenario==="queue-live"){remoteInbox.open();phase=20}else{stop();root.close()}}}
+            else if(phase===20&&remoteInbox.opened){remoteInbox.selectedId=root.remoteDrafts[0].id;if(!JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,false)).error){fail("local approval gate");return}inboxConfirm.checked=true;inboxApprove.clicked();phase=21}
+            else if(phase===21&&!backend.busy){root.refreshRemoteDrafts();if(root.remoteDrafts.length===1&&root.playlistRows.length===prior+1){remoteInbox.selectedId=root.remoteDrafts[0].id;inboxConfirm.checked=true;inboxApprove.clicked();phase=22}}
+            else if(phase===22&&!backend.busy){root.refreshRemoteDrafts();if(root.remoteDrafts.length===0&&root.playlistRows.length===prior+2){if(scenario==="queue-live"){const v=JSON.parse(backend.remotePoll());if(!v.active||!v.deferred){fail("active hook not preserved");return}backend.smokeLog("REMOTE_QUEUE_LIVE_APPROVED")}else backend.smokeLog("REMOTE_QUEUE_APPROVED");stop();root.endSmoke()}}
             else if(phase===2&&scenario==="switch"){if(!backend.aiBridgeSmokeSwitch(false)){fail("switch fixture");return}phase=3}
             else if(phase===3&&scenario==="switch"&&!backend.busy){if(JSON.parse(backend.remotePoll()).active||backend.nativeEditable){fail("switch revocation");return}backend.smokeLog("REMOTE_SWITCH_REVOKED");stop();root.endSmoke()}
             else if(phase===2&&scenario==="close"){backend.smokeLog("REMOTE_CLOSE_REVOKED");stop();root.close()}
@@ -6684,21 +6695,55 @@ ApplicationWindow {
     }
     Dialog {
         id:remoteControl;title:"Commande distante locale";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,680);height:Math.min(root.height-40,490)
+        width:Math.min(root.width-40,680);height:Math.min(root.height-40,570)
         property string message:""
         onOpened:{root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
         ColumnLayout{
             anchors.fill:parent;spacing:9
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Vous pouvez ensuite demander une liste et la confirmer dans votre conversation sur le téléphone, sans revenir à l’écran de l’ordinateur."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats maximum par page, 128 recherches par demande, 20 demandes pendant 2 h. Une seule nouvelle liste par confirmation (100 occurrences). Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
             CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
-            Button{id:remoteEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer pour cette session (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
-            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
-            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Une transaction déjà enregistrée n’est pas annulée automatiquement."}}
+            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
+            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
+            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
+            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:{remoteControl.close();remoteInbox.open()}}
+            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
             Item{Layout.fillHeight:true}
             Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteControl.close()}
+        }
+    }
+    Dialog{
+        id:remoteInbox;title:"Listes proposées par Dot";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
+        width:Math.min(root.width-40,810);height:Math.min(root.height-40,570)
+        property string selectedId:""
+        property string message:""
+        readonly property var selected:root.remoteDrafts.find(d=>d.id===selectedId)||null
+        onOpened:{root.refreshRemoteDrafts();selectedId="";inboxConfirm.checked=false;message=""}
+        ColumnLayout{
+            anchors.fill:parent;spacing:8
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les propositions sont conservées sur cet ordinateur. Seule une approbation dans cette fenêtre crée une liste dans la bibliothèque. Vous pouvez vérifier et rejeter chacune d’elles."}
+            Label{visible:root.remoteDrafts.length===0;text:"Aucune proposition en attente.";font.bold:true}
+            RowLayout{Layout.fillWidth:true;Layout.fillHeight:true
+                ListView{Layout.preferredWidth:235;Layout.fillHeight:true;clip:true;model:root.remoteDrafts
+                    delegate:ItemDelegate{required property var modelData;width:ListView.view.width;text:modelData.name+" · "+modelData.tracks.length;highlighted:remoteInbox.selectedId===modelData.id;onClicked:{remoteInbox.selectedId=modelData.id;inboxConfirm.checked=false;remoteInbox.message=""}}
+                }
+                ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true;text:remoteInbox.selected?remoteInbox.selected.name:"Choisissez une proposition"}
+                    Label{Layout.fillWidth:true;visible:remoteInbox.selected&&remoteInbox.selected.status!=="pending";wrapMode:Text.WordWrap;color:"#b07020";text:"Vérification nécessaire : cette liste a déjà été soumise. Vérifiez la bibliothèque avant de retirer la proposition."}
+                    ListView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:remoteInbox.selected?remoteInbox.selected.tracks:[]
+                        delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:27;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
+                    }
+                    CheckBox{id:inboxConfirm;text:"J’approuve la création de cette nouvelle liste.";enabled:!!remoteInbox.selected&&remoteInbox.selected.status==="pending"&&!backend.busy&&backend.nativeEditable}
+                    RowLayout{Layout.fillWidth:true
+                        Button{id:inboxApprove;text:"Approuver";highlighted:true;enabled:inboxConfirm.checked&&inboxConfirm.enabled;onClicked:{const r=JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,true));inboxConfirm.checked=false;remoteInbox.message=r.error||"Création demandée.";root.refreshRemoteDrafts()}}
+                        Button{id:inboxReject;text:"Retirer la proposition";enabled:!!remoteInbox.selected&&!backend.busy;onClicked:{const r=JSON.parse(backend.remoteQueueDiscard(remoteInbox.selectedId,true));remoteInbox.message=r.error||"Proposition retirée; bibliothèque intacte.";if(r.ok)remoteInbox.selectedId="";inboxConfirm.checked=false;root.refreshRemoteDrafts()}}
+                    }
+                }
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteInbox.message}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteInbox.close()}
         }
     }
     Dialog {
@@ -7148,7 +7193,8 @@ ApplicationWindow {
                 ToolButton { text:"Bibliothèque"; checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
                 ToolButton { text:"Listes de lecture";checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
                 ToolButton {id:aiHelpButton;text:"Aide IA";enabled:!backend.busy;onClicked:aiHelpDialog.open()}
-                ToolButton{visible:!!root.remoteLease.active;text:"Distant actif";onClicked:remoteControl.open();ToolTip.visible:hovered;ToolTip.text:"Autorisation locale temporaire; cliquez pour révoquer"}
+                ToolButton{visible:!!root.remoteLease.active;text:"Distant actif";onClicked:remoteControl.open();ToolTip.visible:hovered;ToolTip.text:"Autorisation locale active; cliquez pour la révoquer"}
+                ToolButton{visible:root.remoteDrafts.length>0;text:"Propositions ("+root.remoteDrafts.length+")";onClicked:remoteInbox.open()}
 
                 Item { Layout.fillWidth:true }
             }

@@ -16,6 +16,7 @@ const MAX_AUTH_REQUESTS:usize=20_000;
 const MAX_PROMPT_BYTES:usize=8192;
 const REMOTE_TTL:Duration=Duration::from_secs(2*60*60);
 const REMOTE_PROMPTS:usize=20;
+const DEFERRED_PROMPTS:usize=100;
 const REMOTE_QUERIES:usize=128;
 pub fn validate_prompt(prompt:&str)->Result<String,String>{
     let value=prompt.trim();
@@ -58,10 +59,10 @@ struct SearchQuery {field:String,#[serde(rename="match")] mode:String,value:Stri
 struct CatalogAccess {scope:crate::ai_help::Session,cursors:BTreeMap<String,(SearchQuery,String)>}
 pub struct ReceivedProposal {pub json:String,pub scope:Option<crate::ai_help::Session>}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum RemoteStage{Idle,Search,AwaitReview,Reviewing,Reviewed,Confirmed,Committing,Created,Cancelled,Blocked}
-impl RemoteStage{fn name(self)->&'static str{match self{Self::Idle=>"idle",Self::Search=>"search",Self::AwaitReview|Self::Reviewing=>"pending_review",Self::Reviewed=>"reviewed",Self::Confirmed|Self::Committing=>"pending_commit",Self::Created=>"created",Self::Cancelled=>"cancelled",Self::Blocked=>"verification_required"}}}
-struct RemoteLease{path:PathBuf,count:usize,queries:usize,started:Option<Instant>,stage:RemoteStage,review:Option<Value>,nonce:Option<String>,hash:Option<String>,receipt:Option<Value>}
-impl RemoteLease{fn expired(&self)->bool{self.started.is_some_and(|s|s.elapsed()>=TTL)&&matches!(self.stage,RemoteStage::Search|RemoteStage::AwaitReview|RemoteStage::Reviewing|RemoteStage::Reviewed|RemoteStage::Confirmed)}}
+enum RemoteStage{Idle,Search,AwaitReview,Reviewing,Reviewed,Confirmed,Committing,Created,Queued,QueueApplying,Cancelled,Blocked}
+impl RemoteStage{fn name(self)->&'static str{match self{Self::Idle=>"idle",Self::Search=>"search",Self::AwaitReview|Self::Reviewing=>"pending_review",Self::Reviewed=>"reviewed",Self::Confirmed|Self::Committing=>"pending_commit",Self::Created=>"created",Self::Queued=>"queued",Self::QueueApplying=>"local_approval_in_progress",Self::Cancelled=>"cancelled",Self::Blocked=>"verification_required"}}}
+struct RemoteLease{path:PathBuf,deferred:bool,count:usize,queries:usize,started:Option<Instant>,stage:RemoteStage,review:Option<Value>,nonce:Option<String>,hash:Option<String>,receipt:Option<Value>}
+impl RemoteLease{fn limit(&self)->usize{if self.deferred{DEFERRED_PROMPTS}else{REMOTE_PROMPTS}}fn expired(&self)->bool{self.started.is_some_and(|s|s.elapsed()>=TTL)&&matches!(self.stage,RemoteStage::Search|RemoteStage::AwaitReview|RemoteStage::Reviewing|RemoteStage::Reviewed|RemoteStage::Confirmed)}}
 
 
 struct Mailbox{
@@ -101,17 +102,17 @@ impl Mailbox{
     fn remote_expire(&mut self){if self.remote.as_ref().is_some_and(RemoteLease::expired){self.remote_reset(RemoteStage::Cancelled);}}
     fn remote_reset(&mut self,stage:RemoteStage){if let Some(r)=self.remote.as_mut(){r.stage=stage;r.review=None;r.nonce=None;r.hash=None;r.started=None;r.queries=0;r.receipt=None;}self.catalog=None;self.prompt=None;self.inbox=None;self.aliases.clear();self.submitted=false;}
     fn remote_status(&mut self)->Value{self.remote_expire();let Some(r)=self.remote.as_ref()else{return json!({"error":"Mode distant non autorisé."})};
-        json!({"remote":{"status":r.stage.name(),"session":self.session,"review":r.review,"nonce":r.nonce,"review_hash":r.hash,"receipt":r.receipt,"remaining_prompts":REMOTE_PROMPTS.saturating_sub(r.count),"expires_seconds":r.started.map(|s|TTL.saturating_sub(s.elapsed()).as_secs()).unwrap_or(0)}})
+        json!({"remote":{"status":r.stage.name(),"session":self.session,"review":r.review,"nonce":r.nonce,"review_hash":r.hash,"receipt":r.receipt,"remaining_prompts":r.limit().saturating_sub(r.count),"deferred":r.deferred,"expires_seconds":r.started.map(|s|TTL.saturating_sub(s.elapsed()).as_secs()).unwrap_or(0)}})
     }
     fn remote_begin(&mut self,prompt:&str,confirmed:bool)->Value{
         self.remote_expire();let Some(r)=self.remote.as_mut()else{return json!({"error":"Mode distant non autorisé."})};
-        if !confirmed||r.count>=REMOTE_PROMPTS||!matches!(r.stage,RemoteStage::Idle|RemoteStage::Created|RemoteStage::Cancelled){return json!({"error":"Autorisation ou état distant invalide."})}
+        if !confirmed||r.count>=r.limit()||!matches!(r.stage,RemoteStage::Idle|RemoteStage::Created|RemoteStage::Queued|RemoteStage::Cancelled){return json!({"error":"Autorisation ou état distant invalide."})}
         let Ok(prompt)=validate_prompt(prompt)else{return json!({"error":"Demande invalide."})};let Ok(scope)=crate::ai_help::Session::catalog_scope(&r.path)else{return json!({"error":"Bibliothèque indisponible."})};
         self.session=scope.token().into();self.catalog=Some(CatalogAccess{scope,cursors:BTreeMap::new()});self.prompt=Some(prompt);self.inbox=None;self.submitted=false;self.aliases.clear();r.count+=1;r.queries=0;r.stage=RemoteStage::Search;r.started=Some(Instant::now());r.review=None;r.nonce=None;r.hash=None;r.receipt=None;self.remote_status()
     }
     fn remote_confirm(&mut self,session:&str,hash:&str,nonce:&str,confirmed:bool)->Value{
         self.remote_expire();let Some(r)=self.remote.as_mut()else{return json!({"error":"Mode distant non autorisé."})};
-        if !confirmed||r.stage!=RemoteStage::Reviewed||!same(session,&self.session)||!r.nonce.as_ref().is_some_and(|n|same(n,nonce))||!r.hash.as_ref().is_some_and(|h|same(h,hash)){return json!({"error":"Confirmation distante invalide ou expirée."})}
+        if r.deferred||!confirmed||r.stage!=RemoteStage::Reviewed||!same(session,&self.session)||!r.nonce.as_ref().is_some_and(|n|same(n,nonce))||!r.hash.as_ref().is_some_and(|h|same(h,hash)){return json!({"error":"Confirmation distante invalide ou expirée."})}
         r.nonce=None;r.stage=RemoteStage::Confirmed;json!({"remote":{"status":"pending_commit","session":self.session}})
     }
     fn search(&mut self,mut query:SearchQuery)->Value{
@@ -170,7 +171,7 @@ pub struct LocalBridge{
     active:Arc<AtomicBool>,
     mailbox:Arc<Mutex<Mailbox>>,
     worker:Option<thread::JoinHandle<()>>,
-    expires_at:Instant,
+    expires_at:Option<Instant>,
 }
 impl LocalBridge{
     pub fn start(export:Value)->Result<Self,String>{
@@ -182,8 +183,14 @@ impl LocalBridge{
         let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;Self::start_remote_for(&runtime,path,token,REMOTE_TTL)
     }
-    fn start_remote_for(runtime:&Path,path:&Path,token:String,ttl:Duration)->Result<Self,String>{
-        let mut m=Mailbox::new_catalog(path,token)?;m.catalog=None;m.session.clear();m.remote=Some(RemoteLease{path:path.to_owned(),count:0,queries:0,started:None,stage:RemoteStage::Idle,review:None,nonce:None,hash:None,receipt:None});Self::start_mailbox(runtime,m,ttl)
+    pub fn start_deferred_catalog(path:&Path)->Result<Self,String>{
+        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let token=random_hex().map_err(|_|"Aléa indisponible.")?;
+        Self::start_remote_mode(&runtime,path,token,None,true)
+    }
+    fn start_remote_for(runtime:&Path,path:&Path,token:String,ttl:Duration)->Result<Self,String>{Self::start_remote_mode(runtime,path,token,Some(ttl),false)}
+    fn start_remote_mode(runtime:&Path,path:&Path,token:String,ttl:Option<Duration>,deferred:bool)->Result<Self,String>{
+        let mut m=Mailbox::new_catalog(path,token)?;m.catalog=None;m.session.clear();m.remote=Some(RemoteLease{path:path.to_owned(),deferred,count:0,queries:0,started:None,stage:RemoteStage::Idle,review:None,nonce:None,hash:None,receipt:None});Self::start_mailbox_until(runtime,m,ttl)
     }
     pub fn start_catalog(path:&Path)->Result<Self,String>{
         let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
@@ -210,7 +217,8 @@ impl LocalBridge{
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         Self::start_mailbox(runtime,Mailbox::new(export,token)?,ttl)
     }
-    fn start_mailbox(runtime:&Path,mailbox:Mailbox,ttl:Duration)->Result<Self,String>{
+    fn start_mailbox(runtime:&Path,mailbox:Mailbox,ttl:Duration)->Result<Self,String>{Self::start_mailbox_until(runtime,mailbox,Some(ttl))}
+    fn start_mailbox_until(runtime:&Path,mailbox:Mailbox,ttl:Option<Duration>)->Result<Self,String>{
         if !private_runtime(runtime){return Err("Répertoire de session non privé (0700) ou invalide.".into())}
         let token=mailbox.capability.clone();let remote=mailbox.remote.is_some();
         let mailbox=Arc::new(Mutex::new(mailbox));
@@ -228,9 +236,9 @@ impl LocalBridge{
         let listener=match init{Ok(l)=>l,Err(_)=>{cleanup(&directory);return Err("Impossible d'initialiser le pont local.".into())}};
         let active=Arc::new(AtomicBool::new(true));
         let (flag,box_,dir)=(active.clone(),mailbox.clone(),directory.clone());
-        let owner=uid();let began=Instant::now();let expires_at=began+ttl;
+        let owner=uid();let began=Instant::now();let expires_at=ttl.map(|t|began+t);
         let worker=thread::Builder::new().name("wapititune-ai-mailbox".into()).spawn(move||{
-            while flag.load(Ordering::Acquire)&&began.elapsed()<ttl{
+            while flag.load(Ordering::Acquire)&&ttl.is_none_or(|t|began.elapsed()<t){
                 match listener.accept(){
                     Ok((mut stream,_))=>{
                         // No unbounded read/write: per-operation timeout plus absolute
@@ -239,12 +247,12 @@ impl LocalBridge{
                         let _=stream.set_read_timeout(Some(IO_DEADLINE));
                         let _=stream.set_write_timeout(Some(IO_DEADLINE));
                         let reply=match read_request(&mut stream){
-                            Ok(r) if flag.load(Ordering::Acquire)&&began.elapsed()<ttl=>{
+                            Ok(r) if flag.load(Ordering::Acquire)&&ttl.is_none_or(|t|began.elapsed()<t)=>{
                                 match box_.lock(){Ok(mut m)=>m.request(r,owner,owner),Err(_)=>json!({"error":"Session indisponible."})}
                             },
                             _=>json!({"error":"Requête invalide ou session expirée."})
                         };
-                        if flag.load(Ordering::Acquire)&&began.elapsed()<ttl{if let Ok(mut v)=serde_json::to_vec(&reply){v.push(b'\n');let _=write_reply(&mut stream,&v);}}
+                        if flag.load(Ordering::Acquire)&&ttl.is_none_or(|t|began.elapsed()<t){if let Ok(mut v)=serde_json::to_vec(&reply){v.push(b'\n');let _=write_reply(&mut stream,&v);}}
                     },
                     Err(e) if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(20)),
                     Err(_)=>break,
@@ -258,9 +266,27 @@ impl LocalBridge{
         Ok(Self{directory,active,mailbox,worker:Some(worker),expires_at})
     }
     pub fn directory(&self)->&Path{&self.directory}
-    pub fn active(&self)->bool{self.active.load(Ordering::Acquire)&&Instant::now()<self.expires_at}
-    pub fn remote_ui_state(&self)->Value{if !self.active(){return json!({"active":false})}let Ok(mut m)=self.mailbox.try_lock()else{return json!({"active":true,"status":"busy"})};m.remote_expire();match m.remote.as_ref(){Some(r)=>json!({"active":true,"status":r.stage.name(),"remaining_prompts":REMOTE_PROMPTS.saturating_sub(r.count),"expires_seconds":self.expires_at.saturating_duration_since(Instant::now()).as_secs()}),None=>json!({"active":false})}}
-    pub fn remote_publish_review(&self,session:&str,review:Value,authority:&str)->bool{if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};m.remote_expire();if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};if r.stage!=RemoteStage::Reviewing{return false}let Ok(nonce)=random_hex()else{return false};let hash=format!("{:x}",Sha256::digest(json!({"session":session,"review":review,"authority":authority}).to_string().as_bytes()));r.review=Some(review);r.nonce=Some(nonce);r.hash=Some(hash);r.stage=RemoteStage::Reviewed;true}
+    pub fn active(&self)->bool{self.active.load(Ordering::Acquire)&&self.expires_at.is_none_or(|t|Instant::now()<t)}
+    pub fn remote_ui_state(&self)->Value{if !self.active(){return json!({"active":false})}let Ok(mut m)=self.mailbox.try_lock()else{return json!({"active":true,"status":"busy"})};m.remote_expire();match m.remote.as_ref(){Some(r)=>json!({"active":true,"status":r.stage.name(),"remaining_prompts":r.limit().saturating_sub(r.count),"deferred":r.deferred,"expires_seconds":self.expires_at.map(|t|t.saturating_duration_since(Instant::now()).as_secs())}),None=>json!({"active":false})}}
+    pub fn remote_publish_review(&self,session:&str,review:Value,authority:&str)->bool{if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};m.remote_expire();if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};if r.deferred||r.stage!=RemoteStage::Reviewing{return false}let Ok(nonce)=random_hex()else{return false};let hash=format!("{:x}",Sha256::digest(json!({"session":session,"review":review,"authority":authority}).to_string().as_bytes()));r.review=Some(review);r.nonce=Some(nonce);r.hash=Some(hash);r.stage=RemoteStage::Reviewed;true}
+    pub fn remote_deferred(&self)->bool{self.mailbox.lock().ok().and_then(|m|m.remote.as_ref().map(|r|r.deferred)).unwrap_or(false)}
+    /// This receipt proves only the inbox write, not a created playlist.
+    pub fn remote_publish_queued(&self,session:&str,receipt:Value)->bool{
+        if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};
+        if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};
+        if !r.deferred||r.stage!=RemoteStage::Reviewing{return false}
+        r.stage=RemoteStage::Queued;r.started=None;r.nonce=None;r.hash=None;r.review=None;r.receipt=Some(receipt);m.catalog=None;m.inbox=None;m.prompt=None;true
+    }
+    pub fn remote_pause_for_local_approval(&self)->bool{
+        if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};m.remote_expire();
+        let Some(r)=m.remote.as_mut()else{return false};if !r.deferred||!matches!(r.stage,RemoteStage::Idle|RemoteStage::Queued|RemoteStage::Cancelled|RemoteStage::Blocked){return false}
+        r.stage=RemoteStage::QueueApplying;true
+    }
+    pub fn remote_resume_after_local_approval(&self,index:&Path)->bool{
+        if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};
+        let Some(r)=m.remote.as_mut()else{return false};if !r.deferred||r.stage!=RemoteStage::QueueApplying{return false}
+        r.path=index.to_owned();r.stage=RemoteStage::Idle;r.started=None;r.receipt=None;m.session.clear();true
+    }
     pub fn remote_take_confirmed(&self)->Option<String>{if !self.active(){return None}let mut m=self.mailbox.try_lock().ok()?;m.remote_expire();let r=m.remote.as_mut()?;if r.stage!=RemoteStage::Confirmed{return None}r.stage=RemoteStage::Committing;Some(m.session.clone())}
     pub fn remote_fail(&self,session:&str){if let Ok(mut m)=self.mailbox.lock(){if same(session,&m.session)&&m.remote.is_some(){m.remote_reset(RemoteStage::Blocked);}}}
     pub fn remote_finish(&self,session:&str,new_path:&Path,receipt:Value)->bool{if !self.active(){return false}let Ok(mut m)=self.mailbox.lock()else{return false};if !same(session,&m.session){return false}let Some(r)=m.remote.as_mut()else{return false};if r.stage!=RemoteStage::Committing{return false}r.path=new_path.to_owned();r.stage=RemoteStage::Created;r.started=None;r.nonce=None;r.hash=None;r.review=None;r.receipt=Some(receipt);m.catalog=None;m.inbox=None;m.prompt=None;true}
