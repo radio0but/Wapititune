@@ -65,7 +65,8 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
                     reject=subprocess.run([sys.executable,"-c",
                         "import socket,sys,json;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);s.sendall(b'{\"operation\":\"metadata\",\"token\":\"wrong\"}\\n');r=json.loads(s.makefile('rb').readline());assert 'error' in r and 'metadata' not in r",
                         str(session/"bridge.sock")],env=env,check=True,capture_output=True,timeout=4)
-                    export=local(env,"metadata",session)
+                    prompt=local(env,"prompt",session);assert prompt["text"]=="Prepare the fictional C A C playlist" and prompt["scope"]=="selection"
+                    export=local(env,"metadata",session);assert export["session"]==prompt["session"]
                     assert export["version"]==1 and len(export["tracks"])==3
                     assert all(set(row)=={"id","title","artist","album","genre","duration_ms"} for row in export["tracks"])
                     assert "file:" not in json.dumps(export) and str(d) not in json.dumps(export)
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
                     if i==1:
                         wait_for(log,proc,"LOCAL_BRIDGE_REVOKED_1")
                         assert not session.exists() and sha(owned)==initial
-                        local(env,"metadata",session,ok=False)
+                        local(env,"metadata",session,ok=False);local(env,"prompt",session,ok=False)
                     if i==2:
                         wait_for(log,proc,"LOCAL_BRIDGE_SWITCH_REVOKED")
                         assert not session.exists() and sha(owned)==initial
@@ -89,6 +90,7 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
                 wait_for(log,proc,"LOCAL_BRIDGE_GUI_CONFIRMED")
                 assert proc.wait(timeout=10)==0,log.read_text(errors="replace")
                 assert local(env,"list")=={"sessions":[]}
+                assert json.loads((d/"config/rockdock/settings.json").read_text())["ai_help_opt_in"] is True
                 assert all(not s.exists() for s in seen)
             finally:
                 if proc.poll() is None:

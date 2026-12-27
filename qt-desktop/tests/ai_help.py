@@ -23,8 +23,9 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     (d/"runtime").mkdir(mode=0o700);(d/"cache").mkdir(mode=0o700)
     env=os.environ|{"HOME":str(d),"XDG_CONFIG_HOME":str(d/"config"),"XDG_CACHE_HOME":str(d/"cache"),"XDG_RUNTIME_DIR":str(d/"runtime"),"QT_QPA_PLATFORM":"offscreen","QT_QUICK_BACKEND":"software","QT_QUICK_CONTROLS_STYLE":"Fusion","ROCKDOCK_QT_CAPTURE_MODE":"ai-help","ROCKDOCK_QT_CAPTURE":str(d/"capture.png"),"ROCKDOCK_QT_TEST_APPEND":str(target)}
     for lib in (historical,owned):
-        result=subprocess.run([str(BIN),str(lib)],env=env,capture_output=True,text=True,timeout=45)
+        result=subprocess.run([str(BIN),str(lib)],env=env|{"ROCKDOCK_QT_FOLDER_CHOICE":json.dumps({"persisted":lib==owned})},capture_output=True,text=True,timeout=45)
         print(result.stdout,result.stderr);assert result.returncode==0,(lib.name,result.returncode)
+        assert json.loads((d/"config/rockdock/settings.json").read_text())["ai_help_opt_in"] is True
         if lib==historical:assert sha(owned)==initial and sha(marker)==marker_before
     assert sha(historical)==initial and not historical.with_name(".historical.itl.wapititune-edit-owner.json").exists()
     assert json.loads(marker.read_text())["sha256"]==sha(owned)!=initial

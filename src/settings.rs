@@ -104,6 +104,7 @@ pub struct Settings {
     pub section_views:std::collections::BTreeMap<String,SectionView>,
     pub section_table_layouts:std::collections::BTreeMap<String,TableLayout>,
     pub remember_playback:bool,
+    pub ai_help_opt_in:bool,
     pub playback_bookmark:Option<PlaybackBookmark>,
 }
 impl Default for Settings {
@@ -125,7 +126,7 @@ impl Default for Settings {
             recent_libraries:vec![],
             volume: 0.65,
             table_layout: TableLayout::default(),
-            playlist_song_views:vec![],section_views:Default::default(),section_table_layouts:Default::default(),remember_playback:false,playback_bookmark:None,
+            playlist_song_views:vec![],section_views:Default::default(),section_table_layouts:Default::default(),remember_playback:false,ai_help_opt_in:false,playback_bookmark:None,
         }
     }
 }
@@ -179,6 +180,7 @@ impl Settings {
         if let Some(v)=value.get("section_views"){settings.section_views=serde_json::from_value(v.clone()).map_err(|_|"Invalid section views")?;}
         if let Some(v)=value.get("section_table_layouts"){settings.section_table_layouts=serde_json::from_value(v.clone()).map_err(|_|"Invalid section tables")?;for layout in settings.section_table_layouts.values_mut(){layout.upgrade();}}
         settings.remember_playback=value["remember_playback"].as_bool().unwrap_or(false);
+        settings.ai_help_opt_in=value["ai_help_opt_in"].as_bool().unwrap_or(false);
         if settings.remember_playback&&!value["playback_bookmark"].is_null(){settings.playback_bookmark=Some(serde_json::from_value(value["playback_bookmark"].clone()).map_err(|_|"Invalid playback bookmark")?)}
         settings.validate()?;
         Ok(settings)
@@ -243,7 +245,7 @@ impl Settings {
             Self::load(path)?;
         }
         let value = json!({"version":1,"library_name":self.library_name,"copy_files":self.copy_files,"media_parent":self.media_parent.to_string_lossy(),
-            "media_name":self.media_name,"last_catalog":self.last_catalog.as_ref().map(|p|p.to_string_lossy()),"recent_libraries":self.recent_libraries,"volume":self.volume,"table_layout":self.table_layout,"playlist_song_views":self.playlist_song_views,"section_views":self.section_views,"section_table_layouts":self.section_table_layouts,"remember_playback":self.remember_playback,"playback_bookmark":self.playback_bookmark});
+            "media_name":self.media_name,"last_catalog":self.last_catalog.as_ref().map(|p|p.to_string_lossy()),"recent_libraries":self.recent_libraries,"volume":self.volume,"table_layout":self.table_layout,"playlist_song_views":self.playlist_song_views,"section_views":self.section_views,"section_table_layouts":self.section_table_layouts,"remember_playback":self.remember_playback,"ai_help_opt_in":self.ai_help_opt_in,"playback_bookmark":self.playback_bookmark});
         let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
         let mut temp = None;
         for n in 0..100 {

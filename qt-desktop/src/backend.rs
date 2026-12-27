@@ -93,6 +93,7 @@ pub mod qobject {
         #[qproperty(QString, media_category, cxx_name = "mediaCategory")]
         #[qproperty(QString, facet_rows, cxx_name = "facetRows")]
         #[qproperty(bool, smoke_facet, cxx_name = "smokeFacet")]
+        #[qproperty(bool, ai_opt_in, cxx_name = "aiOptIn")]
         #[qproperty(bool, copy_mode, cxx_name = "copyMode")]
         #[qproperty(QString, media_parent, cxx_name = "mediaParent")]
         #[qproperty(QString, media_name, cxx_name = "mediaName")]
@@ -603,6 +604,12 @@ pub mod qobject {
         #[cxx_name="aiHelpSmokeAllowed"]
         fn ai_help_smoke_allowed(&self)->bool;
         #[qinvokable]
+        #[cxx_name="saveAiOptIn"]
+        fn save_ai_opt_in(self:Pin<&mut Self>,enabled:bool)->bool;
+        #[qinvokable]
+        #[cxx_name="aiBridgeStartPrompt"]
+        fn ai_bridge_start_prompt(self:Pin<&mut Self>,prompt:&QString,catalog:bool,ids:&QString,confirmed:bool)->QString;
+        #[qinvokable]
         #[cxx_name="aiHelpEnable"]
         fn ai_help_enable(self:Pin<&mut Self>,enabled:bool);
         #[qinvokable]
@@ -995,6 +1002,7 @@ pub struct Controller {
     media_category: QString,
     facet_rows: QString,
     smoke_facet: bool,
+    ai_opt_in: bool,
     copy_mode: bool,
     media_parent: QString,
     media_name: QString,
@@ -1091,6 +1099,7 @@ impl qobject::LibraryController {
             .and_then(|p| rockdock::settings::Settings::load(&p))
             .unwrap_or_default();
         let last = settings.last_catalog.clone();
+        self.as_mut().set_ai_opt_in(settings.ai_help_opt_in);
         self.as_mut().set_copy_mode(settings.copy_files);
         self.as_mut()
             .set_media_parent(q(&settings.media_parent.to_string_lossy()));
@@ -1744,6 +1753,7 @@ impl qobject::LibraryController {
     fn persist_settings(mut self: Pin<&mut Self>, settings: rockdock::settings::Settings) -> bool {
         match rockdock::settings::settings_path().and_then(|p| settings.save(&p)) {
             Ok(()) => {
+                let ai_opt_in=settings.ai_help_opt_in;
                 self.as_mut().set_copy_mode(settings.copy_files);
                 self.as_mut()
                     .set_media_parent(q(&settings.media_parent.to_string_lossy()));
@@ -1757,6 +1767,7 @@ impl qobject::LibraryController {
                 let available=settings.remember_playback&&settings.playback_bookmark.as_ref().is_some_and(|b|self.rust().path.as_ref()==Some(&b.catalog)&&rockdock::catalog::playback_bookmark_row(&b.catalog,&b.track_id).is_ok_and(|(_,id)|id==b.identity));
                 self.as_mut().set_resume_available(available);
                 self.as_mut().rust_mut().get_mut().settings = settings;
+                self.as_mut().set_ai_opt_in(ai_opt_in);
                 true
             }
             Err(e) => {
@@ -3356,9 +3367,41 @@ impl qobject::LibraryController {
         }
         paths==["a.wav","b.wav","c.wav"].iter().map(|name|root.join("source").join(name)).collect()
     }
+    pub fn save_ai_opt_in(mut self:Pin<&mut Self>,enabled:bool)->bool{
+        let mut settings=self.rust().settings.clone();
+        settings.ai_help_opt_in=enabled;
+        if !enabled{
+            // Privacy first, revoke immediately even if saving preferences fails.
+            self.as_mut().ai_help_enable(false);
+            self.as_mut().rust_mut().get_mut().settings.ai_help_opt_in=false;
+            self.as_mut().set_ai_opt_in(false);
+        }
+        self.as_mut().persist_settings(settings)
+    }
     pub fn ai_help_enable(mut self:Pin<&mut Self>,enabled:bool){
         let rust=self.as_mut().rust_mut().get_mut();
-        rust.ai_help_enabled=enabled;rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+        rust.ai_help_enabled=enabled&&rust.settings.ai_help_opt_in;
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;
+    }
+    pub fn ai_bridge_start_prompt(mut self:Pin<&mut Self>,prompt:&QString,catalog:bool,ids:&QString,confirmed:bool)->QString{
+        let result=(||{
+            if !confirmed||!self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Autorisation locale explicite requise.".to_owned())}
+            if self.rust().ai_bridge.is_some(){return Err("Révoquez la demande avant de recommencer.".into())}
+            let text=rockdock::local_assistant::validate_prompt(&prompt.to_string())?;
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
+            self.as_mut().ai_help_cancel();
+            let (bridge,session,export)=if catalog{
+                (rockdock::local_assistant::LocalBridge::start_catalog_prompt(&path,&text)?,None,None)
+            }else{
+                let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|_|"Sélection invalide.")?;
+                let (session,export)=rockdock::ai_help::Session::create(&path,&ids)?;
+                (rockdock::local_assistant::LocalBridge::start_prompt(export.clone(),&text)?,Some(session),Some(export))
+            };
+            let response=serde_json::json!({"directory":bridge.directory().to_string_lossy(),"expires_seconds":300,"scope":if catalog{"catalog"}else{"selection"}});
+            let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=Some(bridge);rust.ai_help_session=session;rust.ai_help_snapshot=export;
+            Ok::<Value,String>(response)
+        })();
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_cancel(mut self:Pin<&mut Self>){
         let rust=self.as_mut().rust_mut().get_mut();
@@ -3375,7 +3418,7 @@ impl qobject::LibraryController {
     pub fn ai_bridge_revoke(mut self:Pin<&mut Self>){self.as_mut().ai_help_cancel();}
     pub fn ai_bridge_start(mut self:Pin<&mut Self>)->QString{
         let result=(||{
-            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".to_owned())}
+            if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".to_owned())}
             if self.rust().ai_bridge.is_some(){return Err("Révoquez la session avant de recommencer.".into())}
             if self.rust().ai_help_session.is_none(){return Err("Préparez d'abord une sélection.".into())}
             let export=self.rust().ai_help_snapshot.clone().ok_or("Préparez d'abord une sélection.")?;
@@ -3388,7 +3431,7 @@ impl qobject::LibraryController {
     }
     pub fn ai_bridge_start_catalog(mut self:Pin<&mut Self>,confirmed:bool)->QString{
         let result=(||{
-            if !confirmed||!self.rust().ai_help_enabled||*self.busy(){return Err("Autorisation catalogue explicite requise.".to_owned())}
+            if !confirmed||!self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Autorisation catalogue explicite requise.".to_owned())}
             if self.rust().ai_bridge.is_some(){return Err("Révoquez la session avant de recommencer.".into())}
             let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
             self.as_mut().ai_help_cancel();
@@ -3400,7 +3443,7 @@ impl qobject::LibraryController {
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_bridge_poll(mut self:Pin<&mut Self>)->QString{
-        if !self.rust().ai_help_enabled{return q("{\"active\":false}")}
+        if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled{return q("{\"active\":false}")}
         if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){
             self.as_mut().ai_help_cancel();return q("{\"active\":false}")
         }
@@ -3415,7 +3458,7 @@ impl qobject::LibraryController {
     pub fn ai_help_export(mut self:Pin<&mut Self>,ids:&QString)->QString{
         self.as_mut().ai_help_cancel();
         let result=(||{
-            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
             let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
             let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|_|"Sélection invalide.")?;
             let (session,export)=rockdock::ai_help::Session::create(&path,&ids)?;
@@ -3425,17 +3468,19 @@ impl qobject::LibraryController {
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_review(mut self:Pin<&mut Self>,input:&QString)->QString{
+        if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();return q("{\"error\":\"Autorisation locale expirée.\"}")}
         let result=(||{
-            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
             let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
             self.as_mut().rust_mut().get_mut().ai_help_session.as_mut().ok_or("Aucune session active.")?.review(&path,&input.to_string())
         })();
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_apply(mut self:Pin<&mut Self>,confirmed:bool)->bool{
+        if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation locale expirée."));return false}
         let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;let session=rust.ai_help_session.take();
         let result=(||{
-            if !self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
+            if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
             if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
             let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
             session.ok_or("Aucune session active.")?.consume(&path,confirmed)

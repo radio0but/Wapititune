@@ -3589,10 +3589,10 @@ ApplicationWindow {
                 if(!backend.aiHelpSmokeAllowed()){fail("fixture guard");return}
                 root.browse("music","Morceaux");root.applySelection([]);prior=root.playlistRows.length;aiHelpButton.clicked();phase=1
             }else if(phase===1&&aiHelpDialog.opened){
-                if(aiEnabled.checked||aiCatalogMode.checked||aiBridgeStart.enabled||!JSON.parse(backend.aiBridgeStartCatalog(true)).error){fail("default denied");return}
-                aiEnabled.checked=true;backend.aiHelpEnable(true)
-                if(aiCatalogMode.checked||!JSON.parse(backend.aiBridgeStartCatalog(false)).error){fail("explicit catalogue gate");return}
-                aiCatalogMode.checked=true;aiHelpDialog.clearSession();aiBridgeStart.clicked()
+                if(backend.aiOptIn||aiCatalogMode.checked||aiBridgeStart.enabled||!JSON.parse(backend.aiBridgeStartCatalog(true)).error){fail("default denied");return}
+                backend.saveAiOptIn(true);backend.aiHelpEnable(true)
+                if(aiCatalogMode.checked||!JSON.parse(backend.aiBridgeStartCatalog(false)).error||!JSON.parse(backend.aiBridgeStartPrompt("fictional",true,"[]",false)).error||!JSON.parse(backend.aiBridgeStartPrompt(" ",true,"[]",true)).error){fail("explicit catalogue gate");return}
+                aiCatalogMode.checked=true;aiHelpDialog.clearSession();aiPrompt.text="Find three diagnostic catalogue songs";aiSend.clicked()
                 if(!aiHelpDialog.bridgeDirectory.length||aiExport.text.length){fail("authorization or automatic export");return}
                 backend.smokeLog("CATALOG_BRIDGE_READY");phase=2
             }else if(phase===2&&aiHelpDialog.review.tracks){
@@ -3618,7 +3618,7 @@ ApplicationWindow {
         property string oldCatalog:""
         function fail(s){stop();backend.smokeLog("Local assistant smoke: "+s+" / "+aiHelpDialog.journal);Qt.exit(209)}
         function prepare(){
-            root.selectDisplayed();aiEnabled.checked=true;backend.aiHelpEnable(true);aiPrepare.clicked();aiBridgeStart.clicked()
+            root.selectDisplayed();backend.saveAiOptIn(true);backend.aiHelpEnable(true);aiPrompt.text="Prepare the fictional C A C playlist";aiSend.clicked()
             return aiHelpDialog.bridgeDirectory.length>0
         }
         onTriggered:{
@@ -3636,8 +3636,8 @@ ApplicationWindow {
                 backend.smokeLog("LOCAL_BRIDGE_READY_1");phase=3
             }else if(phase===3&&aiHelpDialog.review.tracks){
                 if(aiCreate.enabled||aiConfirm.checked||root.playlistRows.length!==prior){fail("automatic write");return}
-                aiBridgeRevoke.clicked()
-                if(aiHelpDialog.bridgeDirectory.length||backend.aiHelpApply(true)){fail("revoke gate");return}
+                if(!backend.saveAiOptIn(false)){fail("disable preference");return}
+                if(backend.aiOptIn||aiHelpDialog.bridgeDirectory.length||backend.aiHelpApply(true)){fail("revoke gate");return}
                 backend.smokeLog("LOCAL_BRIDGE_REVOKED_1");phase=4
             }else if(phase===4){
                 if(!prepare()){fail("second authorize");return}
@@ -3688,8 +3688,20 @@ ApplicationWindow {
                 if(expected.length!==3){fail("selection");return}
                 aiHelpButton.clicked();phase=2
             }else if(phase===2&&aiHelpDialog.opened){
-                if(aiEnabled.checked||aiPrepare.enabled||!JSON.parse(backend.aiHelpExport(JSON.stringify(expected))).error){fail("opt-in");return}
-                aiEnabled.checked=true;backend.aiHelpEnable(true);aiPrepare.clicked()
+                const persisted=JSON.parse(backend.smokeFolderChoice()||"{}").persisted===true
+                if(backend.aiOptIn!==persisted||JSON.parse(backend.aiBridgePoll()).active||!JSON.parse(backend.aiBridgeStartPrompt("fictional",true,"[]",false)).error||(!persisted&&(aiPrepare.enabled||!JSON.parse(backend.aiHelpExport(JSON.stringify(expected))).error))){fail("opt-in or persistence");return}
+                if(!persisted){aiHelpDialog.openPreferences();phase=21}
+                else phase=23
+            }else if(phase===21&&preferences.opened&&prefsTabs.currentIndex===4){
+                if(prefAiOptIn.checked||backend.aiOptIn){fail("default preference");return}
+                prefAiOptIn.click()
+                if(!backend.aiOptIn||!prefAiOptIn.checked||JSON.parse(backend.aiBridgePoll()).active){fail("preference falsely authorized");return}
+                preferences.close();phase=22
+            }else if(phase===22&&!preferences.opened&&!aiHelpDialog.opened){
+                aiHelpButton.clicked();phase=23
+            }else if(phase===23&&aiHelpDialog.opened){
+                if(!backend.aiOptIn||aiPrompt.text.length||aiHelpDialog.bridgeDirectory.length||JSON.parse(backend.aiBridgePoll()).active){fail("inactive prompt on opening");return}
+                aiHelpDialog.expert=true;aiPrepare.clicked()
                 const data=JSON.parse(aiExport.text)
                 if(data.tracks.length!==3||data.session.length!==48||aiExport.text.includes("file:")||aiExport.text.includes("/tmp/")||Object.keys(data.tracks[0]).sort().join(",")!=="album,artist,duration_ms,genre,id,title"){fail("export scope");return}
                 const p={session:data.session,name:"Synthetic AI playlist",tracks:["t3","t1","t3"]}
@@ -3710,7 +3722,7 @@ ApplicationWindow {
                 if(root.playlistRows.length!==prior||backend.aiHelpApply(true)){fail("cancel");return}
                 aiHelpButton.clicked();phase=4
             }else if(phase===4&&aiHelpDialog.opened){
-                aiEnabled.checked=true;backend.aiHelpEnable(true);aiPrepare.clicked()
+                backend.saveAiOptIn(true);backend.aiHelpEnable(true);aiHelpDialog.expert=true;aiPrepare.clicked()
                 const data=JSON.parse(aiExport.text)
                 aiInput.text=JSON.stringify({session:data.session,name:"Synthetic AI playlist",tracks:["t3","t1","t3"]});aiReview.clicked()
                 if(aiCreate.enabled||!aiConfirm.enabled||!aiHelpDialog.review.tracks){fail("second review");return}
@@ -6333,44 +6345,49 @@ ApplicationWindow {
     }
 
     Dialog{
-        id:aiHelpDialog;title:"Aide IA";modal:true;popupType:Popup.Item;anchors.centerIn:parent
+        id:aiHelpDialog;title:"Aide IA";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
         width:Math.min(760,root.width-24);height:Math.min(690,root.height-24)
         property var review:({})
         property string journal:""
         property string bridgeDirectory:""
+        property bool expert:false
         function clearSession(){
             backend.aiHelpCancel();bridgeDirectory="";aiExport.text="";aiInput.text="";review=({});aiConfirm.checked=false
         }
-        onOpened:{aiEnabled.checked=false;aiCatalogMode.checked=false;backend.aiHelpEnable(false);clearSession();journal="Aide IA désactivée."}
-        onClosed:{backend.aiHelpEnable(false);clearSession();journal=""}
+        function openPreferences(){aiHelpDialog.close();preferences.requestedTab=4;preferences.open()}
+        onOpened:{
+            backend.aiHelpEnable(backend.aiOptIn);clearSession();aiCatalogMode.checked=false;aiPrompt.text="";expert=false
+            journal=backend.aiOptIn?"Préparez une demande locale. Aucun accès actif.":"Aide IA désactivée dans les préférences."
+            if(backend.aiOptIn)aiPrompt.forceActiveFocus()
+        }
+        onClosed:{backend.aiHelpEnable(false);clearSession();aiPrompt.text="";journal=""}
+        Connections{target:backend;function onAiOptInChanged(){
+            if(aiHelpDialog.opened){aiHelpDialog.bridgeDirectory="";aiExport.text="";aiInput.text="";aiHelpDialog.review=({});aiConfirm.checked=false;aiHelpDialog.journal=backend.aiOptIn?"Préparez une demande locale.":"Accès révoqué : Aide IA désactivée."}
+        }}
         ColumnLayout{
-            anchors.fill:parent;spacing:6
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Pont local pour votre assistant, ou copier-coller manuel. Pas de connexion au compte ChatGPT. Rien n’est envoyé automatiquement. Seules les métadonnées autorisées sont accessibles."  }
-            CheckBox{id:aiEnabled;text:"Activer pour cette session uniquement";onToggled:{backend.aiHelpEnable(checked);aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Session locale activée.":"Session désactivée."}}
-            CheckBox{id:aiCatalogMode;enabled:aiEnabled.checked&&backend.catalog.length>0;text:"Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)";onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. L’assistant doit encore être autorisé ci-dessous.":"Mode sélection uniquement."}}
-            Label{visible:aiCatalogMode.checked;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche sur artiste, titre, album et genre uniquement, résultats paginés. Aucun chemin ni audio transmis. Toute liste doit être confirmée ici."}
-            RowLayout{
-                Layout.fillWidth:true
-                Button{id:aiPrepare;text:"Préparer la sélection ("+root.selectedRows().length+")";enabled:aiEnabled.checked&&!aiCatalogMode.checked&&!backend.busy&&root.selectedRows().length>0&&root.selectedRows().length<=100;onClicked:{
-                    aiHelpDialog.clearSession()
-                    const v=JSON.parse(backend.aiHelpExport(JSON.stringify(root.selectedRows().map(r=>String(r.track_id)))))
-                    if(v.error){aiHelpDialog.journal=v.error;return}
-                    aiExport.text=JSON.stringify(v,null,2);aiHelpDialog.journal=v.tracks.length+" métadonnée(s) préparée(s), aucune transmission."
-                }}
-                Button{text:"Ouvrir ChatGPT (navigateur)";enabled:aiEnabled.checked;onClicked:Qt.openUrlExternally("https://chatgpt.com/")}
+            anchors.fill:parent;spacing:8
+            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Votre demande musicale":"Aide IA désactivée"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Aucun compte ChatGPT n’est lié et rien n’est envoyé automatiquement.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
+            Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
+            ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
+                TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
             }
+            CheckBox{id:aiCatalogMode;visible:backend.aiOptIn;enabled:backend.aiOptIn&&backend.catalog.length>0&&!aiHelpDialog.bridgeDirectory.length;text:"Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)";onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. Autorisez chaque demande en cliquant sur Envoyer.":"Mode sélection uniquement."}}
+            Label{visible:backend.aiOptIn;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:aiCatalogMode.checked?"Catalogue : titre, artiste, album, genre, durée, année, note, nombre d’écoutes et identifiant persistant si disponible. Aucun chemin ni audio.":"Sélection : "+root.selectedRows().length+" morceau(x), titre, artiste, album, genre, durée et alias temporaire. Aucun chemin ni audio."}
             RowLayout{
-                Layout.fillWidth:true
-                Button{id:aiBridgeStart;text:aiCatalogMode.checked?"Autoriser la recherche locale (5 min)":"Autoriser l’assistant local (5 min)";enabled:aiEnabled.checked&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
-                    const result=JSON.parse(aiCatalogMode.checked?backend.aiBridgeStartCatalog(true):backend.aiBridgeStart())
-                    if(result.error){aiHelpDialog.journal=result.error;return}
-                    aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal=aiCatalogMode.checked?"Recherche catalogue autorisée. La création reste à confirmer ici.":"Pont local autorisé pour cette sélection. La création reste à confirmer ici."
-                }}
-                Button{id:aiBridgeRevoke;text:"Révoquer";enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{
-                    backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué. Préparez une nouvelle sélection."
-                }}
+                Layout.fillWidth:true;visible:backend.aiOptIn
+                Button{id:aiSend;text:"Envoyer à l’assistant local (5 min)";highlighted:true
+                    enabled:backend.aiOptIn&&aiPrompt.text.trim().length>0&&aiPrompt.text.length<=8192&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy&&(aiCatalogMode.checked?backend.catalog.length>0:root.selectedRows().length>0&&root.selectedRows().length<=100)
+                    onClicked:{
+                        aiHelpDialog.clearSession()
+                        const result=JSON.parse(backend.aiBridgeStartPrompt(aiPrompt.text,aiCatalogMode.checked,JSON.stringify(root.selectedRows().map(r=>String(r.track_id))),true))
+                        if(result.error){aiHelpDialog.journal=result.error;return}
+                        aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="En attente de l’assistant local. Demande préparée, aucune transmission vers Internet."
+                    }}
+                Button{id:aiBridgeRevoke;text:"Révoquer";enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué."}}
             }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:"Session privée : "+aiHelpDialog.bridgeDirectory+"\nAutorisée pour la session Linux locale. Demandez à votre assistant d’utiliser le pont Wapititune ; aucun secret à copier dans le chat."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;text:"Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:aiHelpDialog.review.tracks?"Proposition reçue : vérifiez la liste avant de la créer.":"Session privée autorisée · 5 minutes maximum. Demandez à votre assistant local de lire la demande Wapititune."}
             Timer{interval:220;repeat:true;running:aiHelpDialog.opened&&aiHelpDialog.bridgeDirectory.length>0
                 onTriggered:{
                     const result=JSON.parse(backend.aiBridgePoll())
@@ -6378,15 +6395,29 @@ ApplicationWindow {
                     if(result.proposal){aiInput.text=result.proposal;aiReview.clicked();aiConfirm.checked=false;aiHelpDialog.journal="Proposition reçue. Vérifiez le nom et l’ordre avant de confirmer."}
                 }
             }
-            Label{visible:!aiCatalogMode.checked;text:"Copiez uniquement si vous souhaitez partager ces informations avec le service de votre choix.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            ScrollView{visible:!aiCatalogMode.checked;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:65;clip:true
-                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"La sélection préparée apparaîtra ici. Identifiants temporaires, aucun chemin."}
+            CheckBox{visible:backend.aiOptIn;text:"Détails techniques / copier-coller manuel";checked:aiHelpDialog.expert;onToggled:aiHelpDialog.expert=checked}
+            RowLayout{
+                visible:aiHelpDialog.expert&&backend.aiOptIn;Layout.fillWidth:true
+                Button{id:aiPrepare;text:"Préparer la sélection (JSON)";enabled:backend.aiOptIn&&!aiCatalogMode.checked&&!backend.busy&&root.selectedRows().length>0&&root.selectedRows().length<=100&&!aiHelpDialog.bridgeDirectory.length;onClicked:{
+                    aiHelpDialog.clearSession()
+                    const v=JSON.parse(backend.aiHelpExport(JSON.stringify(root.selectedRows().map(r=>String(r.track_id)))))
+                    if(v.error){aiHelpDialog.journal=v.error;return}
+                    aiExport.text=JSON.stringify(v,null,2);aiHelpDialog.journal=v.tracks.length+" métadonnée(s) préparée(s), aucune transmission."
+                }}
+                Button{id:aiBridgeStart;text:"Autoriser le pont technique (5 min)";enabled:backend.aiOptIn&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
+                    const result=JSON.parse(aiCatalogMode.checked?backend.aiBridgeStartCatalog(true):backend.aiBridgeStart())
+                    if(result.error){aiHelpDialog.journal=result.error;return}
+                    aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="Pont local autorisé. La création reste à confirmer ici."
+                }}
             }
-            Label{text:"Collez la proposition JSON du service choisi (session, name, tracks).";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:65;clip:true
-                TextArea{id:aiInput;enabled:aiEnabled.checked&&(aiExport.text.length>0||(aiCatalogMode.checked&&aiHelpDialog.bridgeDirectory.length>0));selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Proposition JSON";onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
+            Label{visible:aiHelpDialog.expert&&aiHelpDialog.bridgeDirectory.length>0;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;text:"Session privée : "+aiHelpDialog.bridgeDirectory}
+            ScrollView{visible:aiHelpDialog.expert&&!aiCatalogMode.checked;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
+                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Sélection JSON. Identifiants temporaires ; aucun chemin."}
             }
-            Button{id:aiReview;text:"Vérifier la proposition";enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
+            ScrollView{visible:aiHelpDialog.expert;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
+                TextArea{id:aiInput;enabled:backend.aiOptIn&&(aiExport.text.length>0||aiHelpDialog.bridgeDirectory.length>0);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Proposition JSON (session, name, tracks)";onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
+            }
+            Button{id:aiReview;visible:aiHelpDialog.expert;text:"Vérifier la proposition JSON";enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
                 aiConfirm.checked=false
                 const v=JSON.parse(backend.aiHelpReview(aiInput.text))
                 aiHelpDialog.review=v.error?({}):v
@@ -6395,12 +6426,13 @@ ApplicationWindow {
             ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true;visible:!!aiHelpDialog.review.tracks
                 TextArea{id:aiOrder;readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap;text:aiHelpDialog.review.tracks?aiHelpDialog.review.name+"\n"+aiHelpDialog.review.tracks.map((r,i)=>(i+1)+". "+r.title+" — "+r.artist).join("\n"):""}
             }
+            Item{Layout.fillHeight:true;visible:!aiHelpDialog.expert&&!aiHelpDialog.review.tracks}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.directReadonly&&!backend.nativeEditable;text:"ITL historique : consultation seulement. Créez une copie modifiable pour enregistrer une liste."}
-            CheckBox{id:aiConfirm;text:"J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement";enabled:aiEnabled.checked&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
+            CheckBox{id:aiConfirm;visible:!!aiHelpDialog.review.tracks;text:"J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement";enabled:backend.aiOptIn&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
             Label{Layout.fillWidth:true;textFormat:Text.PlainText;wrapMode:Text.WordWrap;text:aiHelpDialog.journal}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
                 Button{id:aiClose;text:"Fermer";onClicked:aiHelpDialog.close()}
-                Button{id:aiCreate;text:"Créer la liste";highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
+                Button{id:aiCreate;visible:!!aiHelpDialog.review.tracks;text:"Créer la liste";highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
                     const accepted=backend.aiHelpApply(aiConfirm.checked)
                     aiHelpDialog.clearSession()
                     aiHelpDialog.journal=accepted?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
@@ -6412,11 +6444,12 @@ ApplicationWindow {
     Dialog {
         id:preferences;popupType:Popup.Item;width:Math.min(root.width-40,730);height:Math.min(root.height-40,540)
         anchors.centerIn:parent;title:"Préférences";modal:true
+        property int requestedTab:0
         onOpened:{
             root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
             root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
             root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
-            prefsTabs.currentIndex=0
+            prefsTabs.currentIndex=requestedTab;requestedTab=0
         }
         ColumnLayout{
             anchors.fill:parent;spacing:8
@@ -6469,8 +6502,14 @@ ApplicationWindow {
                 Label{text:"Téléchargements automatiques non pris en charge"}
                 ColumnLayout{
                     Label{text:"Aide IA locale";font.bold:true}
-                    Label{text:"Désactivée par défaut. Aucune connexion automatique à ChatGPT, aucun compte ni clé API. L’accès est limité à la sélection que vous choisissez de partager.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Button{text:"Ouvrir Aide IA…";onClicked:{preferences.close();aiHelpDialog.open()}}
+                    Label{text:"Désactivée par défaut. Activez la fonctionnalité si vous souhaitez utiliser un assistant local. Ce réglage est mémorisé immédiatement, mais ne donne aucun accès permanent : chaque demande nécessite une autorisation de 5 minutes. Aucun compte ChatGPT ni clé API.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA locale";checked:backend.aiOptIn;onClicked:{
+                        const requested=checked
+                        if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}
+                        else root.prefError=""
+                    }}
+                    Label{text:backend.aiOptIn?"Fonctionnalité activée. Aucun accès actif n’est autorisé par ce réglage.":"Désactivée. Les sessions éventuelles sont révoquées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Button{text:"Ouvrir Aide IA…";enabled:backend.aiOptIn;onClicked:{preferences.close();aiHelpDialog.open()}}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{

@@ -12,6 +12,12 @@ const IO_DEADLINE:Duration=Duration::from_millis(750);
 const MAX_REQUEST:usize=32*1024;
 const MAX_EXPORT:usize=512*1024;
 const MAX_AUTH_REQUESTS:usize=20_000;
+const MAX_PROMPT_BYTES:usize=8192;
+pub fn validate_prompt(prompt:&str)->Result<String,String>{
+    let value=prompt.trim();
+    if value.is_empty()||prompt.len()>MAX_PROMPT_BYTES||prompt.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("Demande locale vide, invalide ou trop longue (8 Kio UTF-8).".into())}
+    Ok(value.to_owned())
+}
 
 fn random_hex()->io::Result<String>{
     let mut bytes=[0u8;24];fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -40,7 +46,7 @@ struct Export {version:u8,session:String,tracks:Vec<Track>,instruction:String}
 struct Proposal {session:String,name:String,tracks:Vec<String>}
 #[derive(Deserialize)]
 #[serde(tag="operation",rename_all="snake_case",deny_unknown_fields)]
-enum Request { Metadata{token:String}, Search{token:String,query:SearchQuery}, Propose{token:String,proposal:Proposal} }
+enum Request { Prompt{token:String}, Metadata{token:String}, Search{token:String,query:SearchQuery}, Propose{token:String,proposal:Proposal} }
 #[derive(Clone,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
 struct SearchQuery {field:String,#[serde(rename="match")] mode:String,value:String,limit:usize,cursor:Option<String>}
@@ -49,6 +55,7 @@ pub struct ReceivedProposal {pub json:String,pub scope:Option<crate::ai_help::Se
 
 struct Mailbox{
     export:Value,
+    prompt:Option<String>,
     session:String,
     aliases:BTreeSet<String>,
     capability:String,
@@ -72,12 +79,12 @@ impl Mailbox{
             }
             let _=t.duration_ms;
         }
-        Ok(Self{export,session:e.session,aliases,capability,submitted:false,inbox:None,authenticated:0,catalog:None})
+        Ok(Self{export,prompt:None,session:e.session,aliases,capability,submitted:false,inbox:None,authenticated:0,catalog:None})
     }
     fn new_catalog(path:&Path,capability:String)->Result<Self,String>{
         let scope=crate::ai_help::Session::catalog_scope(path)?;
         let session=scope.token().to_owned();
-        Ok(Self{export:Value::Null,session,aliases:BTreeSet::new(),capability,submitted:false,inbox:None,authenticated:0,catalog:Some(CatalogAccess{scope,cursors:BTreeMap::new()})})
+        Ok(Self{export:Value::Null,prompt:None,session,aliases:BTreeSet::new(),capability,submitted:false,inbox:None,authenticated:0,catalog:Some(CatalogAccess{scope,cursors:BTreeMap::new()})})
     }
     fn search(&mut self,mut query:SearchQuery)->Value{
         if self.submitted{return json!({"error":"Une proposition est déjà en attente de confirmation."})}
@@ -100,11 +107,12 @@ impl Mailbox{
     }
     fn request(&mut self,r:Request,peer:u32,owner:u32)->Value{
         if peer!=owner{return json!({"error":"Accès refusé."})}
-        let token=match &r{Request::Metadata{token}|Request::Search{token,..}|Request::Propose{token,..}=>token};
+        let token=match &r{Request::Prompt{token}|Request::Metadata{token}|Request::Search{token,..}|Request::Propose{token,..}=>token};
         if !same(token,&self.capability){return json!({"error":"Accès refusé."})}
         if self.authenticated>=MAX_AUTH_REQUESTS{return json!({"error":"Session épuisée, demandez une nouvelle autorisation."})}
         self.authenticated+=1;
         match r{
+            Request::Prompt{..}=>if self.submitted{json!({"error":"Proposition déjà déposée."})}else if let Some(text)=self.prompt.as_ref(){json!({"prompt":{"version":1,"session":self.session,"text":text,"scope":if self.catalog.is_some(){"catalog"}else{"selection"}}})}else{json!({"error":"Aucune demande préparée pour cette session."})},
             Request::Metadata{..}=>if self.submitted||self.catalog.is_some(){json!({"error":"Mode catalogue : utilisez une recherche explicite."})}else{json!({"metadata":self.export})},
             Request::Search{query,..}=>self.search(query),
             Request::Propose{proposal:p,..}=>{
@@ -114,7 +122,7 @@ impl Mailbox{
                     return json!({"error":"Proposition hors du périmètre autorisé."})
                 }
                 self.inbox=Some(json!({"session":p.session,"name":p.name.trim(),"tracks":p.tracks}).to_string());
-                self.submitted=true;
+                self.submitted=true;self.prompt=None;
                 json!({"accepted":true,"message":"Proposition en attente de révision et confirmation dans Wapititune. Aucun enregistrement."})
             }
         }
@@ -128,6 +136,7 @@ pub struct LocalBridge{
     active:Arc<AtomicBool>,
     mailbox:Arc<Mutex<Mailbox>>,
     worker:Option<thread::JoinHandle<()>>,
+    expires_at:Instant,
 }
 impl LocalBridge{
     pub fn start(export:Value)->Result<Self,String>{
@@ -138,6 +147,22 @@ impl LocalBridge{
         let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         Self::start_mailbox(&runtime,Mailbox::new_catalog(path,token)?,TTL)
+    }
+    /// Prompt is stored only in the authorized in-memory mailbox, never
+    /// on disk, and is retrieved via the existing peer/token/TTL gate.
+    pub fn start_prompt(export:Value,prompt:&str)->Result<Self,String>{
+        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let text=validate_prompt(prompt)?;
+        let token=random_hex().map_err(|_|"Aléa indisponible.")?;
+        let mut mailbox=Mailbox::new(export,token)?;mailbox.prompt=Some(text);
+        Self::start_mailbox(&runtime,mailbox,TTL)
+    }
+    pub fn start_catalog_prompt(path:&Path,prompt:&str)->Result<Self,String>{
+        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let text=validate_prompt(prompt)?;
+        let token=random_hex().map_err(|_|"Aléa indisponible.")?;
+        let mut mailbox=Mailbox::new_catalog(path,token)?;mailbox.prompt=Some(text);
+        Self::start_mailbox(&runtime,mailbox,TTL)
     }
     fn start_for(runtime:&Path,export:Value,ttl:Duration)->Result<Self,String>{
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
@@ -161,7 +186,7 @@ impl LocalBridge{
         let listener=match init{Ok(l)=>l,Err(_)=>{cleanup(&directory);return Err("Impossible d'initialiser le pont local.".into())}};
         let active=Arc::new(AtomicBool::new(true));
         let (flag,box_,dir)=(active.clone(),mailbox.clone(),directory.clone());
-        let owner=uid();let began=Instant::now();
+        let owner=uid();let began=Instant::now();let expires_at=began+ttl;
         let worker=thread::Builder::new().name("wapititune-ai-mailbox".into()).spawn(move||{
             while flag.load(Ordering::Acquire)&&began.elapsed()<ttl{
                 match listener.accept(){
@@ -184,17 +209,18 @@ impl LocalBridge{
                 }
             }
             flag.store(false,Ordering::Release);
-            if let Ok(mut m)=box_.lock(){m.inbox=None;m.capability.clear();m.export=Value::Null;m.aliases.clear();m.session.clear();m.catalog=None;}
+            if let Ok(mut m)=box_.lock(){m.inbox=None;m.prompt=None;m.capability.clear();m.export=Value::Null;m.aliases.clear();m.session.clear();m.catalog=None;}
             drop(listener);cleanup(&dir);
         });
         let worker=match worker{Ok(w)=>w,Err(_)=>{cleanup(&directory);return Err("Impossible de lancer la session locale.".into())}};
-        Ok(Self{directory,active,mailbox,worker:Some(worker)})
+        Ok(Self{directory,active,mailbox,worker:Some(worker),expires_at})
     }
     pub fn directory(&self)->&Path{&self.directory}
-    pub fn active(&self)->bool{self.active.load(Ordering::Acquire)}
+    pub fn active(&self)->bool{self.active.load(Ordering::Acquire)&&Instant::now()<self.expires_at}
     pub fn take_proposal(&self)->Option<ReceivedProposal>{
         if !self.active(){return None}
         let mut m=self.mailbox.try_lock().ok()?;
+        if !self.active(){return None}
         let json=m.inbox.take()?;
         let scope=m.catalog.take().map(|c|c.scope);
         Some(ReceivedProposal{json,scope})
@@ -277,6 +303,22 @@ mod tests{
         let p=bridge.directory().to_owned();
         thread::sleep(Duration::from_millis(200));assert!(!bridge.active()&&!p.exists());drop(bridge);
         fs::remove_dir(runtime).unwrap();
+    }
+    #[test]
+    fn prompt_is_bounded_scoped_and_memory_only(){
+        assert!(validate_prompt("   ").is_err());assert!(validate_prompt(&"é".repeat(4097)).is_err());assert!(validate_prompt("bad\0text").is_err());
+        let runtime=runtime();let mut mailbox=Mailbox::new(export(),"a".repeat(48)).unwrap();mailbox.prompt=Some(validate_prompt("  Une liste fictive\nMerci  ").unwrap());
+        assert!(mailbox.request(Request::Prompt{token:"a".repeat(48)},uid().wrapping_add(1),uid())["error"].is_string());
+        let bridge=LocalBridge::start_mailbox(&runtime,mailbox,Duration::from_secs(2)).unwrap();
+        let p=bridge.directory().to_owned();let token=fs::read_to_string(p.join("capability")).unwrap();
+        assert!(send(&p,json!({"operation":"prompt","token":"wrong"}))["error"].is_string());
+        let answer=send(&p,json!({"operation":"prompt","token":token}));
+        assert_eq!(answer["prompt"],json!({"version":1,"session":"a".repeat(48),"scope":"selection","text":"Une liste fictive\nMerci"}));
+        let names=fs::read_dir(&p).unwrap().map(|r|r.unwrap().file_name().to_string_lossy().into_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(names,BTreeSet::from(["bridge.sock".to_owned(),"capability".to_owned()]));
+        assert_eq!(send(&p,json!({"operation":"propose","token":token,"proposal":{"session":"a".repeat(48),"name":"Mix","tracks":["t1"]}}))["accepted"],true);
+        assert!(send(&p,json!({"operation":"prompt","token":token}))["error"].is_string());
+        drop(bridge);assert!(!p.exists());fs::remove_dir(runtime).unwrap();
     }
     #[test]
     fn peer_uid_check_and_no_arbitrary_export(){

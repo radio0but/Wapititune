@@ -38,11 +38,13 @@ def run(d,source,large):
             try:
                 wait(log,proc,"CATALOG_BRIDGE_READY")
                 session=Path(local(env,"list")["sessions"][0])
+                prompt=local(env,"prompt",session);assert prompt["text"]=="Find three diagnostic catalogue songs" and prompt["scope"]=="catalog"
                 local(env,"metadata",session,ok=False)
                 query={"field":"artist","match":"exact","value":"ÉTOILE FICTION","limit":100}
                 st=time.monotonic()
                 a=local(env,"search",session,input=json.dumps(query))
                 print("Exact artist query round trip",round((time.monotonic()-st)*1000,2),"ms")
+                assert a["session"]==prompt["session"]
                 assert len(a["tracks"])==(100 if large else 2) and all(r["artist"]=="Étoile Fiction" for r in a["tracks"])
                 assert all(set(r)=={"id","title","artist","album","genre","duration_ms","persistent_id","year","rating","play_count"} for r in a["tracks"])
                 assert "Location" not in json.dumps(a) and "private" not in json.dumps(a) and "file:" not in json.dumps(a)

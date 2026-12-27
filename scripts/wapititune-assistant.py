@@ -81,6 +81,11 @@ def request(p, payload):
         # Explicit allowlist: never display an unexpected capability/token.
         if "error" in data:
             raise ValueError("Local server refused the request")
+        if payload["operation"] == "prompt":
+            result = data.get("prompt")
+            if not isinstance(result,dict) or set(result)!={"version","session","text","scope"} or result["version"]!=1 or result["scope"] not in ("catalog","selection") or not isinstance(result["session"],str) or not re.fullmatch(r"[a-f0-9]{48}",result["session"]) or not isinstance(result["text"],str) or not (0<len(result["text"].encode())<=8192):
+                raise ValueError("Unexpected prompt")
+            return result
         if payload["operation"] in ("metadata", "search"):
             is_search = payload["operation"] == "search"
             result = data.get("search" if is_search else "metadata")
@@ -99,7 +104,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     subs = p.add_subparsers(dest="op", required=True)
     subs.add_parser("list")
-    for op in ("metadata", "search", "propose"):
+    for op in ("prompt", "metadata", "search", "propose"):
         sub = subs.add_parser(op)
         sub.add_argument("session", help="Exact private session directory displayed in Wapititune")
     a = p.parse_args()

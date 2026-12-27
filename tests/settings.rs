@@ -106,3 +106,14 @@ fn playback_bookmark_is_opt_in_identity_bound_and_reversible(){
     s.remember_playback=false;s.playback_bookmark=None;s.save(&p).unwrap();assert!(!Settings::load(&p).unwrap().remember_playback&&Settings::load(&p).unwrap().playback_bookmark.is_none());
     fs::remove_dir_all(d).unwrap();
 }
+
+
+#[test]
+fn ai_opt_in_is_false_for_old_settings_and_roundtrips(){
+ let d=std::env::temp_dir().join(format!("rockdock-ai-optin-{}",std::process::id()));fs::create_dir(&d).unwrap();let p=d.join("settings.json");
+ let mut s=Settings::default();assert!(!s.ai_help_opt_in);s.save(&p).unwrap();
+ let mut previous:serde_json::Value=serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();previous.as_object_mut().unwrap().remove("ai_help_opt_in");fs::write(&p,previous.to_string()).unwrap();
+ assert!(!Settings::load(&p).unwrap().ai_help_opt_in);
+ s.ai_help_opt_in=true;s.save(&p).unwrap();assert!(Settings::load(&p).unwrap().ai_help_opt_in);
+ s.ai_help_opt_in=false;s.save(&p).unwrap();assert!(!Settings::load(&p).unwrap().ai_help_opt_in);fs::remove_dir_all(d).unwrap();
+}

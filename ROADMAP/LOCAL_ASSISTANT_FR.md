@@ -4,12 +4,13 @@ Ce pont permet à un assistant **déjà autorisé par l'utilisateur à exécuter
 
 ## Parcours utilisateur et Dot
 
-1. Dans Wapititune, sélectionner de 1 à 100 morceaux (pas un dossier, pas toute la collection), ouvrir **Aide IA**, activer pour cette session seulement, cliquer Préparer la sélection. Vérifier le contenu affiché (titre, artiste, album, genre, durée, alias temporaires).
-2. Cliquer **Autoriser l'assistant local (5 min)**. Wapititune affiche le répertoire de session privé (pas le secret). Dire au Dot : « Utilise mon pont Wapititune local pour proposer une liste avec cette sélection. » Ne jamais copier la capacité dans un chat ni un journal. Si plusieurs sessions sont listées, indiquer celle affichée. Pour une collection historique non modifiable, seule la consultation est autorisée.
+1. Dans Préférences → Aide IA, activer la fonction (désactivée au départ). Ouvrir **Aide IA**, saisir la demande, sélectionner de 1 à 100 morceaux ou cocher le mode catalogue.
+2. Cliquer **Envoyer à l’assistant local (5 min)**. Wapititune indique l'attente et les détails techniques affichent le répertoire de session privé (pas le secret). Dire au Dot : « Utilise mon pont Wapititune local pour proposer une liste avec cette sélection. » Ne jamais copier la capacité dans un chat ni un journal. Si plusieurs sessions sont listées, indiquer celle affichée. Pour une collection historique non modifiable, seule la consultation est autorisée.
 3. L'assistant peut utiliser les commandes suivantes sur **le même poste, compte Linux et XDG_RUNTIME_DIR**. Ces exemples sont depuis le dossier du code; l'installation n'est pas requise.
 
    ```sh
    python3 scripts/wapititune-assistant.py list
+   python3 scripts/wapititune-assistant.py prompt <répertoire-affiché>
    python3 scripts/wapititune-assistant.py metadata <répertoire-affiché>
    python3 scripts/wapititune-assistant.py propose <répertoire-affiché> < proposition.json
    ```
@@ -20,10 +21,10 @@ Ce pont permet à un assistant **déjà autorisé par l'utilisateur à exécuter
 ## Périmètre de sécurité
 
 - Le listener n'existe que si la personne a activé l'Aide IA, préparé sa sélection (ou opté explicitement pour le mode catalogue) et autorisé ce pont. Socket Unix local 0600 dans un sous-répertoire aléatoire du XDG_RUNTIME_DIR owner 0700; le parent doit être canonique, appartenir à l'UID et être 0700. Le serveur vérifie SO_PEERCRED/euid avant de lire, puis une capacité aléatoire distincte du jeton de corrélation. Le client vérifie les propriétaires, permissions, socket et UID du serveur; le secret est lu d'un fichier régulier 0600 non symlink.
-- Les opérations possibles sont metadata/propose en mode sélection, search/propose en mode catalogue. Requêtes JSON strictes, limite 32 Kio, délai absolu de lecture/écriture 750 ms, maximum 20 000 demandes authentifiées et une seule proposition par session. Aucun argument chemin dans le protocole. Chaque réponse est bornée à 100 morceaux, et une liste à 100 occurrences; IDs inconnus, jeton faux, actions supplémentaires, rejeu d'une proposition refusés.
+- Les opérations possibles sont prompt/metadata/propose en mode sélection, prompt/search/propose en mode catalogue. Requêtes JSON strictes, limite 32 Kio, délai absolu de lecture/écriture 750 ms, maximum 20 000 demandes authentifiées et une seule proposition par session. Aucun argument chemin dans le protocole. Chaque réponse est bornée à 100 morceaux, et une liste à 100 occurrences; IDs inconnus, jeton faux, actions supplémentaires, rejeu d'une proposition refusés.
 - Fermeture/annulation, Révoquer, nouvelle sélection, changement de bibliothèque et application mettent fin au pont et effacent la session; expiration au bout de 5 minutes. Le listener et les deux fichiers temporaires connus sont retirés; aucune suppression récursive. Le journal GUI indique l'état sans jeton ni données privées persistantes. Le presse-papiers n'est jamais rempli automatiquement. Aucun accès réseau; l'assistant peut transmettre lui-même des métadonnées au service IA qu'il utilise, uniquement dans le cadre expressément choisi.
-- Limite fondamentale : **un autre UID** ne peut ni lire la capacité ni se connecter normalement, et la vérification pair ajoute un contrôle. Un programme du **même UID** qui dispose déjà d'un accès arbitraire aux fichiers de l'utilisateur peut lire une capacité 0600, tout comme il peut lire sa bibliothèque. Ce n'est pas un sandbox contre un programme compromis du même compte, ni une preuve cryptographique que le processus est exclusivement Dot. La capacité éphémère autorise un client local et seulement ces deux opérations. Une autre connexion n'ayant pas la capacité est refusée. Ne pas utiliser dans une session Linux non fiable. Pas d'accès automatique depuis un service distant.
-- Le bouton navigateur ChatGPT demeure facultatif; aucune authentification OpenAI n'est intégrée dans cette étape. Pour l'étape officielle SIWC distincte, voir SIGN_IN_CHATGPT_FR.md.
+- Limite fondamentale : **un autre UID** ne peut ni lire la capacité ni se connecter normalement, et la vérification pair ajoute un contrôle. Un programme du **même UID** qui dispose déjà d'un accès arbitraire aux fichiers de l'utilisateur peut lire une capacité 0600, tout comme il peut lire sa bibliothèque. Ce n'est pas un sandbox contre un programme compromis du même compte, ni une preuve cryptographique que le processus est exclusivement Dot. La capacité éphémère autorise un client local et seulement les opérations de cette session. Une autre connexion n'ayant pas la capacité est refusée. Ne pas utiliser dans une session Linux non fiable. Pas d'accès automatique depuis un service distant.
+- Le navigateur peut être ouvert séparément; aucune authentification OpenAI n'est intégrée dans cette étape. Pour l'étape officielle SIWC distincte, voir SIGN_IN_CHATGPT_FR.md.
 
 ## Tests exécutés
 
@@ -33,7 +34,7 @@ Ce pont permet à un assistant **déjà autorisé par l'utilisateur à exécuter
 
 ## Autorisation distincte : recherche dans toute la bibliothèque
 
-Le mode sélection reste le défaut. Dans **Aide IA**, activer, puis cocher « Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min) » et cliquer « Autoriser la recherche locale ». Aucune sélection manuelle n'est nécessaire et aucune collection entière n'est transmise automatiquement. Le Dot peut alors trouver des morceaux avec des critères précis, sans que l'utilisateur sélectionne un par un les titres.
+Le mode sélection reste le défaut. Après activation des Préférences, dans **Aide IA**, cocher « Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min) » et cliquer « Envoyer à l’assistant local (5 min) » après avoir saisi la demande. Aucune sélection manuelle n'est nécessaire et aucune collection entière n'est transmise automatiquement. Le Dot peut alors trouver des morceaux avec des critères précis, sans que l'utilisateur sélectionne un par un les titres.
 
 Depuis le dossier du code, après l'accord explicite de l'utilisateur :
 
@@ -50,3 +51,16 @@ Construire le même JSON `{"session":"<session de la réponse search>","name":"M
 Le catalogue est consulté par un worker local, l'interface ne charge pas la collection de façon anticipée. Changer de bibliothèque ou révoquer détruit l'autorisation; une opération en cours ne renvoie pas une réponse après révocation/expiration. La création demeure une transaction séparée, avec validation d'autorité de l'ITL et des métadonnées exactes. Une bibliothèque historique demeure lecture seule.
 
 Exemple de parcours complet : `{"field":"title","match":"contains","value":"","limit":100}` renvoie la première page. Refaire la même requête avec `"cursor":"<next_cursor>"` jusqu’à `null`. Les identifiants `id` sont des alias temporaires utilisables dans `propose`; `persistent_id` est l’identifiant de bibliothèque quand il est disponible, et ne remplace pas l’alias dans la proposition. `duration_ms` est en millisecondes, `rating` suit l’échelle du catalogue (généralement 0–100), les valeurs absentes sont `null` sauf durée absente qui vaut 0. Les données peuvent changer pendant le parcours : aucun instantané global n’est garanti et une proposition est refusée si ses métadonnées ont changé. Le protocole utilise un objet JSON par ligne sur le socket Unix local `bridge.sock`, avec `operation`, `token` et `query` ou `proposal`; le CLI lit le jeton privé dans `capability` et le masque. Aucune opération de modification ou suppression de morceau n’est disponible.
+
+## Demandes naturelles et préférences
+
+Préférences → Aide IA active durablement la fonctionnalité, désactivée par défaut. Ce réglage ne démarre aucun pont, ne connecte aucun compte, n'autorise aucun service réseau et ne confère aucun accès permanent. Le désactiver révoque immédiatement la session locale. La fenêtre Aide IA contient maintenant une demande en langage naturel. Choisissez la sélection volontaire ou cochez l’accès catalogue et cliquez sur **Envoyer à l’assistant local (5 min)** ; le texte reste en mémoire dans la session autorisée et n’est pas envoyé automatiquement. L'application affiche l'attente d'un assistant local connecté, pas une réponse simulée ChatGPT. Ne saisissez pas de secrets.
+
+Le client local autorisé récupère la demande via :
+
+```sh
+python3 scripts/wapititune-assistant.py list
+python3 scripts/wapititune-assistant.py prompt SESSION
+```
+
+La réponse est un objet strict `{version,session,text,scope}`, le texte UTF-8 est limité à 8 Kio. Même UID + capacité, cinq minutes maximum, aucune lecture de la demande après révocation, expiration ou dépôt de la proposition. Aucun fichier de prompt ou historique durable. L’assistant utilise les commandes existantes `metadata` ou `search` selon le périmètre, puis `propose`. L’ordre et le nom de la liste restent à vérifier et confirmer dans Wapititune. Les détails techniques et le copier-coller JSON manuel restent disponibles derrière un choix explicite. Une future intégration de connexion à ChatGPT nécessitera un chantier distinct.
