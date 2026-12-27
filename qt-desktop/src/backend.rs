@@ -632,7 +632,7 @@ pub mod qobject {
         fn siwc_propose(self:Pin<&mut Self>,prompt:&QString,model:&QString,ids:&QString,confirmed:bool)->QString;
         #[qinvokable]
         #[cxx_name="siwcDiscover"]
-        fn siwc_discover(self:Pin<&mut Self>,prompt:&QString,model:&QString,confirmed:bool)->QString;
+        fn siwc_discover(self:Pin<&mut Self>,prompt:&QString,model:&QString,history:&QString,web:bool,confirmed:bool)->QString;
         #[qinvokable]
         #[cxx_name="siwcDiscoverPoll"]
         fn siwc_discover_poll(self:Pin<&mut Self>)->QString;
@@ -1007,7 +1007,7 @@ pub struct Controller {
     siwc_message:String,
     siwc_models:Vec<Value>,
     siwc_models_rx:Option<mpsc::Receiver<Result<Vec<Value>,&'static str>>>,
-    siwc_proposal_rx:Option<mpsc::Receiver<Result<String,&'static str>>>,
+    siwc_proposal_rx:Option<mpsc::Receiver<Result<rockdock::siwc_protocol::ModelReply,&'static str>>>,
     siwc_direct:bool,
     siwc_discover_rx:Option<mpsc::Receiver<Result<rockdock::siwc_browser::CatalogPreview,String>>>,
     siwc_catalogue_preview:Option<rockdock::siwc_browser::CatalogPreview>,
@@ -3507,18 +3507,18 @@ impl qobject::LibraryController {
             let r=self.as_mut().rust_mut().get_mut();r.ai_help_session=Some(session);r.siwc_proposal_rx=Some(rx);r.siwc_direct=true;Ok::<Value,String>(serde_json::json!({"pending":true}))
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
-    pub fn siwc_discover(mut self:Pin<&mut Self>,prompt:&QString,model:&QString,confirmed:bool)->QString{
+    pub fn siwc_discover(mut self:Pin<&mut Self>,prompt:&QString,model:&QString,history:&QString,web:bool,confirmed:bool)->QString{
         let result=(||{if !confirmed||!self.siwc_plan_allowed()||!self.rust().ai_help_enabled||*self.busy()||self.rust().siwc_discover_rx.is_some()||self.rust().siwc_proposal_rx.is_some()||self.rust().ai_bridge.is_some(){return Err("Consentement explicite et forfait requis".to_owned())}
             if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
             let model=model.to_string();if !self.rust().siwc_models.iter().any(|m|m["slug"]==model){return Err("Choisissez un modèle renvoyé pour ce compte.".into())}
-            let prompt=rockdock::local_assistant::validate_prompt(&prompt.to_string())?;let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;
-            self.as_mut().ai_help_cancel();let rx=self.rust().siwc_session.as_ref().ok_or("Compte absent")?.discover(path,prompt,model)?;
+            let prompt=rockdock::local_assistant::validate_prompt(&prompt.to_string())?;let history=rockdock::siwc_protocol::validate_history(&history.to_string())?;let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;
+            self.as_mut().ai_help_cancel();let rx=self.rust().siwc_session.as_ref().ok_or("Compte absent")?.discover(path,prompt,model,history,web)?;
             self.as_mut().rust_mut().get_mut().siwc_discover_rx=Some(rx);Ok::<Value,String>(serde_json::json!({"pending":true}))
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn siwc_discover_poll(mut self:Pin<&mut Self>)->QString{
         if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
-        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_discover_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Recherche interrompue".into())),Err(_)=>None}){r.siwc_discover_rx=None;return match result{Ok(v) if r.path.as_ref().is_some_and(|p|v.matches(p))=>{let preview=v.summary();r.siwc_catalogue_preview=Some(v);q(&serde_json::json!({"pending":false,"preview":preview}).to_string())},Ok(_)=>q("{\"error\":\"Bibliothèque changée ou recherche expirée\"}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_discover_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Recherche interrompue".into())),Err(_)=>None}){r.siwc_discover_rx=None;return match result{Ok(v) if r.path.as_ref().is_some_and(|p|v.matches(p))=>{let preview=v.summary();if v.has_candidates(){r.siwc_catalogue_preview=Some(v);}q(&serde_json::json!({"pending":false,"preview":preview}).to_string())},Ok(_)=>q("{\"error\":\"Bibliothèque changée ou recherche expirée\"}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}}
         q(&serde_json::json!({"pending":r.siwc_discover_rx.is_some()}).to_string())
     }
     pub fn siwc_catalogue_send(mut self:Pin<&mut Self>,confirmed:bool)->QString{
@@ -3531,7 +3531,7 @@ impl qobject::LibraryController {
     }
     pub fn siwc_proposal_poll(mut self:Pin<&mut Self>)->QString{
         if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
-        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_proposal_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Requête interrompue")),Err(_)=>None}){r.siwc_proposal_rx=None;return match result{Ok(v)=>q(&serde_json::json!({"pending":false,"proposal":v}).to_string()),Err(e)=>{self.as_mut().ai_help_cancel();q(&serde_json::json!({"error":e}).to_string())}}}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_proposal_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Requête interrompue")),Err(_)=>None}){r.siwc_proposal_rx=None;return match result{Ok(v)=>q(&serde_json::json!({"pending":false,"proposal":v.proposal,"answer":v.answer}).to_string()),Err(e)=>{self.as_mut().ai_help_cancel();q(&serde_json::json!({"error":e}).to_string())}}}
         q(&serde_json::json!({"pending":r.siwc_proposal_rx.is_some()}).to_string())
     }
     pub fn save_ai_opt_in(mut self:Pin<&mut Self>,enabled:bool)->bool{
