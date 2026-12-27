@@ -37,6 +37,8 @@ pub mod qobject {
         #[qproperty(bool, playlist_artwork_mode, cxx_name="playlistArtworkMode")]
         #[qproperty(QString, playlist_summary, cxx_name="playlistSummary")]
         #[qproperty(bool, playlist_summary_pending, cxx_name="playlistSummaryPending")]
+        #[qproperty(QString, mix_tiles, cxx_name="mixTiles")]
+        #[qproperty(bool, mix_tiles_pending, cxx_name="mixTilesPending")]
         #[qproperty(QString, status)]
         #[qproperty(QString, direct_open_failure, cxx_name="directOpenFailure")]
         #[qproperty(QString, heading)]
@@ -97,6 +99,7 @@ pub mod qobject {
         #[qproperty(f64, preferred_volume, cxx_name = "preferredVolume")]
         #[qproperty(bool, remember_playback, cxx_name="rememberPlayback")]
         #[qproperty(bool, resume_available, cxx_name="resumeAvailable")]
+        #[qproperty(QString, section_view_settings, cxx_name="sectionViewSettings")]
         #[qproperty(QString, table_layout, cxx_name="tableLayout")]
         #[qproperty(QString, library_name, cxx_name="libraryName")]
         #[qproperty(QString, append_report, cxx_name="appendReport")]
@@ -519,6 +522,9 @@ pub mod qobject {
         #[cxx_name="requestAlbumThumbnail"]
         fn request_album_thumbnail(self:Pin<&mut Self>,id:&QString);
         #[qinvokable]
+        #[cxx_name = "prioritizeAlbumThumbnails"]
+        fn prioritize_album_thumbnails(self:Pin<&mut Self>,ids:&QString);
+        #[qinvokable]
         #[cxx_name = "pollThumbnails"]
         fn poll_thumbnails(self:Pin<&mut Self>);
         #[qinvokable]
@@ -560,6 +566,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="pollPlaylistSummary"]
         fn poll_playlist_summary(self:Pin<&mut Self>);
+        #[qinvokable]
+        #[cxx_name="requestMixTiles"]
+        fn request_mix_tiles(self:Pin<&mut Self>,ordinals:&QString);
+        #[qinvokable]
+        #[cxx_name="pollMixTiles"]
+        fn poll_mix_tiles(self:Pin<&mut Self>);
         #[qinvokable]
         fn poll(self: Pin<&mut Self>);
         #[qinvokable]
@@ -691,6 +703,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="saveTableLayout"]
         fn save_table_layout(self:Pin<&mut Self>,layout:&QString);
+        #[qinvokable]
+        #[cxx_name="saveSectionView"]
+        fn save_section_view(self:Pin<&mut Self>,section:&QString,view:&QString)->bool;
         #[qinvokable]
         #[cxx_name="savePreferences"]
         fn save_preferences(self:Pin<&mut Self>,copy:bool,parent:&QString,media_name:&QString,library_name:&QString,volume:f64,layout:&QString,remember:bool)->bool;
@@ -899,6 +914,11 @@ pub struct Controller {
     summary_serial:u64,
     summary_target:Option<(PathBuf,usize,u64)>,
     summary_rx:Option<mpsc::Receiver<(u64,Result<Value,String>)>>,
+    mix_tiles:QString,
+    mix_tiles_pending:bool,
+    mix_target:Option<(PathBuf,Vec<usize>)>,
+    mix_worker:Option<(PathBuf,Arc<AtomicBool>,mpsc::Receiver<(usize,Value)>)>,
+    mix_results:serde_json::Map<String,Value>,
 
     status: QString,
     direct_open_failure: QString,
@@ -933,11 +953,13 @@ pub struct Controller {
     artist_detail:QString,
     thumbs_pending:bool,
     thumb_epoch:i32,
-    thumb_tx:Option<mpsc::SyncSender<String>>,
+    thumb_tx:Option<mpsc::SyncSender<()>>,
+    thumb_queue:Option<std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<(String,bool)>>>>,
     thumb_rx:Option<mpsc::Receiver<(String,String)>>,
     thumb_waiting:std::collections::BTreeSet<String>,
     thumb_cache:std::collections::BTreeMap<String,String>,
     thumb_order:std::collections::VecDeque<String>,
+    thumb_cache_limit:usize,
     column_filter:rockdock::catalog::ColumnFilters,
     import_preview_active:bool,
     import_preview_committed:bool,
@@ -980,6 +1002,7 @@ pub struct Controller {
     remember_playback:bool,
     resume_available:bool,
     table_layout:QString,
+    section_view_settings:QString,
     library_name:QString,
     append_report:QString,
     location_report:QString,
@@ -1030,6 +1053,24 @@ fn recent_libraries_json(settings:&rockdock::settings::Settings)->QString{
 fn q(s: &str) -> QString {
     QString::from(s)
 }
+fn ensure_thumbnail_worker(r:&mut Controller,path:PathBuf){
+        if r.thumb_tx.is_some(){return}
+        let (tx,rx)=mpsc::sync_channel::<()>(1);let (result_tx,result_rx)=mpsc::sync_channel(32);
+        let queue=std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<(String,bool)>::new()));
+        let work=queue.clone();
+        thread::spawn(move ||{
+            let mut sidecars=rockdock::catalog::SidecarCache::default();
+            while rx.recv().is_ok(){
+                loop{
+                    let Some((id,_))=work.lock().unwrap().pop_front()else{break};
+                    let art=if let Some(rep)=id.strip_prefix("album:"){rockdock::catalog::album_artwork_data_uri_cached(&path,rep,&mut sidecars)}else{rockdock::catalog::artwork_data_uri_cached(&path,&id,&mut sidecars)};
+                    let thumb=art.ok().filter(|s|!s.is_empty()).map(|s|qobject::thumbnail_uri(&q(&s)).to_string()).unwrap_or_default();
+                    if result_tx.send((id,thumb)).is_err(){return}
+                }
+            }
+        });
+        r.thumb_tx=Some(tx);r.thumb_queue=Some(queue);r.thumb_rx=Some(result_rx);
+    }
 impl qobject::LibraryController {
     pub fn smoke_monotonic_ms(&self)->f64{
         static START:std::sync::OnceLock<std::time::Instant>=std::sync::OnceLock::new();
@@ -1056,6 +1097,7 @@ impl qobject::LibraryController {
         self.as_mut().set_media_name(q(&settings.media_name));
         self.as_mut().set_preferred_volume(settings.volume);self.as_mut().set_remember_playback(settings.remember_playback);
         self.as_mut().set_table_layout(q(&serde_json::to_string(&settings.table_layout).unwrap_or_default()));
+        self.as_mut().set_section_view_settings(q(&serde_json::to_string(&settings.section_views).unwrap_or_default()));
         self.as_mut().set_library_name(q(&settings.library_name));
         self.as_mut().set_recent_libraries(recent_libraries_json(&settings));
         self.as_mut().rust_mut().get_mut().settings = settings;
@@ -1172,7 +1214,57 @@ impl qobject::LibraryController {
         }
         self.as_mut().launch_playlist_summary();
     }
+    pub fn request_mix_tiles(mut self:Pin<&mut Self>,ordinals:&QString){
+        let ids=serde_json::from_str::<Vec<usize>>(&ordinals.to_string()).unwrap_or_default();
+        let target=self.rust().path.clone().filter(|_|!ids.is_empty()&&ids.len()<=12).map(|p|(p,ids));
+        let r=self.as_mut().rust_mut().get_mut();
+        if let Some((_,cancel,_))=&r.mix_worker{cancel.store(true,Ordering::Relaxed)}
+        r.mix_target=target;r.mix_results.clear();
+        self.as_mut().set_mix_tiles(q("{}"));
+        self.as_mut().launch_mix_tiles();
+    }
+    fn launch_mix_tiles(mut self:Pin<&mut Self>){
+        if self.rust().mix_worker.is_some(){return}
+        let Some((path,ids))=self.as_mut().rust_mut().get_mut().mix_target.take()else{
+            self.as_mut().set_mix_tiles_pending(false);return
+        };
+        let (tx,rx)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));
+        self.as_mut().rust_mut().get_mut().mix_worker=Some((path.clone(),cancel.clone(),rx));
+        self.as_mut().set_mix_tiles_pending(true);
+        thread::spawn(move||{
+            for ordinal in ids {
+                if cancel.load(Ordering::Relaxed){break}
+                let result=match rockdock::catalog::playlist_summary(&path,ordinal){
+                    Ok(v)=>serde_json::json!({"cover_ids":v["cover_ids"],"member_count":v["member_count"]}),
+                    Err(_)=>serde_json::json!({"error":true}),
+                };
+                if cancel.load(Ordering::Relaxed)||tx.send((ordinal,result)).is_err(){break}
+            }
+        });
+    }
+    pub fn poll_mix_tiles(mut self:Pin<&mut Self>){
+        let mut changed=false;let mut finished=false;
+        {
+            let r=self.as_mut().rust_mut().get_mut();
+            let Some((path,cancel,rx))=&r.mix_worker else{return};
+            let active=!cancel.load(Ordering::Relaxed)&&r.path.as_ref()==Some(path);
+            loop {match rx.try_recv(){
+                Ok((ordinal,v))=>if active{r.mix_results.insert(ordinal.to_string(),v);changed=true},
+                Err(mpsc::TryRecvError::Empty)=>break,
+                Err(mpsc::TryRecvError::Disconnected)=>{finished=true;break}
+            }}
+            if finished{r.mix_worker=None;}
+        }
+        if changed{let data=serde_json::to_string(&self.rust().mix_results).unwrap_or_default();self.as_mut().set_mix_tiles(q(&data));}
+        if finished{self.as_mut().launch_mix_tiles();}
+    }
     fn refresh(mut self: Pin<&mut Self>) {
+        let section=self.media_category().to_string();
+        let layout=if self.rust().ordinal.is_none(){self.rust().settings.section_table_layouts.get(&section).unwrap_or(&self.rust().settings.table_layout)}else{&self.rust().settings.table_layout};
+        let encoded=q(&serde_json::to_string(layout).unwrap_or_default());if *self.table_layout()!=encoded{self.as_mut().set_table_layout(encoded)}
+        let group=self.rust().ordinal.is_none()&&self.rust().settings.section_views.get(&section).is_some_and(|v|v.mode=="artwork-list");
+        if group{self.as_mut().set_sort_key(q("album-group"));self.as_mut().set_sort_descending(false);}
+        else if self.sort_key().to_string()=="album-group"{self.as_mut().set_sort_key(q("default"));self.as_mut().set_sort_descending(false);}
         let r = self.rust();
         let Some(path) = r.path.clone() else { return };
         let (offset, ord, query) = (r.offset, r.ordinal, r.query.clone());
@@ -1183,7 +1275,7 @@ impl qobject::LibraryController {
             "artists" | "albums" | "genres" | "composers"
         ) && facet.is_none()
         {
-            match rockdock::catalog::facets(&path, &format!("music-{category}"), PAGE, offset, &query) {
+            match rockdock::catalog::facets_ordered(&path, &format!("music-{category}"), PAGE, offset, &query,&r.settings.section_views.get(&category).cloned().unwrap_or_default()) {
                 Ok(v) => {
                     let rows = v["rows"].as_array().map(Vec::len).unwrap_or(0);
                     let count = v["count"].as_u64().unwrap_or(0) as usize;
@@ -1273,7 +1365,7 @@ impl qobject::LibraryController {
                 rust.last_edited = None;
                 rust.facet_filter = None;
                 rust.column_filter=Default::default();
-                rust.thumb_tx=None;rust.thumb_rx=None;rust.thumb_waiting.clear();rust.thumb_cache.clear();rust.thumb_order.clear();
+                rust.thumb_tx=None;rust.thumb_queue=None;rust.thumb_rx=None;rust.thumb_waiting.clear();rust.thumb_cache.clear();rust.thumb_order.clear();
                 self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
                 self.as_mut().set_native_static_review(q(""));self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
                 self.as_mut().refresh_location_undo();
@@ -1496,7 +1588,7 @@ impl qobject::LibraryController {
         let r=self.rust();let Some(path)=r.path.as_ref()else{return q("[]")};
         let kind=r.media_category.to_string();
         if !matches!(kind.as_str(),"artists"|"albums"|"genres"|"composers")||r.facet_filter.is_some(){return q("[]")}
-        match rockdock::catalog::facets(path,&format!("music-{kind}"),PAGE,offset as usize,&r.query){Ok(v)=>q(&v["rows"].to_string()),Err(_)=>q("[]")}
+        match rockdock::catalog::facets_ordered(path,&format!("music-{kind}"),PAGE,offset as usize,&r.query,&r.settings.section_views.get(&kind).cloned().unwrap_or_default()){Ok(v)=>q(&v["rows"].to_string()),Err(_)=>q("[]")}
     }
     pub fn artist_window(self:Pin<&mut Self>,artist:&QString,offset:i32)->QString {
         if offset<0||offset as usize%PAGE!=0||self.media_category().to_string()!="artists"{return q("[]")}
@@ -1657,7 +1749,9 @@ impl qobject::LibraryController {
                     .set_media_parent(q(&settings.media_parent.to_string_lossy()));
                 self.as_mut().set_media_name(q(&settings.media_name));
                 self.as_mut().set_preferred_volume(settings.volume);self.as_mut().set_remember_playback(settings.remember_playback);
-                self.as_mut().set_table_layout(q(&serde_json::to_string(&settings.table_layout).unwrap_or_default()));
+                let section=self.media_category().to_string();let layout=if self.rust().ordinal.is_none(){settings.section_table_layouts.get(&section).unwrap_or(&settings.table_layout)}else{&settings.table_layout};
+                self.as_mut().set_table_layout(q(&serde_json::to_string(layout).unwrap_or_default()));
+        self.as_mut().set_section_view_settings(q(&serde_json::to_string(&settings.section_views).unwrap_or_default()));
                 self.as_mut().set_library_name(q(&settings.library_name));
                 self.as_mut().set_recent_libraries(recent_libraries_json(&settings));
                 let available=settings.remember_playback&&settings.playback_bookmark.as_ref().is_some_and(|b|self.rust().path.as_ref()==Some(&b.catalog)&&rockdock::catalog::playback_bookmark_row(&b.catalog,&b.track_id).is_ok_and(|(_,id)|id==b.identity));
@@ -1693,10 +1787,28 @@ impl qobject::LibraryController {
         }
         self.as_mut().persist_settings(settings)
     }
+    pub fn save_section_view(mut self:Pin<&mut Self>,section:&QString,view:&QString)->bool{
+        let section=section.to_string();let Ok(view)=serde_json::from_str::<rockdock::settings::SectionView>(&view.to_string())else{self.as_mut().set_status(q("Options d’affichage invalides"));return false};
+        if let Err(e)=view.validate(&section){self.as_mut().set_status(q(&e));return false}
+        let mut settings=self.rust().settings.clone();let previous=settings.section_views.get(&section).cloned().unwrap_or_default();
+        if previous==view{return true}
+        let refresh=section==self.media_category().to_string()&&self.rust().ordinal.is_none()&&(previous.mode=="artwork-list"||view.mode=="artwork-list"||previous.sort!=view.sort||previous.group!=view.group||previous.descending!=view.descending);
+        settings.section_views.insert(section,view);
+        if !self.as_mut().persist_settings(settings){return false}
+        if refresh{self.as_mut().rust_mut().get_mut().offset=0;self.refresh()}
+        true
+    }
     pub fn save_table_layout(mut self:Pin<&mut Self>,layout:&QString){
         let Ok(layout)=serde_json::from_str::<rockdock::settings::TableLayout>(&layout.to_string())else{self.as_mut().set_status(q("Disposition de colonnes invalide"));return};
         if let Err(e)=layout.validate(){self.as_mut().set_status(q(&e));return}
-        let mut settings=self.rust().settings.clone();settings.table_layout=layout;self.as_mut().persist_settings(settings);
+        let mut settings=self.rust().settings.clone();let section=self.media_category().to_string();
+        if self.rust().ordinal.is_none()&&rockdock::settings::SectionView::default().validate(&section).is_ok(){
+            // Legacy All Media preferences retain their established global
+            // default for uncustomized sections and ordinary playlists.
+            if section=="tracks"{settings.table_layout=layout.clone()}
+            settings.section_table_layouts.insert(section,layout);
+        }else{settings.table_layout=layout}
+        self.as_mut().persist_settings(settings);
     }
     pub fn save_volume(mut self: Pin<&mut Self>, volume: f64) {
         if !volume.is_finite() {
@@ -2554,34 +2666,49 @@ impl qobject::LibraryController {
         let Some(path)=self.rust().path.clone()else{return};
         if id.is_empty(){return}
         let r=self.as_mut().rust_mut().get_mut();
-        // A visible cache hit renews its recency. Queue remains bounded;
-        // viewport delegates retry only while a key is actually visible.
-        if r.thumb_cache.contains_key(&id){
-            r.thumb_order.retain(|old|old!=&id);r.thumb_order.push_back(id);return
+        if r.thumb_cache.contains_key(&id){r.thumb_order.retain(|old|old!=&id);r.thumb_order.push_back(id);return}
+        if r.thumb_waiting.contains(&id)||r.thumb_waiting.len()>=96{return}
+        // Direct callers (now playing, playlist rows, Info) retain a bounded
+        // independent request queue. Only the scrolling batch is replaceable.
+        ensure_thumbnail_worker(r,path);
+        let mut queue=r.thumb_queue.as_ref().unwrap().lock().unwrap();
+        if queue.iter().filter(|(_,batch)|!*batch).count()>=32{return}
+        queue.push_back((id.clone(),false));r.thumb_waiting.insert(id);drop(queue);
+        let _=r.thumb_tx.as_ref().unwrap().try_send(());self.as_mut().set_thumbs_pending(true)
+    }
+    pub fn prioritize_album_thumbnails(mut self:Pin<&mut Self>,ids:&QString){
+        let Some(path)=self.rust().path.clone()else{return};
+        let Ok(ids)=serde_json::from_str::<Vec<String>>(&ids.to_string())else{return};
+        if ids.len()>192{return}
+        let r=self.as_mut().rust_mut().get_mut();
+        if ids.is_empty()&&r.thumb_queue.is_none(){return}
+        r.thumb_cache_limit=(ids.len()+32).clamp(128,256);
+        ensure_thumbnail_worker(r,path);
+        let mut queue=r.thumb_queue.as_ref().unwrap().lock().unwrap();
+        // Remove queued obsolete scrolling work. Any one already decoding (or
+        // completed but awaiting poll) is allowed to finish. Keep direct jobs.
+        let mut direct=std::collections::VecDeque::new();
+        while let Some((id,batch))=queue.pop_front(){if batch{r.thumb_waiting.remove(&id);}else{direct.push_back((id,false));}}
+        for rep in ids{
+            if rep.is_empty(){continue}
+            let id=format!("album:{rep}");
+            if r.thumb_cache.contains_key(&id){r.thumb_order.retain(|old|old!=&id);r.thumb_order.push_back(id);continue}
+            if r.thumb_waiting.contains(&id){
+                if let Some(i)=direct.iter().position(|(key,_)|key==&id){direct.remove(i);queue.push_back((id,true));}
+                continue
+            }
+            if r.thumb_waiting.len()>=96{break}
+            r.thumb_waiting.insert(id.clone());queue.push_back((id,true));
         }
-        if r.thumb_waiting.contains(&id)||r.thumb_waiting.len()>=32{return}
-        if r.thumb_tx.is_none(){
-            let (tx,rx)=mpsc::sync_channel::<String>(32);let (result_tx,result_rx)=mpsc::channel();
-            thread::spawn(move ||{
-                let mut sidecars=rockdock::catalog::SidecarCache::default();
-                while let Ok(id)=rx.recv(){
-                    let art=if let Some(rep)=id.strip_prefix("album:"){rockdock::catalog::album_artwork_data_uri_cached(&path,rep,&mut sidecars)}else{rockdock::catalog::artwork_data_uri_cached(&path,&id,&mut sidecars)};
-                    let thumb=art.ok().filter(|s|!s.is_empty()).map(|s|qobject::thumbnail_uri(&q(&s)).to_string()).unwrap_or_default();
-                    if result_tx.send((id,thumb)).is_err(){break}
-                }
-            });
-            r.thumb_tx=Some(tx);r.thumb_rx=Some(result_rx);
-        }
-        if r.thumb_tx.as_ref().is_some_and(|tx|tx.try_send(id.clone()).is_ok()){
-            r.thumb_waiting.insert(id);self.as_mut().set_thumbs_pending(true)
-        }
+        queue.append(&mut direct);drop(queue);
+        let pending=!r.thumb_waiting.is_empty();let _=r.thumb_tx.as_ref().unwrap().try_send(());self.as_mut().set_thumbs_pending(pending)
     }
     pub fn poll_thumbnails(mut self:Pin<&mut Self>){
         let mut changed=false;let r=self.as_mut().rust_mut().get_mut();
         if let Some(rx)=&r.thumb_rx{
             while let Ok((id,thumbnail))=rx.try_recv(){
                 r.thumb_waiting.remove(&id);r.thumb_order.push_back(id.clone());r.thumb_cache.insert(id,thumbnail);changed=true;
-                while r.thumb_order.len()>128{if let Some(old)=r.thumb_order.pop_front(){r.thumb_cache.remove(&old);}}
+                while r.thumb_order.len()>r.thumb_cache_limit.max(128){if let Some(old)=r.thumb_order.pop_front(){r.thumb_cache.remove(&old);}}
             }
         }
         let pending=!r.thumb_waiting.is_empty();
@@ -2774,7 +2901,7 @@ impl qobject::LibraryController {
     }
     fn reset_thumbnails(mut self:Pin<&mut Self>){
         let r=self.as_mut().rust_mut().get_mut();
-        r.thumb_tx=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
+        r.thumb_tx=None;r.thumb_queue=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
         let epoch=self.thumb_epoch().wrapping_add(1);
         self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);self.as_mut().set_thumb_epoch(epoch);
     }
@@ -3698,7 +3825,7 @@ impl qobject::LibraryController {
                     }
                     Ok(Outcome::LocationsMapped(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
-                            let r=self.as_mut().rust_mut().get_mut();r.thumb_tx=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
+                            let r=self.as_mut().rust_mut().get_mut();r.thumb_tx=None;r.thumb_queue=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
                             self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
                             self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().refresh_location_undo();self.as_mut().set_location_result(q(&report.to_string()));
                         }
@@ -3706,7 +3833,7 @@ impl qobject::LibraryController {
                     }
                     Ok(Outcome::LocationsUndone(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
-                            let r=self.as_mut().rust_mut().get_mut();r.thumb_tx=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
+                            let r=self.as_mut().rust_mut().get_mut();r.thumb_tx=None;r.thumb_queue=None;r.thumb_rx=None;r.thumb_waiting.clear();r.thumb_cache.clear();r.thumb_order.clear();
                             self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
                             self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().refresh_location_undo();self.as_mut().set_location_result(q(&report.to_string()));
                         }

@@ -1613,6 +1613,9 @@ pub fn facets(
     offset: usize,
     query: &str,
 ) -> Result<Value, String> {
+    facets_ordered(path,kind,limit,offset,query,&crate::settings::SectionView::default())
+}
+pub fn facets_ordered(path:&Path,kind:&str,limit:usize,offset:usize,query:&str,view:&crate::settings::SectionView)->Result<Value,String>{
     if !(1..=1000).contains(&limit) {
         return Err("Invalid page size".into());
     }
@@ -1625,7 +1628,14 @@ pub fn facets(
     let (ls, off) = (limit.to_string(), offset.to_string());
     let count=db.prepare(&format!("SELECT COUNT(*) FROM (SELECT {field},{secondary} FROM tracks t WHERE {condition} GROUP BY {field},{secondary})"))?.run(&sql_args(&args),1)?
         .first().and_then(|r|r.first()).and_then(|s|s.parse::<usize>().ok()).ok_or("Invalid category count")?;
-    let order = if kind == "artists" {
+    let year=if kind=="albums"{"MIN(NULLIF(CAST(json_extract(raw,'$.Year') AS INTEGER),0))"}else{"0"};
+    let direction=if view.descending{"DESC"}else{"ASC"};
+    let order = if kind=="albums"{
+        view.validate("albums")?;
+        let ordering=match view.sort.as_str(){"artist"=>format!("lower({secondary}) {direction},lower({field}) {direction}"),"year"=>format!("COALESCE({year},99999) {direction},lower({field})"),"count"=>format!("COUNT(*) {direction},lower({field})"),_=>format!("lower({field}) {direction},lower({secondary}) {direction}")};
+        let prefix=match view.group.as_str(){"artist"=>format!("lower({secondary}),{secondary},"),"year"=>format!("COALESCE({year},99999),"),_=>String::new()};
+        format!("{prefix}{ordering},{field},{secondary},MIN(track_id)")
+    } else if kind == "artists" {
         format!(
             "CASE WHEN substr(lower({field}),1,1) GLOB '[0-9]' THEN 1 ELSE 0 END,lower({field}),lower({secondary})"
         )
@@ -1633,11 +1643,11 @@ pub fn facets(
         format!("lower({field}),lower({secondary})")
     };
     args.push(ls);args.push(off);
-    let rows=db.prepare(&format!("SELECT {field},{secondary},COUNT(*),MIN(track_id) FROM tracks t WHERE {condition} GROUP BY {field},{secondary} ORDER BY {order} LIMIT ? OFFSET ?"))?
-        .run(&sql_args(&args),4)?;
+    let rows=db.prepare(&format!("SELECT {field},{secondary},COUNT(*),MIN(track_id),COALESCE({year},0) FROM tracks t WHERE {condition} GROUP BY {field},{secondary} ORDER BY {order} LIMIT ? OFFSET ?"))?
+        .run(&sql_args(&args),5)?;
     Ok(
         json!({"count":count,"offset":offset,"rows":rows.into_iter().map(|r|json!({"key":r[0],"secondary":r[1],
-        "name":if r[0].is_empty(){"Inconnu"}else{&r[0]},"detail":r[1],"count":r[2],"representative":r[3]})).collect::<Vec<_>>() }),
+        "name":if r[0].is_empty(){"Inconnu"}else{&r[0]},"detail":r[1],"count":r[2],"representative":r[3],"year":r[4]})).collect::<Vec<_>>() }),
     )
 }
 pub fn facet_tracks(path:&Path,kind:&str,key:&str,secondary_key:&str,limit:usize,offset:usize,query:&str)->Result<Value,String>{
@@ -2507,6 +2517,7 @@ fn track_selection(
             raw_col("Disc Number"),
             raw_col("Track Number")
         ),
+        "album-group" => format!("lower({ALBUM_ARTIST_SQL}) {dir},{ALBUM_ARTIST_SQL},lower(t.album) {dir},t.album,CAST({} AS INTEGER),CAST({} AS INTEGER),t.sort_title",raw_col("Disc Number"),raw_col("Track Number")),
         "album" => format!(
             "t.sort_album {dir},t.sort_artist,CAST({} AS INTEGER),CAST({} AS INTEGER),t.sort_title",
             raw_col("Disc Number"),

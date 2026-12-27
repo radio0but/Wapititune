@@ -23,6 +23,7 @@
 #include <QStringList>
 #include <QUrl>
 #include "mpris.h"
+#include "wapitivisual.h"
 
 // Explicit user action only. Rust verifies exactly one existing local file
 // and provides its encoded URI and containing directory. No shell command,
@@ -146,6 +147,7 @@ inline bool load_qml_checked(QQmlApplicationEngine& engine, const QUrl& url) {
     engine.load(url);
     if(engine.rootObjects().isEmpty())return false;
     install_wapititune_mpris(engine.rootObjects().first());
+    install_wapitivisual(engine.rootObjects().first());
     return true;
 }
 

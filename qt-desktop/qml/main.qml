@@ -45,9 +45,9 @@ ApplicationWindow {
         // The full device panel may own its own hardware/import transaction.
         if(backend.busy||root.deviceView||player.hasVideo||videoWindow.visible)return true
         return [
-            refreshRecommendationConfirm,recommendationDialog,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
+            refreshRecommendationConfirm,recommendationDialog,smartMixMosaic,confirmRecommendationsOnline,mbidDialog,confirmMbSearch,confirmIosImport,iosDbPicker,
             iosWalPicker,iosTargetDbPicker,iosTargetWalPicker,locationDestinationPicker,locationReportPicker,undoLocationDialog,locationDialog,
-            appendReportDialog,nativeMediaReviewDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,removeMembersDialog,
+            appendReportDialog,nativeMediaReviewDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,sectionDisplayOptions,removeMembersDialog,
             tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,fileTextDialog,
             playlistNameDialog,selectionPlaylistDialog,addTrackDialog,deletePlaylistDialog,triageSave,triageDialog,trackRemovalDialog,trackRemovalUndoDialog,
             infoDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
@@ -177,7 +177,7 @@ ApplicationWindow {
         radius:root.windowCornerRadius
         antialiasing:radius>0
     }
-    onClosing:root.rememberCurrentPosition()
+    onClosing:{wapitiVisual.hide();root.rememberCurrentPosition()}
     // Auto only suppresses the local menu after Qt has actually exported it.
     property string menuPreference:"auto"
     property bool menuHostAvailable:false
@@ -697,6 +697,30 @@ ApplicationWindow {
     property var trackRows: backend.rows.length ? JSON.parse(backend.rows) : []
     property var playlistRows: backend.playlists.length ? JSON.parse(backend.playlists) : []
     property var localPlaylists: playlistRows.filter(p=>p.local)
+    property var sectionViews:backend.sectionViewSettings.length?JSON.parse(backend.sectionViewSettings):({})
+    function sectionView(section){return Object.assign({mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false},root.sectionViews[section]||{})}
+    function setSectionView(section,patch){return backend.saveSectionView(section,JSON.stringify(Object.assign({},root.sectionView(section),patch)))}
+    readonly property var albumViewSettings:sectionView("albums")
+    readonly property bool canGroupArtwork:!backend.selectedPlaylist&&!root.facetView&&!root.deviceView&&["music","tracks","recent"].includes(backend.mediaCategory)
+    readonly property bool groupedArtworkMode:root.canGroupArtwork&&root.sectionView(backend.mediaCategory).mode==="artwork-list"
+    readonly property bool artworkListMode:root.playlistArtworkMode||root.groupedArtworkMode
+    function trackAlbumGroup(row){return row&&row.track_id?JSON.stringify([row.album_artist||row.artist||"",row.album||""]):""}
+    function groupStarts(index,row){if(index===0)return true;const prev=root.continuousTracks?root.virtualRow(index-1):root.trackRows[index-1];return !prev||root.trackAlbumGroup(prev)!==root.trackAlbumGroup(row)}
+    SmartMixMosaic {
+        id:smartMixMosaic
+        anchors.centerIn:parent
+        width:Math.min(root.width-32,940);height:Math.min(root.height-32,720)
+        catalogue:backend.catalog
+        playlists:root.playlistRows
+        thumbnails:root.albumThumbs
+        results:backend.mixTiles.length?JSON.parse(backend.mixTiles):({})
+        loading:backend.mixTilesPending
+        onRequestPage:ids=>backend.requestMixTiles(JSON.stringify(ids))
+        onRequestCover:id=>backend.requestThumbnail(id)
+        onChooseMix:(ordinal,name)=>root.openPlaylist(ordinal,name)
+    }
+    Timer{interval:90;repeat:true;running:backend.mixTilesPending;onTriggered:backend.pollMixTiles()}
+
     property bool playlistArtworkMode:backend.selectedPlaylist&&backend.playlistArtworkMode
     property var playlistTotals:backend.playlistSummary.length?JSON.parse(backend.playlistSummary):({})
     property var playlistCoverIds:playlistTotals.cover_ids||[]
@@ -973,6 +997,37 @@ ApplicationWindow {
     property var facetRows: backend.facetRows.length ? JSON.parse(backend.facetRows) : []
     readonly property bool continuousFacets:backend.facetCount>100&&root.facetView
     property var facetWindows:({})
+    // The persisted section mode is supplied by the shared view-settings
+    // feature. The smoke override permits isolated pre-integration testing.
+    readonly property bool flowActive:backend.mediaCategory==="albums"&&
+        (typeof root.sectionView==="function"?root.sectionView("albums").mode==="flow":
+         backend.smokeCaptureMode==="wapitiflow")
+    property int lastFlowIndex:0
+    Timer{id:flowFacetPrefetch;interval:35;onTriggered:root.prefetchFlowFacets()}
+    function prefetchFlowFacets(){
+        if(!root.continuousFacets||!root.flowActive||!wapitiFlow.visible)return
+        const index=Math.max(0,wapitiFlow.selectedIndex)
+        const low=Math.floor(Math.max(0,index-6)/100)
+        const high=Math.floor(Math.min(backend.facetCount-1,index+6)/100)
+        let next={}
+        // Retain at most one already-loaded adjoining page on either side.
+        // Do not fill a whole-library model while scrubbing the seek bar.
+        for(let p=Math.max(0,low-1);p<=Math.min(Math.floor((backend.facetCount-1)/100),high+1);p++){
+            const rows=p>=low&&p<=high?loadFacetPage(p):facetWindows[String(p)]
+            if(rows&&rows.length)next[String(p)]=rows
+        }
+        const keys=Object.keys(next)
+        if(keys.length!==Object.keys(facetWindows).length||keys.some(k=>facetWindows[k]!==next[k]))facetWindows=next
+    }
+    onFlowActiveChanged:Qt.callLater(function(){
+        if(root.flowActive){
+            wapitiFlow.reset(Math.max(0,facetGrid.currentIndex,backend.pageIndex*100))
+            flowFacetPrefetch.restart()
+        }else if(backend.mediaCategory==="albums"&&backend.facetCount>0){
+            const index=Math.min(root.lastFlowIndex,backend.facetCount-1)
+            facetGrid.currentIndex=index;facetGrid.positionViewAtIndex(index,GridView.Contain);facetPrefetch.restart()
+        }
+    })
     function facetRow(index){
         if(!continuousFacets)return facetRows[index]||null
         const page=facetWindows[String(Math.floor(index/100))]
@@ -990,6 +1045,7 @@ ApplicationWindow {
     function facetRowSync(index){return root.continuousFacets?(loadFacetPage(Math.floor(index/100))[index%100]||null):facetRow(index)}
     function prefetchFacets(){
         if(!continuousFacets)return
+        if(root.flowActive){root.prefetchFlowFacets();return}
         const view=root.artistView?artistNames:facetGrid
         if(!view.visible)return
         const cols=root.artistView?1:Math.max(1,Math.floor(view.width/facetGrid.cellWidth))
@@ -999,10 +1055,58 @@ ApplicationWindow {
         const first=Math.max(0,Math.min(backend.facetCount-1,found>=0?found:Math.floor(top/h)*cols))
         const last=Math.min(backend.facetCount-1,first+(Math.ceil(view.height/h)+2)*cols)
         const low=Math.max(0,Math.floor(first/100)-1),high=Math.min(Math.floor((backend.facetCount-1)/100),Math.floor(last/100)+1)
+        // Don't invalidate every delegate for a thumbnail poll within the same
+        // already-loaded metadata window.
+        if(Object.keys(facetWindows).length===high-low+1){let complete=true;for(let p=low;p<=high;p++)if(!facetWindows[String(p)]?.length){complete=false;break}if(complete)return}
         let next={};for(let p=low;p<=high;p++)next[String(p)]=loadFacetPage(p)
         facetWindows=next
     }
-    Timer{id:facetPrefetch;interval:12;onTriggered:root.prefetchFacets()}
+    Timer{id:facetPrefetch;interval:12;onTriggered:{root.prefetchFacets();root.scheduleAlbumPrefetch()}}
+    property int albumScrollDirection:1
+    property int artistScrollDirection:1
+    property real previousAlbumY:0
+    property real previousArtistY:0
+    function scheduleAlbumPrefetch(){if(!albumPrefetch.running)albumPrefetch.start()}
+    function updateAlbumPrefetch(){
+        const ids=[],seen=new Set()
+        function add(row){const id=row&&row.representative;if(id&&!seen.has(id)&&ids.length<192){seen.add(id);ids.push(String(id))}}
+        if(root.flowActive&&wapitiFlow.visible&&backend.facetCount>0){
+            root.prefetchFlowFacets()
+            const selected=Math.max(0,wapitiFlow.selectedIndex)
+            add(root.facetRow(selected))
+            for(let k=1;k<=7;k++){
+                if(selected+k<backend.facetCount)add(root.facetRow(selected+k))
+                if(selected-k>=0)add(root.facetRow(selected-k))
+            }
+        }else if(root.facetView&&!root.artistView&&facetGrid.visible&&facetGrid.albumMode&&facetGrid.count>0){
+            root.prefetchFacets()
+            const cols=Math.max(1,Math.floor(facetGrid.width/facetGrid.cellWidth)), h=facetGrid.cellHeight
+            const top=Math.max(0,facetGrid.contentY-facetGrid.originY)
+            const first=Math.max(0,Math.floor(top/h)),last=Math.ceil((top+facetGrid.height)/h)-1
+            const visibleRows=Math.max(1,last-first+1),ahead=Math.max(2,Math.min(8,visibleRows)),behind=Math.max(1,Math.min(4,Math.ceil(visibleRows/2)))
+            function row(n){if(n<0)return;for(let i=n*cols;i<Math.min((n+1)*cols,facetGrid.count);i++)add(root.facetRow(i))}
+            for(let n=first;n<=last;n++)row(n)
+            for(let k=1;k<=ahead;k++)row(root.albumScrollDirection>0?last+k:first-k)
+            for(let k=1;k<=behind;k++)row(root.albumScrollDirection>0?first-k:last+k)
+        }else if(root.artistView&&artistList.visible&&!root.largeArtist&&artistList.count>0){
+            const first=artistList.indexAt(1,artistList.contentY+2),top=artistList.contentY,bottom=top+artistList.height,buffer=Math.min(1600,artistList.height)
+            const forward=[],backward=[]
+            if(first>=0)for(let i=Math.max(0,first-80);i<Math.min(artistList.count,first+180);i++){
+                const tile=artistList.itemAtIndex(i),entry=root.artistEntries[i]
+                if(!tile||!entry||entry.kind!=="album")continue
+                if(tile.y+tile.height>top&&tile.y<bottom)add(entry)
+                else if(tile.y>=bottom&&tile.y<bottom+buffer)forward.push(entry)
+                else if(tile.y+tile.height<=top&&tile.y+tile.height>top-buffer)backward.unshift(entry)
+            }
+            const ahead=root.artistScrollDirection>0?forward:backward,behind=root.artistScrollDirection>0?backward:forward
+            ahead.forEach(add);behind.forEach(add)
+        }
+        backend.prioritizeAlbumThumbnails(JSON.stringify(ids))
+    }
+    Timer{id:albumPrefetch;interval:24;onTriggered:root.updateAlbumPrefetch()}
+    onAlbumThumbsChanged:scheduleAlbumPrefetch()
+    onArtistEntriesChanged:scheduleAlbumPrefetch()
+    Connections{target:backend;function onThumbEpochChanged(){root.scheduleAlbumPrefetch()}}
     function activateFacet(index){
         const row=facetRowSync(index);if(!row)return
         if(root.artistView){artistNames.currentIndex=index;artistNames.forceActiveFocus();root.chooseArtist(row.key,0)}
@@ -1031,9 +1135,12 @@ ApplicationWindow {
         root.selectedArtistKey=key;root.artistSelectedIndex=0;root.selectedTrackIds=[]
         backend.selectArtist(key,offset||0)
     }
-    onFacetRowsChanged:if(root.artistView&&root.facetRows.length>0&&!backend.artistDetail.length){
-        let first=root.facetRows.find(r=>r.key.length>0)||root.facetRows[0]
-        Qt.callLater(function(){if(root.artistView&&!backend.artistDetail.length)root.chooseArtist(first.key,0)})
+    onFacetRowsChanged:{
+        root.scheduleAlbumPrefetch()
+        if(root.artistView&&root.facetRows.length>0&&!backend.artistDetail.length){
+            let first=root.facetRows.find(r=>r.key.length>0)||root.facetRows[0]
+            Qt.callLater(function(){if(root.artistView&&!backend.artistDetail.length)root.chooseArtist(first.key,0)})
+        }
     }
     // Large track scopes use a numeric ListView model: Qt creates only
     // viewport delegates. JSON rows are fetched in bounded 100-row windows.
@@ -1069,7 +1176,7 @@ ApplicationWindow {
     function prefetchTrackViewport(){
         const view=root.virtualTrackView
         if(!virtualTrackScope||!view.visible)return
-        const h=root.largeArtist?32:root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)
+        const h=root.largeArtist?32:root.artworkListMode?54:Number(root.tableLayout.row_height||22)
         const first=Math.max(0,Math.floor(Math.max(0,view.contentY-view.originY)/h))
         const last=Math.min(root.virtualTrackCount-1,first+Math.ceil(view.height/h)+2)
         const low=Math.max(0,virtualPage(first)-1),high=Math.min(virtualPage(root.virtualTrackCount-1),virtualPage(last)+1)
@@ -1080,10 +1187,15 @@ ApplicationWindow {
     Timer{id:virtualPrefetch;interval:12;repeat:false;onTriggered:root.prefetchTrackViewport()}
     Connections{target:backend;function onBrowseEpochChanged(){
         root.facetWindows={}
+        if(root.flowActive&&!root.continuousFacets)wapitiFlow.reset(0)
         if(root.continuousFacets){
             let p=backend.pageIndex, next={};next[String(p)]=root.facetRows;root.facetWindows=next
-            const view=root.artistView?artistNames:facetGrid
-            view.currentIndex=p*100;view.positionViewAtIndex(p*100,ListView.Beginning);facetPrefetch.restart()
+            if(root.flowActive)wapitiFlow.reset(p*100)
+            else{
+                const view=root.artistView?artistNames:facetGrid
+                view.currentIndex=p*100;view.positionViewAtIndex(p*100,ListView.Beginning)
+            }
+            facetPrefetch.restart()
         }
         root.trackWindows={};root.virtualSelected={};root.focusedVirtualRow=null;root.focusedVirtualIndex=-1;root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionExplicit=false;root.selectionAnchor=-1
         if(root.continuousTracks){
@@ -1094,6 +1206,89 @@ ApplicationWindow {
             virtualPrefetch.restart()
         }
     }}
+    // Integrated test through the real Qt window. Fixture is generated
+    // with 36,000 fictional tracks / 6,000 albums, without local media.
+    Timer{
+        id:wapitiFlowSmoke;interval:100;repeat:true
+        running:backend.smokeCaptureMode==="wapitiflow"&&backend.catalog.length>0
+        property int phase:0
+        property bool inTick:false
+        property int ticks:0
+        property real startedAt:0
+        property int expectedIndex:0
+        property string expectedAlbum:""
+        function fail(detail){
+            backend.smokeLog("WapitiFlow smoke failure: "+detail+" index="+wapitiFlow.selectedIndex+" delegates="+wapitiFlow.instantiatedDelegates+" pages="+JSON.stringify(Object.keys(root.facetWindows)))
+            stop();Qt.exit(218)
+        }
+        function bounded(){return wapitiFlow.instantiatedDelegates>0&&wapitiFlow.instantiatedDelegates<=15&&Object.keys(root.facetWindows).length<=4}
+        onTriggered:{
+            if(inTick)return
+            inTick=true
+            try{
+            ticks++;if(ticks>250){fail("timeout phase "+phase);return}
+            if(phase===0){
+                if(backend.busy)return
+                startedAt=backend.smokeMonotonicMs();root.browse("albums","Albums")
+                if(typeof root.setSectionView==="function"&&!root.setSectionView("albums",{mode:"flow"})){fail("persisted flow mode");return}
+                phase=1
+            }else if(phase===1){
+                if(!root.flowActive||!wapitiFlow.visible||!wapitiFlow.selectedRow)return
+                if(wapitiFlow.albumCount!==6000||!bounded()){fail("initial count");return}
+                backend.smokeLog("WapitiFlow first album visible (poll inclusive): "+(backend.smokeMonotonicMs()-startedAt).toFixed(2)+" ms; 6000 albums, "+wapitiFlow.instantiatedDelegates+" allocated delegates")
+                wapitiFlow.forceActiveFocus();startedAt=backend.smokeMonotonicMs()
+                if(!backend.smokeKey(Qt.Key_End,0,"")){fail("End event");return}
+                phase=2
+            }else if(phase===2){
+                if(wapitiFlow.selectedIndex!==5999){fail("End index");return}
+                if(!wapitiFlow.selectedRow)return
+                if(wapitiFlow.selectedRow.name!=="Album 05999"||!bounded()){fail("End metadata/cache");return}
+                backend.smokeLog("WapitiFlow last album loaded (poll inclusive): "+(backend.smokeMonotonicMs()-startedAt).toFixed(2)+" ms")
+                if(!backend.smokeKey(Qt.Key_Home,0,"")){fail("Home event");return}
+                phase=3
+            }else if(phase===3){
+                if(wapitiFlow.selectedIndex!==0){fail("Home index");return}
+                if(!wapitiFlow.selectedRow)return
+                startedAt=backend.smokeMonotonicMs()
+                for(let i=0;i<30;i++)wapitiFlow.select((i*211)%6000,false)
+                wapitiFlow.select(3000,false);phase=4
+            }else if(phase===4){
+                if(wapitiFlow.selectedIndex!==3000){fail("rapid seek target");return}
+                if(!wapitiFlow.selectedRow)return
+                if(wapitiFlow.selectedRow.name!=="Album 03000"||!bounded()){fail("rapid seek metadata/cache");return}
+                backend.smokeLog("WapitiFlow 31 rapid cursor jumps and final row (poll inclusive): "+(backend.smokeMonotonicMs()-startedAt).toFixed(2)+" ms")
+                if(!backend.smokeKey(Qt.Key_Right,0,"")||!backend.smokeKey(Qt.Key_PageDown,0,"")){fail("Right/PageDown event");return}
+                root.width=900;root.height=600;phase=5
+            }else if(phase===5){
+                if(wapitiFlow.selectedIndex!==3011){fail("key cursor");return}
+                if(!wapitiFlow.selectedRow||!wapitiFlow.centeredItem)return
+                if(wapitiFlow.selectedRow.name!=="Album 03011"||!bounded()){fail("resize metadata/cache");return}
+                expectedIndex=wapitiFlow.selectedIndex;expectedAlbum=wapitiFlow.selectedRow.name
+                if(!backend.smokeKey(Qt.Key_Return,0,"")){fail("Enter event");return}
+                phase=6
+            }else if(phase===6){
+                if(root.flowActive||root.facetView||backend.heading!==expectedAlbum||backend.trackCount!==6){fail("album open");return}
+                root.navStep(true);phase=7
+            }else if(phase===7){
+                if(!root.flowActive||!wapitiFlow.selectedRow)return
+                if(wapitiFlow.selectedIndex!==expectedIndex||wapitiFlow.selectedRow.name!==expectedAlbum||!bounded()){fail("return cursor");return}
+                if(typeof root.setSectionView==="function"){
+                    if(!root.setSectionView("albums",{mode:"standard"})){fail("standard mode");return}
+                    phase=8
+                }else{backend.smokeLog("WAPITIFLOW_GUI_OK — keyboard, rapid seek, resize, album open/back and bounded windows");stop();root.endSmoke()}
+            }else if(phase===8){
+                if(root.flowActive||!facetGrid.visible){fail("standard grid visibility");return}
+                if(!root.setSectionView("albums",{mode:"flow"})){fail("flow mode reselect");return}
+                phase=9
+            }else if(phase===9){
+                if(!root.flowActive||!wapitiFlow.selectedRow)return
+                if(!bounded()){fail("mode round trip cache");return}
+                backend.smokeLog("WAPITIFLOW_GUI_OK — persisted view switch, keyboard, rapid seek, resize, album open/back and bounded windows")
+                stop();root.endSmoke()
+            }
+            }finally{inTick=false}
+        }
+    }
     property var activeTracks:root.artistView?root.artistTracks:root.trackRows
     property int activeIndex:root.largeArtist?artistVirtualList.currentIndex:root.artistView?root.artistSelectedIndex:songTable.currentIndex
 
@@ -1161,6 +1356,27 @@ ApplicationWindow {
         const value=p.order[i];p.order[i]=p.order[other];p.order[other]=value;root.proposedTableLayout=p
     }
     Dialog{
+        id:sectionDisplayOptions;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30);title:"Présentation de la section";standardButtons:Dialog.Ok|Dialog.Cancel
+        property string section:"albums"
+        property var draft:({})
+        onOpened:{section=backend.mediaCategory;draft=root.sectionView(section);standardButton(Dialog.Cancel).text="Annuler"}
+        onAccepted:root.setSectionView(section,draft)
+        function update(patch){draft=Object.assign({},draft,patch)}
+        ColumnLayout{width:sectionDisplayOptions.availableWidth;spacing:10
+            Label{text:"Ces préférences sont mémorisées pour cette section uniquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Label{text:"Présentation";Layout.preferredWidth:150}
+                ComboBox{Layout.fillWidth:true;id:sectionModeCombo;model:sectionDisplayOptions.section==="albums"?[{key:"standard",label:"Mosaïque"},{key:"flow",label:"WapitiFlow"}]:[{key:"standard",label:"Morceaux"},{key:"artwork-list",label:"Liste groupée avec pochettes"}];textRole:"label";currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.mode));onActivated:sectionDisplayOptions.update({mode:model[currentIndex].key})}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Taille de la pochette";Layout.preferredWidth:150} Slider{id:coverSizeSlider;Layout.fillWidth:true;from:80;to:320;stepSize:2;value:Number(sectionDisplayOptions.draft.cover_size||186);onMoved:sectionDisplayOptions.update({cover_size:Math.round(value)})} Label{text:Math.round(coverSizeSlider.value)+" px"}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Espacement";Layout.preferredWidth:150} Slider{id:coverSpacingSlider;Layout.fillWidth:true;from:8;to:48;stepSize:2;value:Number(sectionDisplayOptions.draft.spacing||24);onMoved:sectionDisplayOptions.update({spacing:Math.round(value)})} Label{text:Math.round(coverSpacingSlider.value)+" px"}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Trier par";Layout.preferredWidth:150} ComboBox{id:albumSortCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"title",label:"Titre"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"},{key:"count",label:"Nombre de morceaux"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.sort));onActivated:sectionDisplayOptions.update({sort:model[currentIndex].key})}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Regrouper par";Layout.preferredWidth:150} ComboBox{id:albumGroupCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"none",label:"Aucun"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.group));onActivated:sectionDisplayOptions.update({group:model[currentIndex].key})}}
+            CheckBox{visible:sectionDisplayOptions.section==="albums";text:"Ordre décroissant";checked:!!sectionDisplayOptions.draft.descending;onClicked:sectionDisplayOptions.update({descending:checked})}
+            Label{visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.draft.mode==="artwork-list";text:"Les morceaux sont regroupés par artiste de l’album et album. Les listes de lecture conservent leur ordre.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Button{text:"Options des colonnes…";visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.draft.mode!=="artwork-list";onClicked:{sectionDisplayOptions.close();viewOptions.open()}}
+            Button{text:"Réinitialiser cette présentation";onClicked:sectionDisplayOptions.draft={mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false}}
+        }
+    }
+    Dialog{
         id:viewOptions;anchors.centerIn:parent;modal:true;width:Math.min(630,root.width-35);height:Math.min(540,root.height-35);title:"Options d’affichage des morceaux"
         standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{root.proposedTableLayout=JSON.parse(JSON.stringify(root.tableLayout));standardButton(Dialog.Cancel).text="Annuler"}
@@ -1223,7 +1439,7 @@ ApplicationWindow {
     function navigationState(){
         if(debounce.running){debounce.stop();backend.search(searchBox.text)}
         return {backend:backend.navigationSnapshot(),device:root.deviceView,section:root.deviceSection,search:searchBox.text,
-            artist:root.selectedArtistKey,artistOffset:root.artistDetail.offset||0,columnBrowser:root.columnBrowser,columnFilters:root.columnFilters}
+            artist:root.selectedArtistKey,artistOffset:root.artistDetail.offset||0,columnBrowser:root.columnBrowser,columnFilters:root.columnFilters,flowIndex:root.flowActive?wapitiFlow.selectedIndex:-1}
     }
     function rememberNavigation(){
         if(backend.catalog.length===0)return
@@ -1236,6 +1452,11 @@ ApplicationWindow {
         root.columnBrowser=v.columnBrowser;root.columnFilters=v.columnFilters
         if(root.columnBrowser)root.columnRefresh++
         if(root.artistView&&v.artist.length)root.chooseArtist(v.artist,v.artistOffset)
+        // Restore the carousel cursor only for the same restored album scope;
+        // the backend remains authoritative for album navigation and filters.
+        if(root.flowActive&&v.flowIndex>=0)Qt.callLater(function(){
+            if(root.flowActive){wapitiFlow.reset(v.flowIndex);facetPrefetch.restart()}
+        })
         return true
     }
     function navStep(back){
@@ -1371,7 +1592,7 @@ ApplicationWindow {
     }
     function selectDisplayed(){
         if(root.virtualTrackScope){
-            const view=root.virtualTrackView,h=root.largeArtist?32:root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)
+            const view=root.virtualTrackView,h=root.largeArtist?32:root.artworkListMode?54:Number(root.tableLayout.row_height||22)
             const first=Math.max(0,Math.floor(Math.max(0,view.contentY-view.originY)/h))
             const last=Math.min(root.virtualTrackCount-1,first+Math.ceil(view.height/h)-1),entries={}
             for(let i=first;i<=last;i++){const row=root.virtualRowSync(i);if(row)entries[String(i)]=row}
@@ -1394,7 +1615,7 @@ ApplicationWindow {
             if(backend.localEditable&&!ctrl&&!shift)root.removeSelectedMembers();else if(!backend.directReadonly&&(!backend.selectedPlaylist||shift))root.openTrackRemoval()
             event.accepted=true;return
         }
-        const step=Math.max(1,Math.floor(view.height/(root.largeArtist?32:root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)))-1)
+        const step=Math.max(1,Math.floor(view.height/(root.largeArtist?32:root.artworkListMode?54:Number(root.tableLayout.row_height||22)))-1)
         if(root.virtualTrackScope){
             if(event.key===Qt.Key_Up)next=cur-1
             else if(event.key===Qt.Key_Down)next=cur+1
@@ -2505,11 +2726,12 @@ ApplicationWindow {
             Label{text:root.shuffleActive?"Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires.":root.contextIndex<0?"Aucune sélection en cours.":"La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
         }
     }
-    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke"].includes(backend.smokeCaptureMode)) }
+    AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke","wapitivisual-smoke"].includes(backend.smokeCaptureMode)) }
     Timer {id:volumeSave;interval:500;onTriggered:backend.saveVolume(root.masterVolume)}
     Timer{interval:20000;repeat:true;running:backend.rememberPlayback&&player.playbackState===MediaPlayer.PlayingState;onTriggered:root.rememberCurrentPosition()}
     MediaPlayer {
         id: player
+        objectName:"wapitiPlaybackPlayer"
         audioOutput: audio
         videoOutput: mediaVideoOutput
         onHasVideoChanged: if(hasVideo&&root.isVideoRow(root.nowPlayingRow)&&!root.playbackTest)videoWindow.open()
@@ -2523,6 +2745,65 @@ ApplicationWindow {
         onSeekableChanged:{root.applyResumePosition();if(seekable&&root.rangePending&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}}
         onDurationChanged:{root.applyResumePosition();if(seekable&&root.rangePending&&duration>0){root.rangePending=false;position=Math.min(root.rangeStart,Math.max(0,duration-1))}}
         onPositionChanged:if((!root.playbackTest||root.rangeTest)&&!root.rangeEnded&&root.rangeStop>0&&position>=root.rangeStop&&playbackState===MediaPlayer.PlayingState){root.rangeEnded=true;pause();backend.clearResume();root.advancePlayback(true)}
+    }
+    WapitiVisual{
+        id:wapitiVisual
+        playing:player.playbackState===MediaPlayer.PlayingState
+        paused:player.playbackState===MediaPlayer.PausedState
+        trackTitle:root.playingTitle
+        trackArtist:root.nowPlayingRow?(root.nowPlayingRow.artist||""):""
+        volume:root.masterVolume
+        onTogglePlayback:root.togglePlay()
+        onNextTrack:root.stepTrack(1)
+        onPreviousTrack:root.stepTrack(-1)
+        onSetVolume:function(value){root.masterVolume=value;volumeSave.restart()}
+    }
+    Shortcut{sequence:"Ctrl+T";enabled:!root.miniPlayer;onActivated:if(wapitiVisual.visible)wapitiVisual.hide();else wapitiVisual.show()}
+    Timer{
+        id:visualSmoke;interval:100;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="wapitivisual-smoke"
+        property int phase:0
+        property int tries:0
+        property int captureStyle:0
+        property bool capturing:false
+        property real frozenPhase:0
+        property real frozenBass:0
+        function fail(msg){stop();backend.smokeLog("WapitiVisual smoke: "+msg+" · "+backend.status);Qt.exit(241)}
+        onTriggered:{
+            if(++tries>240){fail("timeout phase "+phase+" frames="+wapitiVisual.vizFrames);return}
+            if(phase===0&&!backend.busy&&root.activeCount>0){
+                wapitiVisual.show();phase=1
+            }else if(phase===1&&wapitiVisual.vizTapAvailable){
+                root.chooseAndPlay(0);phase=2
+            }else if(phase===2&&player.playbackState===MediaPlayer.PlayingState&&player.position>900){
+                if(wapitiVisual.vizFrames<2||wapitiVisual.vizEnergy<.03||wapitiVisual.vizBass<wapitiVisual.vizMid+.08){fail("bass PCM discrimination");return}
+                player.pause();phase=21
+            }else if(phase===21&&player.playbackState===MediaPlayer.PausedState){
+                frozenPhase=wapitiVisual.phase;frozenBass=wapitiVisual.vizBass;phase=3
+            }else if(phase===3&&player.playbackState===MediaPlayer.PausedState){
+                if(Math.abs(wapitiVisual.phase-frozenPhase)>.001||Math.abs(wapitiVisual.vizBass-frozenBass)>.001){fail("pause not frozen");return}
+                if(capturing)return
+                if(captureStyle>=4){player.play();phase=4;return}
+                wapitiVisual.styleIndex=captureStyle;capturing=true
+                const style=captureStyle
+                Qt.callLater(function(){wapitiVisual.contentItem.grabToImage(function(result){
+                    if(!result.saveToFile(backend.smokeCapture+".style"+style+".png")){fail("capture failed");return}
+                    captureStyle++;capturing=false
+                })})
+            }else if(phase===4&&player.position>2900&&player.position<4500){
+                if(wapitiVisual.vizMid>wapitiVisual.vizBass+.10&&wapitiVisual.vizMid>.15){phase=5;wapitiVisual.toggleFullscreen()}
+            }else if(phase===5&&player.position>5500&&player.position<7000){
+                if(wapitiVisual.vizTreble>wapitiVisual.vizMid+.10&&wapitiVisual.vizTreble>.15){phase=6;wapitiVisual.toggleFullscreen();wapitiVisual.close()}
+            }else if(phase===6){
+                if(wapitiVisual.visible||player.playbackState!==MediaPlayer.PlayingState){fail("closing visual stopped playback");return}
+                wapitiVisual.show();phase=7
+            }else if(phase===7){
+                if(!wapitiVisual.visible||player.playbackState!==MediaPlayer.PlayingState){fail("reopening visual stopped playback");return}
+                wapitiVisual.hide()
+                backend.smokeLog("WapitiVisual actual playback: bass/mid/treble distinguished, pause frozen, four captures, hide preserves playback; renderer="+(wapitiVisual.software?"software":"shader/RHI"))
+                stop();root.endSmoke()
+            }
+        }
     }
     Dialog {
         id:videoWindow
@@ -2571,7 +2852,7 @@ ApplicationWindow {
         Component.onCompleted: initialize()
     }
     Connections{target:backend;function onThumbEpochChanged(){if(root.playingTrackId.length)backend.requestThumbnail(root.playingTrackId)}}
-    Timer{interval:120;repeat:true;running:backend.thumbsPending;onTriggered:backend.pollThumbnails()}
+    Timer{interval:60;repeat:true;running:backend.thumbsPending;onTriggered:backend.pollThumbnails()}
     Timer{interval:80;repeat:true;running:backend.playlistSummaryPending;onTriggered:backend.pollPlaylistSummary()}
     Timer { interval: 80; repeat: true; running: backend.busy; onTriggered: backend.poll() }
     // Non-authoritative live import view. The previous library and its
@@ -4019,10 +4300,86 @@ ApplicationWindow {
             }
         }
     }
+    Timer{
+        id:sectionDisplaySmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&(backend.smokeCaptureMode==="section-views"||backend.smokeCaptureMode==="section-views-reopen")
+        property int phase:0;property int ticks:0
+        onTriggered:{
+            if(++ticks>220){backend.smokeLog("Section display timeout "+phase+" "+backend.status);Qt.exit(116);return}
+            if(backend.busy||!backend.catalog.length)return
+            const reopen=backend.smokeCaptureMode==="section-views-reopen"
+            if(phase===0){root.width=1363;root.height=795;root.browse("albums","Albums");phase=1}
+            else if(phase===1&&facetGrid.visible&&facetGrid.count>=6000){
+                if(!reopen){sectionDisplayOptions.open();phase=2}
+                else{if(root.albumViewSettings.cover_size!==256||root.albumViewSettings.spacing!==36||root.albumViewSettings.group!=="year"||root.albumViewSettings.sort!=="count"||!root.albumViewSettings.descending){Qt.exit(117);return}phase=3}
+            }else if(phase===2&&sectionDisplayOptions.opened){
+                sectionDisplayOptions.update({cover_size:256,spacing:36,sort:"count",group:"year",descending:true})
+                const b=sectionDisplayOptions.standardButton(Dialog.Ok),p=b.mapToItem(null,b.width/2,b.height/2);phase=3;if(!backend.smokeClick(p.x,p.y,0)){Qt.exit(118);return}
+            }else if(phase===3&&!sectionDisplayOptions.opened){
+                if(facetGrid.cellWidth!==292||root.albumViewSettings.group!=="year"||root.sectionView("music").cover_size!==186||facetGrid.count<6000){Qt.exit(119);return}
+                const r=root.facetRowSync(0);if(!r||r.year!=="1980"){Qt.exit(120);return}
+                root.width=920;root.height=610;facetGrid.positionViewAtIndex(facetGrid.count-1,GridView.End);phase=4
+            }else if(phase===4){
+                const r=root.facetRow(facetGrid.count-1);if(!r)return
+                if(Object.keys(root.facetWindows).length>5){Qt.exit(121);return}
+                root.browse("music","Morceaux");phase=5
+            }else if(phase===5&&root.trackRows.length){
+                if(!reopen){if(!root.setSectionView("music",{mode:"artwork-list"})){Qt.exit(122);return}}
+                phase=6
+            }else if(phase===6&&songTable.visible&&songTable.itemAtIndex(0)&&songTable.itemAtIndex(1)&&songTable.itemAtIndex(4)){
+                if(!root.groupedArtworkMode||backend.sortKey!=="album-group"||songTable.count!==32000||!songTable.itemAtIndex(0).albumStart||songTable.itemAtIndex(1).albumStart||!songTable.itemAtIndex(4).albumStart){Qt.exit(123);return}
+                root.browse("tracks","Tous les médias");phase=7
+            }else if(phase===7&&root.trackRows.length){
+                if(root.groupedArtworkMode||root.sectionView("tracks").mode!=="standard"){Qt.exit(124);return}
+                root.browse("music","Morceaux");phase=8
+            }else if(phase===8&&root.groupedArtworkMode&&songTable.itemAtIndex(0)&&songTable.itemAtIndex(0).albumStart&&songTable.itemAtIndex(0).artworkReady){
+                backend.smokeLog("SECTION_DISPLAY_OK 32000 tracks, 8000 albums, persistent independent geometry/group/sort and album list");stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
+        interval:120;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="smart-mix-mosaic"
+        property int phase:0
+        property int ticks:0
+        onTriggered:{
+            if(++ticks>180){Qt.exit(201);return}
+            if(backend.busy)return
+            if(phase===0){
+                if(!backend.catalog.length)return
+                smartMixAction.trigger();phase=1
+            }else if(phase===1){
+                if(!smartMixMosaic.opened)return
+                if(smartMixMosaic.eligible.length!==13||smartMixMosaic.cardCount!==13||smartMixMosaic.requested.length>12||smartMixMosaic.cachedCount>32){Qt.exit(202);return}
+                const tile=smartMixMosaic.cardAt(0)
+                if(!tile||tile.readyCovers()!==4)return
+                if(JSON.stringify(smartMixMosaic.coverIds(smartMixMosaic.eligible[0]))!==JSON.stringify(["1","2","3","4"])){Qt.exit(203);return}
+                if(!backend.captureSmoke()){Qt.exit(204);return}
+                smartMixMosaic.scrollTo(12);phase=2
+            }else if(phase===2){
+                if(smartMixMosaic.cardCount!==13||smartMixMosaic.requested.length>12||smartMixMosaic.cachedCount>32){Qt.exit(205);return}
+                const p=smartMixMosaic.eligible[12]
+                if(!smartMixMosaic.cardAt(12)||!smartMixMosaic.tileCache[String(p.ordinal)])return
+                if(smartMixMosaic.coverIds(p).length!==1){Qt.exit(206);return}
+                smartMixMosaic.allLists=true;phase=3
+            }else if(phase===3){
+                if(smartMixMosaic.cardCount!==14||smartMixMosaic.eligible.length!==14){Qt.exit(207);return}
+                smartMixMosaic.scrollTo(0);phase=4
+            }else if(phase===4){
+                const tile=smartMixMosaic.cardAt(0)
+                if(!tile||tile.modelData.name!=="Synthetic Genius mix")return
+                tile.click();phase=5
+            }else if(phase===5){
+                if(smartMixMosaic.visible)return
+                if(backend.heading!=="Synthetic Genius mix"||JSON.stringify(root.trackRows.map(r=>String(r.track_id)))!==JSON.stringify(["1","2","1","3","4","5"])){Qt.exit(208);return}
+                stop();backend.smokeLog("Smart mix mosaic four real covers, continuous grid, bounded viewport, placeholder group, ordinary toggle and exact playlist occurrence navigation PASS");Qt.quit()
+            }
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -6367,11 +6724,14 @@ ApplicationWindow {
         }
         Menu {
             title:"Affichage";width:310
+            Action{text:"WapitiVisual (Ctrl+T)";checkable:true;checked:wapitiVisual.visible;enabled:!root.miniPlayer;onTriggered:if(wapitiVisual.visible)wapitiVisual.hide();else wapitiVisual.show()}
+            Action{id:smartMixAction;text:"Mosaïque des mix et listes…";enabled:!backend.busy&&backend.catalog.length>0&&!root.miniPlayer;onTriggered:smartMixMosaic.open()}
             Action{id:miniToggleAction;text:root.miniPlayer?"Afficher la bibliothèque (Ctrl+Shift+M)":"Mini-lecteur (Ctrl+Shift+M)";checkable:true;checked:root.miniPlayer;enabled:!root.miniTransition;onTriggered:root.toggleMini()}
             Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
             Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
             MenuSeparator {}
-            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(!root.facetView&&!root.deviceView);onTriggered:{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}
+            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(!root.facetView&&!root.deviceView||backend.mediaCategory==="albums");onTriggered:{if(backend.mediaCategory==="albums"||root.groupedArtworkMode)sectionDisplayOptions.open();else{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}}
+            Action{text:"Présentation de la section…";enabled:!root.miniPlayer&&(backend.mediaCategory==="albums"||root.canGroupArtwork);onTriggered:sectionDisplayOptions.open()}
             MenuSeparator {}
             Menu {
                 title:"Afficher comme";width:225
@@ -6613,6 +6973,9 @@ ApplicationWindow {
                         Label{text:(root.artistDetail.album_count||0)+((root.artistDetail.album_count===1)?" album":" albums")+" · "+(root.artistDetail.library_count||0)+" morceaux";color:root.palette.mid}
                         ListView{
                             id:artistList;visible:!root.largeArtist;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.artistEntries
+                            cacheBuffer:Math.min(1600,height)
+                            onContentYChanged:{if(Math.abs(contentY-root.previousArtistY)>1)root.artistScrollDirection=contentY>root.previousArtistY?1:-1;root.previousArtistY=contentY;root.scheduleAlbumPrefetch()}
+                            onHeightChanged:root.scheduleAlbumPrefetch();onVisibleChanged:root.scheduleAlbumPrefetch()
                             delegate:Item{
                                 required property var modelData
                                 width:artistList.width;height:modelData.kind==="album"?75:25
@@ -6657,14 +7020,9 @@ ApplicationWindow {
                         anchors.fill:parent;anchors.topMargin:9;anchors.bottomMargin:9;spacing:12
                         readonly property string coverKey:"album:"+entry.representative
                         readonly property bool inViewport:visible&&parent&&parent.parent&&parent.parent.y+height>artistList.contentY&&parent.parent.y<artistList.contentY+artistList.height
-                        // Retry bounded queue capacity and eviction while the tile
-                        // exists; negative results are cached, not retried.
-                        Timer{interval:450;repeat:true;triggeredOnStart:true;running:artistAlbumRoot.inViewport&&!Object.prototype.hasOwnProperty.call(root.albumThumbs,artistAlbumRoot.coverKey)
-                            onTriggered:if(entry.representative)backend.requestAlbumThumbnail(entry.representative)}
-                        Connections{target:backend;function onThumbEpochChanged(){if(entry.representative&&artistAlbumRoot.inViewport)backend.requestAlbumThumbnail(entry.representative)}}
                         Rectangle{
                             Layout.preferredWidth:56;Layout.preferredHeight:56;color:root.palette.alternateBase;clip:true
-                            Image{id:artistCover;anchors.fill:parent;source:root.albumThumbs[artistAlbumRoot.coverKey]||"";fillMode:Image.PreserveAspectCrop;cache:false}
+                            Image{id:artistCover;anchors.fill:parent;asynchronous:true;source:root.albumThumbs[artistAlbumRoot.coverKey]||"";fillMode:Image.PreserveAspectCrop;cache:false}
                             Label{anchors.centerIn:parent;text:"◉";visible:artistCover.status!==Image.Ready;color:root.palette.mid}
                         }
                         ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||"Album inconnu";elide:Text.ElideRight;Layout.fillWidth:true}
@@ -6700,16 +7058,33 @@ ApplicationWindow {
                 Rectangle {
                     Layout.fillWidth:true;Layout.fillHeight:true;visible:root.facetView&&!root.artistView
                     color:backend.mediaCategory==="albums"?root.palette.base:"transparent"
+                    WapitiFlow{
+                        id:wapitiFlow;anchors.fill:parent;visible:root.flowActive
+                        albumCount:visible?backend.facetCount:0
+                        rowProvider:function(i){return root.facetRow(i)}
+                        thumbnailProvider:function(row){return root.albumThumbs["album:"+String(row.representative||"")]||""}
+                        thumbnailResolved:function(row){return Object.prototype.hasOwnProperty.call(root.albumThumbs,"album:"+String(row.representative||""))}
+                        requestThumbnail:function(row){if(row&&row.representative)backend.requestAlbumThumbnail(row.representative)}
+                        onSelectionChanged:{if(selectedIndex>=0)root.lastFlowIndex=selectedIndex;flowFacetPrefetch.restart();root.scheduleAlbumPrefetch()}
+                        onOpenRequested:function(i){
+                            if(!root.flowActive)return
+                            const row=root.facetRowSync(i);if(row)root.openFacet("albums",row.key,row.secondary,row.name)
+                        }
+                    }
                     GridView {
-                        id:facetGrid;anchors.fill:parent;clip:true
+                        id:facetGrid;anchors.fill:parent;clip:true;visible:!root.flowActive
                         property bool albumMode:backend.mediaCategory==="albums"
                         // Legacy album browser: 186 px square with 24 px
                         // horizontal gutter at normal scale. On narrow panes
                         // the square and both captions shrink together.
-                        cellWidth:albumMode?Math.min(210,Math.max(80,width)):170
-                        cellHeight:albumMode?cellWidth+42:190
+                        cellWidth:albumMode?Math.min(root.albumViewSettings.cover_size+root.albumViewSettings.spacing,Math.max(80,width)):170
+                        cellHeight:albumMode?cellWidth+42+(root.albumViewSettings.group!=="none"?20:0):190
                         model:root.continuousFacets?backend.facetCount:root.facetRows
-                        cacheBuffer:120;onContentYChanged:facetPrefetch.restart();onHeightChanged:facetPrefetch.restart()
+                        cacheBuffer:albumMode?Math.min(1600,Math.max(cellHeight*2,height)):120
+                        onContentYChanged:{if(Math.abs(contentY-root.previousAlbumY)>1)root.albumScrollDirection=contentY>root.previousAlbumY?1:-1;root.previousAlbumY=contentY;facetPrefetch.restart();root.scheduleAlbumPrefetch()}
+                        onHeightChanged:{facetPrefetch.restart();root.scheduleAlbumPrefetch()}
+                        onWidthChanged:root.scheduleAlbumPrefetch()
+                        onVisibleChanged:root.scheduleAlbumPrefetch();onAlbumModeChanged:root.scheduleAlbumPrefetch()
                         Keys.onReturnPressed:root.activateFacet(currentIndex);Keys.onEnterPressed:root.activateFacet(currentIndex)
                         delegate:ItemDelegate {
                             id:facetTile;required property var modelData;required property int index
@@ -6721,25 +7096,21 @@ ApplicationWindow {
                             property alias artistCaption:albumArtistCaption
                             property bool albumMode:facetGrid.albumMode
                             width:albumMode?facetGrid.cellWidth:162;height:albumMode?facetGrid.cellHeight:182
-                            leftPadding:albumMode?12:6;rightPadding:albumMode?12:6;topPadding:albumMode?8:6;bottomPadding:albumMode?8:6
+                            leftPadding:albumMode?root.albumViewSettings.spacing/2:6;rightPadding:albumMode?root.albumViewSettings.spacing/2:6;topPadding:albumMode?8:6;bottomPadding:albumMode?8:6
                             background:Rectangle{color:facetTile.albumMode?(facetTile.hovered?root.palette.alternateBase:root.palette.base):root.palette.base}
                             Accessible.name:albumMode?((group.name||"")+" · "+(group.detail||"Artiste inconnu")):(group.name||"")
                             ToolTip.visible:hovered;ToolTip.delay:700;ToolTip.text:albumMode?((group.name||"")+"\n"+(group.detail||"Artiste inconnu")):(group.name||"")
+                            function groupingKey(row){if(!row)return "";return root.albumViewSettings.group==="artist"?String(row.secondary||""):root.albumViewSettings.group==="year"?String(row.year||"0"):""}
+                            readonly property bool showGroupLabel:albumMode&&root.albumViewSettings.group!=="none"&&(index===0||groupingKey(root.facetRow(index-1))!==groupingKey(group))
+                            readonly property string groupLabel:root.albumViewSettings.group==="year"?(group.year&&group.year!=="0"?group.year:"Année inconnue"):(group.secondary||"Artiste inconnu")
                             readonly property string coverKey:"album:"+String(group.representative||"")
                             readonly property bool inViewport:visible&&y+height>facetGrid.contentY&&y<facetGrid.contentY+facetGrid.height
-                            // Queue full/evicted is different from a resolved
-                            // negative result. Only visible tiles retry.
-                            Timer{interval:300;repeat:true;triggeredOnStart:true
-                                running:facetTile.albumMode&&facetTile.inViewport&&!!group.representative&&!Object.prototype.hasOwnProperty.call(root.albumThumbs,facetTile.coverKey)
-                                onTriggered:backend.requestAlbumThumbnail(group.representative||"")
-                            }
-                            onInViewportChanged:if(inViewport&&albumMode)backend.requestAlbumThumbnail(group.representative||"")
-                            Connections{target:backend;function onThumbEpochChanged(){if(facetTile.albumMode&&facetTile.inViewport)backend.requestAlbumThumbnail(group.representative||"")}}
                             contentItem:Column {
                                 spacing:facetTile.albumMode?2:6
+                                Label{visible:facetTile.albumMode&&root.albumViewSettings.group!=="none";width:parent.width;height:18;elide:Text.ElideRight;font.bold:true;font.pixelSize:12;color:root.palette.text;text:facetTile.showGroupLabel?facetTile.groupLabel:""}
                                 Rectangle {
                                     id:albumCoverRect;width:facetTile.albumMode?parent.width:134;height:width;radius:2;color:root.palette.alternateBase;clip:true
-                                    Image {id:albumArt;anchors.fill:parent;source:facetTile.albumMode?(root.albumThumbs[facetTile.coverKey]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                                    Image {id:albumArt;anchors.fill:parent;asynchronous:true;source:facetTile.albumMode?(root.albumThumbs[facetTile.coverKey]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
                                     Label {anchors.centerIn:parent;visible:albumArt.status!==Image.Ready;text:backend.mediaCategory==="artists"?"♙":facetTile.albumMode?"◉":"♫";font.pixelSize:42;color:root.palette.mid}
                                 }
                                 Item{width:parent.width;height:4;visible:facetTile.albumMode}
@@ -6751,7 +7122,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     id:albumArtistCaption;width:facetTile.albumMode?parent.width:145;height:facetTile.albumMode?17:implicitHeight
-                                    text:facetTile.albumMode?(group.detail||"Artiste inconnu"):((group.detail||"").length?group.detail+" · ":"")+(group.count||0)+" morceaux"
+                                    text:facetTile.albumMode?(root.albumViewSettings.group==="year"?(group.year&&group.year!=="0"?group.year+" · ":"Année inconnue · "):"")+(group.detail||"Artiste inconnu"):((group.detail||"").length?group.detail+" · ":"")+(group.count||0)+" morceaux"
                                     elide:Text.ElideRight;wrapMode:Text.NoWrap;maximumLineCount:1;font.bold:false;font.pixelSize:facetTile.albumMode?12:root.font.pixelSize
                                     color:facetTile.albumMode?root.palette.text:root.palette.mid;opacity:facetTile.albumMode?0.76:1;verticalAlignment:Text.AlignVCenter
                                 }
@@ -6817,7 +7188,7 @@ ApplicationWindow {
                     }
                 }
                 Rectangle {
-                    visible:!root.facetView&&!root.playlistArtworkMode
+                    visible:!root.facetView&&!root.artworkListMode
                     Layout.fillWidth:true;Layout.preferredHeight:24;clip:true;color:root.palette.alternateBase
                     RowLayout {
                         x:14-songTable.contentX;y:0;width:root.tableContentWidth-24;height:parent.height;spacing:5
@@ -6835,37 +7206,49 @@ ApplicationWindow {
                     onHeightChanged:if(root.continuousTracks)virtualPrefetch.restart()
                     Keys.priority:Keys.BeforeItem
                     Keys.onPressed:function(event){root.handleSongKey(event)}
-                    contentWidth:root.playlistArtworkMode?width:root.tableContentWidth;flickableDirection:root.playlistArtworkMode?Flickable.VerticalFlick:Flickable.HorizontalAndVerticalFlick
+                    contentWidth:root.artworkListMode?width:root.tableContentWidth;flickableDirection:root.artworkListMode?Flickable.VerticalFlick:Flickable.HorizontalAndVerticalFlick
                     delegate: Rectangle {
                         id: rowItem
                         required property var modelData; required property int index
                         readonly property var rowData:root.continuousTracks?(root.virtualRow(index)||({})):modelData
                         readonly property bool loaded:!!rowData.track_id
-                        width:root.playlistArtworkMode?ListView.view.width:root.tableContentWidth;height:root.playlistArtworkMode?54:Number(root.tableLayout.row_height||22)
-                        color: root.isRowSelected(rowData,index) ? root.palette.highlight : (root.playlistArtworkMode?root.palette.base:index % 2 ? root.palette.alternateBase : root.palette.base)
-                        function requestCover(){if(root.playlistArtworkMode&&rowData.track_id)backend.requestThumbnail(rowData.track_id)}
+                        width:root.artworkListMode?ListView.view.width:root.tableContentWidth;height:root.artworkListMode?54:Number(root.tableLayout.row_height||22)
+                        color: root.isRowSelected(rowData,index) ? root.palette.highlight : (root.artworkListMode?root.palette.base:index % 2 ? root.palette.alternateBase : root.palette.base)
+                        readonly property bool albumStart:root.groupedArtworkMode&&root.groupStarts(index,rowData)
+                        function requestCover(){if(!rowData.track_id)return;if(root.playlistArtworkMode)backend.requestThumbnail(rowData.track_id);else if(albumStart)backend.requestAlbumThumbnail(rowData.track_id)}
+                        onAlbumStartChanged:requestCover()
                         Component.onCompleted:requestCover()
                         onRowDataChanged:requestCover()
-                        Connections{target:root;function onPlaylistArtworkModeChanged(){rowItem.requestCover()}}
+                        Connections{target:root;function onPlaylistArtworkModeChanged(){rowItem.requestCover()} function onGroupedArtworkModeChanged(){rowItem.requestCover()}}
                         Connections{target:backend;function onThumbEpochChanged(){rowItem.requestCover()}}
-                        Loader{anchors.fill:parent;sourceComponent:root.playlistArtworkMode?playlistArtworkRow:denseTrackRow}
+                        Loader{id:trackRowPresentation;anchors.fill:parent;sourceComponent:root.artworkListMode?playlistArtworkRow:denseTrackRow}
+                        readonly property bool artworkReady:root.artworkListMode&&trackRowPresentation.item?.art?.status===Image.Ready
                         Component{id:playlistArtworkRow
                         RowLayout{
+                            property alias art:rowArt
                             anchors.fill:parent;anchors.leftMargin:18;anchors.rightMargin:18;spacing:12
                             readonly property color ink:root.isRowSelected(rowItem.rowData,rowItem.index)?root.palette.highlightedText:root.palette.text
-                            Rectangle{
-                                Layout.preferredWidth:43;Layout.preferredHeight:43;color:root.palette.alternateBase;clip:true
-                                Image{id:rowArt;anchors.fill:parent;source:root.playlistArtworkMode?(root.albumThumbs[rowItem.rowData.track_id]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
-                                Label{anchors.centerIn:parent;text:"♫";visible:rowArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:18}
+                            Item{
+                                Layout.preferredWidth:root.groupedArtworkMode?Math.max(128,Math.min(215,rowItem.width*.22)):43;Layout.preferredHeight:43
+                                RowLayout{anchors.fill:parent;spacing:8;visible:!root.groupedArtworkMode||rowItem.albumStart
+                                    Rectangle{Layout.preferredWidth:43;Layout.preferredHeight:43;color:root.palette.alternateBase;clip:true
+                                        Image{id:rowArt;anchors.fill:parent;source:root.groupedArtworkMode?(rowItem.albumStart?(root.albumThumbs["album:"+rowItem.rowData.track_id]||""):""):(root.albumThumbs[rowItem.rowData.track_id]||"");fillMode:Image.PreserveAspectCrop;cache:false;asynchronous:true}
+                                        Label{anchors.centerIn:parent;text:"♫";visible:rowArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:18}
+                                    }
+                                    ColumnLayout{visible:root.groupedArtworkMode;Layout.fillWidth:true;spacing:1
+                                        Label{text:rowItem.rowData.album||"Album inconnu";font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;color:rowItem.color===root.palette.highlight?root.palette.highlightedText:root.palette.text}
+                                        Label{text:rowItem.rowData.album_artist||rowItem.rowData.artist||"Artiste inconnu";Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11;color:root.palette.mid}
+                                    }
+                                }
                             }
                             Label{text:(root.playingTrackId===rowItem.rowData.track_id&&player.playbackState!==MediaPlayer.StoppedState?"▶ ":"")+(rowItem.rowData.title||"");color:parent.ink;Layout.fillWidth:true;Layout.minimumWidth:90;elide:Text.ElideRight}
                             Label{text:rowItem.rowData.artist||"";color:parent.ink;Layout.preferredWidth:Math.max(105,rowItem.width*0.16);elide:Text.ElideRight}
-                            Label{text:rowItem.rowData.album||"";color:parent.ink;Layout.preferredWidth:Math.max(100,rowItem.width*0.14);elide:Text.ElideRight}
+                            Label{visible:!root.groupedArtworkMode;text:rowItem.rowData.album||"";color:parent.ink;Layout.preferredWidth:Math.max(100,rowItem.width*0.14);elide:Text.ElideRight}
                             Label{visible:rowItem.width>770;text:rowItem.rowData.year||"";color:parent.ink;Layout.preferredWidth:45}
                             Label{visible:rowItem.width>900;text:rowItem.rowData.genre||"";color:parent.ink;Layout.preferredWidth:90;elide:Text.ElideRight}
                             Label{text:root.timeText(rowItem.rowData.duration_ms);color:parent.ink;Layout.preferredWidth:43;horizontalAlignment:Text.AlignRight}
                         }}
-                        Rectangle{visible:root.playlistArtworkMode;anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:1;color:root.palette.mid;opacity:0.22}
+                        Rectangle{visible:root.playlistArtworkMode||rowItem.albumStart;anchors.left:parent.left;anchors.right:parent.right;anchors.top:root.groupedArtworkMode?parent.top:undefined;anchors.bottom:root.groupedArtworkMode?undefined:parent.bottom;height:1;color:root.palette.mid;opacity:0.22}
                         Component{id:denseTrackRow
                         RowLayout{
                             anchors.fill:parent;anchors.leftMargin:14;anchors.rightMargin:10;spacing:5

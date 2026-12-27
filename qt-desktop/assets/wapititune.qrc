@@ -2,4 +2,7 @@
   <qresource prefix="/wapititune/icons">
     <file alias="app.svg">wapititune.svg</file>
   </qresource>
+  <qresource prefix="/wapititune/shaders">
+    <file alias="wapitivisual.frag.qsb">shaders/wapitivisual.frag.qsb</file>
+  </qresource>
 </RCC>

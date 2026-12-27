@@ -71,6 +71,25 @@ fn valid_library_name(name:&str)->bool{
 }
 #[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
 pub struct PlaybackBookmark{pub catalog:PathBuf,pub track_id:String,pub identity:String,pub position_ms:u64}
+/// Bounded persistent display choices. Section keys are app-defined, not
+/// metadata, paths or arbitrary playlist IDs. Legacy playlist preferences
+/// remain separate so changing a section never reorders a playlist.
+#[derive(Clone,Debug,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+#[serde(default,deny_unknown_fields)]
+pub struct SectionView {
+    pub mode:String,pub cover_size:u16,pub spacing:u16,pub sort:String,pub group:String,pub descending:bool,
+}
+impl Default for SectionView{
+    fn default()->Self{Self{mode:"standard".into(),cover_size:186,spacing:24,sort:"title".into(),group:"none".into(),descending:false}}
+}
+impl SectionView{
+    pub fn validate(&self,section:&str)->Result<(),String>{
+        if !matches!(section,"tracks"|"music"|"recent"|"albums"|"artists"|"genres"|"composers")&&!crate::media_categories::is_view_category(section){return Err("Section inconnue".into())}
+        let mode=match section{"albums"=>matches!(self.mode.as_str(),"standard"|"flow"),"music"|"tracks"|"recent"=>matches!(self.mode.as_str(),"standard"|"artwork-list"),_=>self.mode=="standard"};
+        if !mode||!(80..=320).contains(&self.cover_size)||!(8..=48).contains(&self.spacing)||!matches!(self.sort.as_str(),"title"|"artist"|"year"|"count")||!matches!(self.group.as_str(),"none"|"artist"|"year") {return Err("Options d’affichage invalides".into())}
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub library_name: String,
@@ -82,6 +101,8 @@ pub struct Settings {
     pub volume: f64,
     pub table_layout: TableLayout,
     pub playlist_song_views:Vec<String>,
+    pub section_views:std::collections::BTreeMap<String,SectionView>,
+    pub section_table_layouts:std::collections::BTreeMap<String,TableLayout>,
     pub remember_playback:bool,
     pub playback_bookmark:Option<PlaybackBookmark>,
 }
@@ -104,7 +125,7 @@ impl Default for Settings {
             recent_libraries:vec![],
             volume: 0.65,
             table_layout: TableLayout::default(),
-            playlist_song_views:vec![],remember_playback:false,playback_bookmark:None,
+            playlist_song_views:vec![],section_views:Default::default(),section_table_layouts:Default::default(),remember_playback:false,playback_bookmark:None,
         }
     }
 }
@@ -155,6 +176,8 @@ impl Settings {
             settings.table_layout.upgrade();
         }
         if let Some(v)=value.get("playlist_song_views"){settings.playlist_song_views=serde_json::from_value(v.clone()).map_err(|_|"Invalid playlist view preferences")?;}
+        if let Some(v)=value.get("section_views"){settings.section_views=serde_json::from_value(v.clone()).map_err(|_|"Invalid section views")?;}
+        if let Some(v)=value.get("section_table_layouts"){settings.section_table_layouts=serde_json::from_value(v.clone()).map_err(|_|"Invalid section tables")?;for layout in settings.section_table_layouts.values_mut(){layout.upgrade();}}
         settings.remember_playback=value["remember_playback"].as_bool().unwrap_or(false);
         if settings.remember_playback&&!value["playback_bookmark"].is_null(){settings.playback_bookmark=Some(serde_json::from_value(value["playback_bookmark"].clone()).map_err(|_|"Invalid playback bookmark")?)}
         settings.validate()?;
@@ -185,6 +208,10 @@ impl Settings {
         if let Some(b)=&self.playback_bookmark{
             if !self.remember_playback||!b.catalog.is_absolute()||!valid_view_key(&b.identity)||b.track_id.parse::<u64>().is_err()||b.position_ms==0||b.position_ms>i32::MAX as u64{return Err("Invalid playback bookmark".into())}
         }
+        if self.section_views.len()>16{return Err("Trop de préférences d’affichage".into())}
+        for (section,view) in &self.section_views{view.validate(section)?;}
+        if self.section_table_layouts.len()>16{return Err("Trop de dispositions de sections".into())}
+        for (section,layout) in &self.section_table_layouts{SectionView::default().validate(section)?;layout.validate()?;}
         self.table_layout.validate()?;
         Ok(())
     }
@@ -216,7 +243,7 @@ impl Settings {
             Self::load(path)?;
         }
         let value = json!({"version":1,"library_name":self.library_name,"copy_files":self.copy_files,"media_parent":self.media_parent.to_string_lossy(),
-            "media_name":self.media_name,"last_catalog":self.last_catalog.as_ref().map(|p|p.to_string_lossy()),"recent_libraries":self.recent_libraries,"volume":self.volume,"table_layout":self.table_layout,"playlist_song_views":self.playlist_song_views,"remember_playback":self.remember_playback,"playback_bookmark":self.playback_bookmark});
+            "media_name":self.media_name,"last_catalog":self.last_catalog.as_ref().map(|p|p.to_string_lossy()),"recent_libraries":self.recent_libraries,"volume":self.volume,"table_layout":self.table_layout,"playlist_song_views":self.playlist_song_views,"section_views":self.section_views,"section_table_layouts":self.section_table_layouts,"remember_playback":self.remember_playback,"playback_bookmark":self.playback_bookmark});
         let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
         let mut temp = None;
         for n in 0..100 {
