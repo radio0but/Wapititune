@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Actual compact-player smoke with disposable synthetic silence, no audio device."""
-import hashlib,os,struct,subprocess,tempfile,zlib
+import hashlib,os,struct,subprocess,tempfile,zlib,sys,shutil
 from pathlib import Path
 from smoke import ROOT,BIN,riff_chunk
 
@@ -26,9 +26,10 @@ with tempfile.TemporaryDirectory(prefix="wapititune-compact-player-") as tmp:
     result=subprocess.run([str(BIN),str(catalog)],env=env,capture_output=True,text=True,timeout=55)
     print(result.stdout,result.stderr)
     assert result.returncode==0,result.returncode
-    assert "Mini-player playing/paused, queue, modal block, hidden menu shortcut, chrome and maximized restore verified" in result.stderr
-    assert cap.stat().st_size>5000
+    assert "Artwork mini-player, previous/next, playing/paused, queue preservation, modal block, hidden menu shortcut and maximized restore verified" in result.stderr
+    assert cap.stat().st_size>1000
     w,h=struct.unpack(">II",cap.read_bytes()[16:24])
-    assert 560<=w<=760 and 250<=h<400,(w,h)
+    assert 220<=w<=320 and 220<=h<=320 and abs(w-h)<=4,(w,h)
     assert all(sha(p)==digest for p,digest in before.items())
+    if len(sys.argv)>1: shutil.copy2(cap,sys.argv[1])
     print("Compact screenshot dimensions",w,h,"; source audio intact.")

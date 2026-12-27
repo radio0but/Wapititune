@@ -63,10 +63,10 @@ ApplicationWindow {
         if(root.miniBlocked()){root.miniTransition=false;if(root.miniWasFullScreen)root.showFullScreen();else if(root.miniWasMaximized)root.showMaximized();root.miniWasMaximized=false;root.miniWasFullScreen=false;return}
         root.miniSavedWidth=root.width;root.miniSavedHeight=root.height
         root.miniPlayer=true
-        root.width=Math.min(760,Math.max(root.minimumWidth,(Screen.desktopAvailableWidth||780)-24))
-        root.height=Math.max(root.minimumHeight,264)
+        const side=Math.min(320,Math.max(220,Math.min((Screen.desktopAvailableWidth||344)-24,(Screen.desktopAvailableHeight||352)-32)))
+        root.width=side;root.height=side
         root.miniTransition=false
-        if(transportPlay.enabled)transportPlay.forceActiveFocus();else miniReturn.forceActiveFocus()
+        if(miniPlay.enabled)miniPlay.forceActiveFocus();else miniReturn.forceActiveFocus()
     }
     function enterMini(){
         if(root.miniPlayer||root.miniTransition||root.miniBlocked())return
@@ -111,6 +111,7 @@ ApplicationWindow {
         required property string glyph
         property int targetSize:34
         property bool emphasis:false
+        property color glyphColor:root.palette.buttonText
         Layout.preferredWidth:targetSize;Layout.minimumWidth:targetSize;Layout.maximumWidth:targetSize
         Layout.preferredHeight:targetSize;Layout.minimumHeight:targetSize;Layout.maximumHeight:targetSize
         Layout.alignment:Qt.AlignVCenter
@@ -122,7 +123,7 @@ ApplicationWindow {
         }
         contentItem:Canvas{
             id:chromeIcon
-            property color ink:root.palette.buttonText
+            property color ink:chromeButton.glyphColor
             onInkChanged:requestPaint()
             onWidthChanged:requestPaint()
             onHeightChanged:requestPaint()
@@ -143,6 +144,7 @@ ApplicationWindow {
                 case "pause":c.fillRect(7,5,4,14);c.fillRect(14,5,4,14);break
                 case "minimize":segment(5,16,19,16);break
                 case "maximize":c.strokeRect(5,5,14,14);break
+                case "back":segment(19,12,5,12);segment(5,12,12,5);segment(5,12,12,19);break
                 case "restore":c.strokeRect(5,8,11,11);c.beginPath();c.moveTo(8,5);c.lineTo(19,5);c.lineTo(19,16);c.stroke();break
                 case "close":segment(6,6,18,18);segment(18,6,6,18);break
                 case "device":
@@ -168,8 +170,8 @@ ApplicationWindow {
         }else if(++startupModifierTicks>=12)startupModifierProbe=false
     }
     Timer{interval:80;repeat:true;running:root.startupModifierProbe&&backend.smokeCapture.length===0;onTriggered:root.probeStartupLibraryModifier()}
-    minimumWidth: root.miniPlayer?Math.min(640,Math.max(560,(Screen.desktopAvailableWidth||640)-24)):Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
-    minimumHeight: root.miniPlayer?250:Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
+    minimumWidth: root.miniPlayer?220:Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
+    minimumHeight: root.miniPlayer?220:Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
     title: "Wapititune · "+(backend.libraryName||"Bibliothèque musicale")
     color: "transparent"
     background:Rectangle{
@@ -3317,11 +3319,12 @@ ApplicationWindow {
                 positionBefore=player.position
                 miniToggleAction.trigger();phase=3
             }else if(phase===3){
-                if(!root.miniPlayer||!compactBody.visible||libraryBody.visible||searchBox.visible||root.height>=originalHeight||root.width>originalWidth||!sameTransport()||player.playbackState!==MediaPlayer.PlayingState||player.position<positionBefore){fail("playing transition");return}
-                transportQueue.clicked();phase=4
-            }else if(phase===4&&queuePopup.opened){
-                if(!sameTransport()||root.height<400){fail("queue display");return}
-                queuePopup.close();transportPlay.clicked();phase=5
+                if(!root.miniPlayer||!compactBody.visible||libraryBody.visible||searchBox.visible||chromeHeader.visible||chromeFooter.visible||!miniReturn.visible||miniReturn.width<32||miniReturn.contentItem.width<18||!miniPrevious.visible||!miniPlay.visible||!miniNext.visible||root.height>=originalHeight||root.width>=originalWidth||!sameTransport()||player.playbackState!==MediaPlayer.PlayingState||player.position<positionBefore){fail("playing artwork-only transition");return}
+                miniNext.clicked();phase=4
+            }else if(phase===4&&root.nowPlayingRow&&player.source.toString()!==source){
+                miniPrevious.clicked();phase=41
+            }else if(phase===41&&sameTransport()&&player.playbackState===MediaPlayer.PlayingState){
+                miniPlay.clicked();phase=5
             }else if(phase===5&&player.playbackState===MediaPlayer.PausedState){
                 positionBefore=player.position
                 if(!backend.captureSmoke()){fail("compact capture");return}
@@ -3333,7 +3336,7 @@ ApplicationWindow {
                 root.enterMini();phase=7
             }else if(phase===7){
                 if(!root.miniPlayer||!sameTransport()||player.playbackState!==MediaPlayer.PausedState){fail("paused compact");return}
-                windowMaximize.clicked();phase=8
+                miniReturn.clicked();phase=8
             }else if(phase===8){
                 if(root.miniPlayer||root.width!==originalWidth||root.height!==originalHeight||!sameTransport()){fail("restore chrome");return}
                 root.showMaximized();phase=9
@@ -3344,7 +3347,7 @@ ApplicationWindow {
                 miniReturn.clicked();phase=11
             }else if(phase===11&&root.windowMaximized&&!root.miniPlayer){
                 if(!sameTransport()||player.playbackState!==MediaPlayer.PausedState){fail("maximized restore");return}
-                backend.smokeLog("Mini-player playing/paused, queue, modal block, hidden menu shortcut, chrome and maximized restore verified")
+                backend.smokeLog("Artwork mini-player, previous/next, playing/paused, queue preservation, modal block, hidden menu shortcut and maximized restore verified")
                 stop();Qt.quit()
             }
         }
@@ -6750,7 +6753,8 @@ ApplicationWindow {
     }
     header: Item {
         id:chromeHeader
-        implicitHeight:transportBar.implicitHeight+(root.localMenuVisible?mainMenus.implicitHeight:0)
+        visible:!root.miniPlayer
+        implicitHeight:root.miniPlayer?0:transportBar.implicitHeight+(root.localMenuVisible?mainMenus.implicitHeight:0)
         ToolBar {
         id:transportBar; anchors.top:parent.top;width:parent.width;height:implicitHeight
         implicitHeight: 62
@@ -7020,21 +7024,36 @@ ApplicationWindow {
         }
     }
 
-    RowLayout{
-        id:compactBody;anchors.fill:parent;anchors.margins:14;spacing:14;visible:root.miniPlayer
+    // Artwork mini-player: one cover, three transport buttons and one
+    // return arrow; no secondary menus, queue controls or duplicate player.
+    Rectangle{
+        id:compactBody;anchors.fill:parent;visible:root.miniPlayer
+        color:root.palette.alternateBase;radius:root.windowCornerRadius;clip:true
+        Image{id:compactCover;anchors.centerIn:parent;width:Math.min(parent.width,parent.height);height:width;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false;asynchronous:true}
+        Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:Math.min(parent.width,parent.height)*0.27;color:root.palette.mid;Accessible.name:"Aucune pochette"}
+        MouseArea{anchors.fill:parent;acceptedButtons:Qt.LeftButton;onPressed:root.startSystemMove();onDoubleClicked:root.restoreMini()}
+        component MiniButton:ChromeButton{
+            glyphColor:"white";targetSize:40;emphasis:true
+            background:Rectangle{radius:9;color:parent.down?"#aaffffff":parent.hovered?"#40ffffff":"transparent";border.color:"white";border.width:parent.visualFocus?1:0}
+            ToolTip.visible:hovered;ToolTip.text:Accessible.name
+        }
         Rectangle{
-            Layout.preferredWidth:80;Layout.preferredHeight:80;Layout.alignment:Qt.AlignVCenter
-            color:root.palette.alternateBase;radius:5;clip:true
-            Image{id:compactCover;anchors.fill:parent;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false}
-            Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:28;color:root.palette.mid;Accessible.name:"Aucune pochette"}
+            anchors.left:parent.left;anchors.top:parent.top;anchors.margins:9;width:42;height:42;radius:11;color:"#a0000000"
+            MiniButton{id:miniReturn;anchors.centerIn:parent;width:40;height:40;glyph:"back";text:"Bibliothèque";Accessible.name:"Revenir à la bibliothèque (Ctrl+Shift+M)";onClicked:root.restoreMini()}
         }
-        ColumnLayout{
-            Layout.fillWidth:true;Layout.alignment:Qt.AlignVCenter
-            Label{Layout.fillWidth:true;text:root.playingTitle||"Wapititune";font.bold:true;font.pixelSize:17;elide:Text.ElideRight}
-            Label{Layout.fillWidth:true;text:root.playingArtist||"Aucune lecture active";elide:Text.ElideRight;opacity:0.78}
-            Label{Layout.fillWidth:true;text:root.pendingQueue.length+" morceau(x) dans la file d’attente";elide:Text.ElideRight;opacity:0.65}
+        Rectangle{
+            anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom;anchors.bottomMargin:12
+            width:154;height:54;radius:15;color:"#b0000000"
+            RowLayout{
+                anchors.centerIn:parent;spacing:4
+                MiniButton{id:miniPrevious;glyph:"previous";text:"Précédent";Accessible.name:"Morceau précédent";enabled:transportPrevious.enabled;onClicked:root.stepTrack(-1)}
+                MiniButton{id:miniPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:48;text:"Lecture / pause";Accessible.name:text;enabled:transportPlay.enabled;onClicked:root.togglePlay()}
+                MiniButton{id:miniNext;glyph:"next";text:"Suivant";Accessible.name:"Morceau suivant";enabled:transportNext.enabled;onClicked:root.stepTrack(1)}
+            }
         }
-        Button{id:miniReturn;text:"Bibliothèque";Accessible.name:"Afficher la bibliothèque complète";ToolTip.text:"Ctrl+Shift+M";onClicked:root.restoreMini()}
+        ResizeGrip{x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
+        ResizeGrip{x:8;y:parent.height-5;width:parent.width-16;height:5;resizeEdges:Qt.BottomEdge;cursorShape:Qt.SizeVerCursor}
+        ResizeGrip{x:parent.width-8;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.RightEdge;cursorShape:Qt.SizeFDiagCursor}
     }
     ColumnLayout {
         id:libraryBody;visible:!root.miniPlayer
@@ -7889,8 +7908,9 @@ ApplicationWindow {
     ResizeGrip{id:bodyRightGrip;anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom;width:5;resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
     footer: ToolBar {
         id:chromeFooter
+        visible:!root.miniPlayer
         background:Rectangle{color:root.palette.button;radius:root.windowCornerRadius;antialiasing:radius>0}
-        implicitHeight:Math.max(42,footerContents.implicitHeight+12)
+        implicitHeight:root.miniPlayer?0:Math.max(42,footerContents.implicitHeight+12)
         ResizeGrip{id:bottomWindowGrip;x:8;y:parent.height-5;width:parent.width-16;height:5;resizeEdges:Qt.BottomEdge;cursorShape:Qt.SizeVerCursor}
         ResizeGrip{x:0;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.LeftEdge;cursorShape:Qt.SizeBDiagCursor}
         ResizeGrip{x:parent.width-8;y:parent.height-8;width:8;height:8;resizeEdges:Qt.BottomEdge|Qt.RightEdge;cursorShape:Qt.SizeFDiagCursor}
