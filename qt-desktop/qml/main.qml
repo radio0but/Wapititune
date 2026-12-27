@@ -7056,7 +7056,8 @@ ApplicationWindow {
                 }
                 ChromeButton { id:deviceToolbarButton;glyph:"device";targetSize:32;emphasis:true;text:"Appareils";Accessible.name:"Gestion des appareils";onClicked:root.openDevice();ToolTip.visible:hovered;ToolTip.text:Accessible.name }
                 Item { Layout.fillWidth:true }
-                ToolButton { text:"Bibliothèque"; checked:!root.deviceView; checkable:true; onClicked:root.openLibrary() }
+                ToolButton { text:"Bibliothèque"; checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
+                ToolButton { text:"Listes de lecture";checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
                 ToolButton {id:aiHelpButton;text:"Aide IA";enabled:!backend.busy;onClicked:aiHelpDialog.open()}
                 ToolButton{visible:!!root.remoteLease.active;text:"Distant actif";onClicked:remoteControl.open();ToolTip.visible:hovered;ToolTip.text:"Autorisation locale temporaire; cliquez pour révoquer"}
 
