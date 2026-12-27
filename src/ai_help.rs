@@ -106,6 +106,12 @@ impl Session {
         }
         Ok(ids)
     }
+    /// Recheck every explicitly reviewed outbound metadata record, before HTTPS.
+    pub fn validate_export(&self,path:&Path)->Result<(),String>{
+        self.current(path)?;
+        for row in self.rows.values(){if digest(&crate::catalog::track_metadata(path,&row.track)?)!=row.digest{return Err("Métadonnées changées. Recommencez.".into())}}
+        Ok(())
+    }
     pub fn review(&mut self,path:&Path,input:&str)->Result<Value,String>{
         self.proposal=None;
         if input.len()>MAX_JSON{return Err("Proposition trop volumineuse.".into())}

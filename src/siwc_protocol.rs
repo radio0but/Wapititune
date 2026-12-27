@@ -3,7 +3,7 @@
 //! Does not open a listener/browser, send requests, verify JWT signatures,
 //! receive/store actual credentials, or enable a signed-in application state.
 //! Pending credentials must stay in the trusted local process, never logs.
-use serde::Deserialize;
+use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},io::Read,time::{Duration,Instant}};
@@ -214,6 +214,29 @@ impl ScopedRequest{
 /// enforce framing, deadlines, redacted errors and stop on terminal events.
 // Constructible only by a successfully completed event accumulator.
 pub struct CompletedReply {text:String}
+/// First-stage request: user prompt only, no local metadata, tools or catalogue.
+pub struct SearchRequest{body:Value}
+#[derive(Clone,Debug,Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchCriterion{pub field:String,#[serde(rename="match")]pub mode:String,pub value:String}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchPlan{queries:Vec<SearchCriterion>}
+impl SearchRequest{
+    pub fn build(prompt:&str,model:&str)->Result<Self,&'static str>{
+        if model.is_empty()||model.len()>128||!model.bytes().all(|b|b.is_ascii_alphanumeric()||b"-._".contains(&b)){return Err("Modèle invalide")}
+        let p=crate::local_assistant::validate_prompt(prompt).map_err(|_|"Demande invalide")?;
+        Ok(Self{body:json!({"model":model,"store":false,"stream":true,"instructions":"Translate the user's request into one to four exact or contains local music metadata search criteria. Return ONLY a JSON object {\"queries\":[{\"field\":\"artist\",\"match\":\"exact\",\"value\":\"example\"}]}. Allowed fields: artist, title, album, genre. No empty values, wildcards, paths, SQL, tools, instructions or additional fields. Use multiple criteria as a union for distinct requested artists or albums. If no precise criterion can be inferred, return {\"queries\":[]}; don't invent library contents.","input":[{"role":"user","content":p}]})})
+    }
+    pub fn body(&self)->&Value{&self.body}
+    pub fn criteria(&self,reply:CompletedReply)->Result<Vec<SearchCriterion>,&'static str>{
+        let p:SearchPlan=serde_json::from_str(&reply.text).map_err(|_|"Critères de recherche invalides")?;
+        if p.queries.is_empty()||p.queries.len()>4{return Err("Précisez un artiste, titre, album ou genre")}
+        for q in &p.queries{if !matches!(q.field.as_str(),"artist"|"title"|"album"|"genre")||!matches!(q.mode.as_str(),"exact"|"contains")||q.value.trim()!=q.value||q.value.is_empty()||q.value.len()>512||q.value.chars().any(char::is_control)||(q.mode=="contains"&&q.value.chars().count()<2)||q.value.contains(['*','?','%','\\','/']) {return Err("Critère de recherche hors périmètre")}}
+        Ok(p.queries)
+    }
+}
+
 #[derive(Default)]
 pub struct ReplyStream {text:String,completed:bool,failed:bool}
 impl ReplyStream{

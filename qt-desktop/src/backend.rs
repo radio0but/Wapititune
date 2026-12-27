@@ -622,6 +622,15 @@ pub mod qobject {
         #[cxx_name="siwcPropose"]
         fn siwc_propose(self:Pin<&mut Self>,prompt:&QString,model:&QString,ids:&QString,confirmed:bool)->QString;
         #[qinvokable]
+        #[cxx_name="siwcDiscover"]
+        fn siwc_discover(self:Pin<&mut Self>,prompt:&QString,model:&QString,confirmed:bool)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcDiscoverPoll"]
+        fn siwc_discover_poll(self:Pin<&mut Self>)->QString;
+        #[qinvokable]
+        #[cxx_name="siwcCatalogueSend"]
+        fn siwc_catalogue_send(self:Pin<&mut Self>,confirmed:bool)->QString;
+        #[qinvokable]
         #[cxx_name="siwcProposalPoll"]
         fn siwc_proposal_poll(self:Pin<&mut Self>)->QString;
         #[qinvokable]
@@ -982,6 +991,8 @@ pub struct Controller {
     siwc_models_rx:Option<mpsc::Receiver<Result<Vec<Value>,&'static str>>>,
     siwc_proposal_rx:Option<mpsc::Receiver<Result<String,&'static str>>>,
     siwc_direct:bool,
+    siwc_discover_rx:Option<mpsc::Receiver<Result<rockdock::siwc_browser::CatalogPreview,String>>>,
+    siwc_catalogue_preview:Option<rockdock::siwc_browser::CatalogPreview>,
     reviewed_recommendation:Option<(PathBuf,rockdock::recommendations::Report)>,
     sort_key: QString,
     sort_descending:bool,
@@ -1402,7 +1413,7 @@ impl qobject::LibraryController {
                 rust.get_mut().path = Some(path.clone());
                 let rust = self.as_mut().rust_mut().get_mut();
                 rust.offset = 0;
-                rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
+                rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;
                 rust.playback_scope=None;rust.shuffle_cycle=None;
                 rust.ordinal = None;
                 rust.query.clear();
@@ -3442,6 +3453,28 @@ impl qobject::LibraryController {
             let r=self.as_mut().rust_mut().get_mut();r.ai_help_session=Some(session);r.siwc_proposal_rx=Some(rx);r.siwc_direct=true;Ok::<Value,String>(serde_json::json!({"pending":true}))
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
+    pub fn siwc_discover(mut self:Pin<&mut Self>,prompt:&QString,model:&QString,confirmed:bool)->QString{
+        let result=(||{if !confirmed||!self.siwc_plan_allowed()||!self.rust().ai_help_enabled||*self.busy()||self.rust().siwc_discover_rx.is_some()||self.rust().siwc_proposal_rx.is_some()||self.rust().ai_bridge.is_some(){return Err("Consentement explicite et forfait requis".to_owned())}
+            if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
+            let model=model.to_string();if !self.rust().siwc_models.iter().any(|m|m["slug"]==model){return Err("Choisissez un modèle renvoyé pour ce compte.".into())}
+            let prompt=rockdock::local_assistant::validate_prompt(&prompt.to_string())?;let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;
+            self.as_mut().ai_help_cancel();let rx=self.rust().siwc_session.as_ref().ok_or("Compte absent")?.discover(path,prompt,model)?;
+            self.as_mut().rust_mut().get_mut().siwc_discover_rx=Some(rx);Ok::<Value,String>(serde_json::json!({"pending":true}))
+        })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
+    pub fn siwc_discover_poll(mut self:Pin<&mut Self>)->QString{
+        if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_discover_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Recherche interrompue".into())),Err(_)=>None}){r.siwc_discover_rx=None;return match result{Ok(v) if r.path.as_ref().is_some_and(|p|v.matches(p))=>{let preview=v.summary();r.siwc_catalogue_preview=Some(v);q(&serde_json::json!({"pending":false,"preview":preview}).to_string())},Ok(_)=>q("{\"error\":\"Bibliothèque changée ou recherche expirée\"}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}}
+        q(&serde_json::json!({"pending":r.siwc_discover_rx.is_some()}).to_string())
+    }
+    pub fn siwc_catalogue_send(mut self:Pin<&mut Self>,confirmed:bool)->QString{
+        let result=(||{if !confirmed||!self.siwc_plan_allowed()||!self.rust().ai_help_enabled||*self.busy()||self.rust().siwc_proposal_rx.is_some()||self.rust().ai_bridge.is_some(){return Err("Consentement distinct des métadonnées requis".to_owned())}
+            if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}
+            let path=self.rust().path.clone().ok_or("Bibliothèque absente")?;let r=self.as_mut().rust_mut().get_mut();let preview=r.siwc_catalogue_preview.take().ok_or("Aucun résultat vérifié")?;
+            let (session,rx)=r.siwc_session.as_ref().ok_or("Compte absent")?.propose_catalogue(preview,&path,confirmed)?;
+            r.ai_help_session=Some(session);r.siwc_proposal_rx=Some(rx);r.siwc_direct=true;Ok::<Value,String>(serde_json::json!({"pending":true}))
+        })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
+    }
     pub fn siwc_proposal_poll(mut self:Pin<&mut Self>)->QString{
         if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
         let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_proposal_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Requête interrompue")),Err(_)=>None}){r.siwc_proposal_rx=None;return match result{Ok(v)=>q(&serde_json::json!({"pending":false,"proposal":v}).to_string()),Err(e)=>{self.as_mut().ai_help_cancel();q(&serde_json::json!({"error":e}).to_string())}}}
@@ -3462,7 +3495,7 @@ impl qobject::LibraryController {
     pub fn ai_help_enable(mut self:Pin<&mut Self>,enabled:bool){
         let rust=self.as_mut().rust_mut().get_mut();
         rust.ai_help_enabled=enabled&&rust.settings.ai_help_opt_in;
-        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;
     }
     pub fn ai_bridge_start_prompt(mut self:Pin<&mut Self>,prompt:&QString,catalog:bool,ids:&QString,confirmed:bool)->QString{
         let result=(||{
@@ -3486,7 +3519,7 @@ impl qobject::LibraryController {
     }
     pub fn ai_help_cancel(mut self:Pin<&mut Self>){
         let rust=self.as_mut().rust_mut().get_mut();
-        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;
+        rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.ai_help_session=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;
     }
     pub fn ai_bridge_smoke_switch(mut self:Pin<&mut Self>,restore:bool)->bool{
         let Some(target)=crate::smoke_device_fixture::target("ai-help-bridge","ai-target")else{return false};
@@ -3561,7 +3594,7 @@ impl qobject::LibraryController {
     pub fn ai_help_apply(mut self:Pin<&mut Self>,confirmed:bool)->bool{
         if self.rust().siwc_direct&&!self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation ChatGPT expirée."));return false}
         if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation locale expirée."));return false}
-        let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;let session=rust.ai_help_session.take();
+        let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;let session=rust.ai_help_session.take();
         let result=(||{
             if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
             if *self.direct_readonly()&&!*self.native_editable(){return Err("ITL historique en lecture seule.".into())}

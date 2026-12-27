@@ -196,3 +196,52 @@ mod plan_tests{
  fn sse(ids:Value)->Vec<u8>{let d=json!({"type":"response.output_text.delta","delta":json!({"name":"Fictional","tracks":ids}).to_string()});format!("data: {d}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\"}}}}\n\n").into_bytes()}
  #[test]fn selected_plan_mock_models_and_response(){let mut m=Mock{models:json!({"models":[{"slug":"model-fictional","display_name":"Fictional","visibility":"list"},{"slug":"hidden","display_name":"Hidden","visibility":"hidden"}]}).to_string().into_bytes(),reply:sse(json!(["t2","t1","t2"])),called:Default::default()};assert!(available_models(&session("openid profile email"),&m).is_err());assert!(m.called.borrow().is_empty());let s=session(GRANT);let models=available_models(&s,&m).unwrap();assert_eq!(models,json!([{"slug":"model-fictional","name":"Fictional"}]).as_array().unwrap().clone());let proposal=inference(&plan_token(&s).unwrap(),request(),&m).unwrap();let p:Value=serde_json::from_str(&proposal).unwrap();assert_eq!(p["tracks"],json!(["t2","t1","t2"]));let calls=m.called.borrow();let body:Value=serde_json::from_str(calls[1].1.as_ref().unwrap()).unwrap();assert_eq!(body["store"],false);assert_eq!(body["stream"],true);assert!(body.get("tools").is_none());assert!(body.to_string().contains("Fais une liste"));assert!(!body.to_string().contains(&"a".repeat(48)));assert!(!body.to_string().contains("fictional-access"));drop(calls);m.reply=sse(json!(["outside"]));assert!(inference(&plan_token(&s).unwrap(),request(),&m).is_err());m.reply=b"data: {\"type\":\"response.failed\"}\n\n".to_vec();assert!(inference(&plan_token(&s).unwrap(),request(),&m).is_err());m.reply=b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}\n\n".to_vec();assert!(inference(&plan_token(&s).unwrap(),request(),&m).is_err());let mut expired=session(GRANT);expired.expires=Instant::now();assert!(plan_token(&expired).is_err());}
 }
+
+/// A local preview with bounded, exact metadata. It can be consumed once;
+/// the second network request is impossible until the caller explicitly approves it.
+pub struct CatalogPreview{
+    path:PathBuf,session:crate::ai_help::Session,export:Value,criteria:Vec<protocol::SearchCriterion>,prompt:String,model:String,created:Instant,
+}
+impl CatalogPreview{
+    pub fn summary(&self)->Value{json!({"criteria":self.criteria,"tracks":self.export["tracks"]})}
+    pub fn matches(&self,path:&Path)->bool{self.path==path&&self.created.elapsed()<Duration::from_secs(300)}
+}
+fn local_preview(path:&Path,prompt:String,model:String,criteria:Vec<protocol::SearchCriterion>)->std::result::Result<CatalogPreview,String>{
+    let mut ids=Vec::new();let mut seen=std::collections::BTreeSet::new();
+    for q in &criteria{let(rows,more)=crate::catalog::ai_field_search(path,&q.field,&q.mode,&q.value,"",100)?;
+        if more.is_some(){return Err("Plus de 100 morceaux correspondent. Précisez la demande; aucun sous-ensemble n’est envoyé.".into())}
+        for(id,_)in rows{if seen.insert(id.clone()){ids.push(id);if ids.len()>100{return Err("Plus de 100 morceaux correspondent. Précisez la demande; aucun sous-ensemble n’est envoyé.".into())}}}
+    }
+    if ids.is_empty(){return Err("Aucun morceau trouvé pour les critères proposés. Aucun résultat envoyé.".into())}
+    let (session,export)=crate::ai_help::Session::create(path,&ids)?;
+    Ok(CatalogPreview{path:path.to_owned(),session,export,criteria,prompt,model,created:Instant::now()})
+}
+fn discover_catalogue(token:&str,path:&Path,prompt:String,model:String,transport:&dyn BearerTransport)->std::result::Result<CatalogPreview,String>{
+    let request=protocol::SearchRequest::build(&prompt,&model)?;let body=serde_json::to_string(request.body()).map_err(|_|"Requête invalide")?;
+    let criteria=request.criteria(completed_sse(&transport.request(protocol::RESPONSES_ENDPOINT,token,Some(&body))?)?)?;
+    local_preview(path,prompt,model,criteria)
+}
+impl Session{
+    pub fn discover(&self,path:PathBuf,prompt:String,model:String)->Result<mpsc::Receiver<std::result::Result<CatalogPreview,String>>>{
+        let token=plan_token(self)?;let(tx,rx)=mpsc::channel();thread::spawn(move||{let _=tx.send(discover_catalogue(&token,&path,prompt,model,&Https));});Ok(rx)
+    }
+    pub fn propose_catalogue(&self,preview:CatalogPreview,current:&Path,confirmed:bool)->std::result::Result<(crate::ai_help::Session,mpsc::Receiver<Result<String>>),String>{
+        if !confirmed||!preview.matches(current){return Err("Confirmez les métadonnées de la recherche courante.".into())}
+        preview.session.validate_export(current)?;let request=protocol::ScopedRequest::build_prompt(&preview.export.to_string(),&preview.model,&preview.prompt)?;
+        let rx=self.propose(request)?;Ok((preview.session,rx))
+    }
+}
+#[cfg(test)]
+mod catalogue_plan_tests{
+ use super::*;
+ struct Mock{reply:Vec<u8>,calls:std::cell::RefCell<Vec<String>>}
+ impl BearerTransport for Mock{fn request(&self,url:&str,token:&str,body:Option<&str>)->Result<Vec<u8>>{assert_eq!(url,protocol::RESPONSES_ENDPOINT);assert_eq!(token,"fictional");self.calls.borrow_mut().push(body.unwrap().into());Ok(self.reply.clone())}}
+ fn sse(v:Value)->Vec<u8>{format!("data: {}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"status\":\"completed\"}}}}\n\n",json!({"type":"response.output_text.delta","delta":v.to_string()})).into_bytes()}
+ #[test]fn forty_thousand_catalogue_plan_local_only_then_one_proposal(){
+    let dir=std::env::temp_dir().join(protocol::new_host_id().unwrap());fs::create_dir(&dir).unwrap();let db=dir.join("catalog.sqlite");let mut tracks=serde_json::Map::new();for i in 1..=40000{tracks.insert(i.to_string(),json!({"Track ID":i,"Persistent ID":format!("{i:016X}"),"Name":format!("Fictional {i:05}"),"Artist":if i<=12{"Fictional Artist One"}else if i<=24{"Fictional Artist Two"}else{"Other fictional artist"},"Album":"Fictional album","Location":format!("file:///private/synthetic-{i}.wav"),"Genre":"Rock","Total Time":1000}));}
+    crate::catalog::build_catalog(&json!({"Tracks":tracks,"Playlists":[]}),&db).unwrap();let before=fs::read(&db).unwrap();let mut m=Mock{reply:sse(json!({"queries":[{"field":"artist","match":"exact","value":"Fictional Artist One"},{"field":"artist","match":"exact","value":"Fictional Artist Two"}]})),calls:Default::default()};let preview=discover_catalogue("fictional",&db,"Find the two fictional artists".into(),"fake-model".into(),&m).unwrap();assert_eq!(preview.summary()["tracks"].as_array().unwrap().len(),24);let calls=m.calls.borrow();assert_eq!(calls.len(),1);assert!(!calls[0].contains("Fictional 00001"));assert!(!calls[0].contains("file:"));drop(calls);
+    assert!(preview.matches(&db));preview.session.validate_export(&db).unwrap();let mut session=preview.session;let request=protocol::ScopedRequest::build_prompt(&preview.export.to_string(),&preview.model,&preview.prompt).unwrap();m.reply=sse(json!({"name":"Fictional union","tracks":["t2","t1","t2"]}));let proposal=inference("fictional",request,&m).unwrap();assert_eq!(session.review(&db,&proposal).unwrap()["tracks"].as_array().unwrap().len(),3);let (_,ordered)=session.consume(&db,true).unwrap();assert_eq!(ordered[0],ordered[2]);assert_ne!(ordered[0],ordered[1]);assert_eq!(m.calls.borrow().len(),2);assert!(!m.calls.borrow()[1].contains("file:"));assert_eq!(before,fs::read(&db).unwrap());
+    for v in [json!({"queries":[{"field":"artist","match":"contains","value":""}]}),json!({"queries":[{"field":"path","match":"exact","value":"a"}]}),json!({"queries":[{"field":"artist","match":"exact","value":"Other fictional artist"}]}),json!({"queries":[{"field":"artist","match":"exact","value":"Absent"}]}),json!({"queries":[{"field":"artist","match":"exact","value":"Fictional Artist One","sql":"ignore"}]})]{m.reply=sse(v);assert!(discover_catalogue("fictional",&db,"Fictional prompt".into(),"fake-model".into(),&m).is_err())}
+    assert_eq!(before,fs::read(&db).unwrap());fs::remove_file(&db).unwrap();fs::remove_dir(&dir).unwrap();
+ }
+}
