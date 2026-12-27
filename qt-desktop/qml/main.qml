@@ -6531,7 +6531,7 @@ ApplicationWindow {
         property var accounts:[]
         property bool smokeValid:false
         function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
-        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=0;}
+        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=accounts.length>1?1:0;}
         onOpened:{message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()}
         onClosed:{backend.siwcCancel();smokeValid=false}
         Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}

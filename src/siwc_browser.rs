@@ -100,7 +100,16 @@ impl Https{fn request(&self,url:&str,body:Option<&str>)->Result<Vec<u8>>{
     let mut child=c.spawn().map_err(|_|"Transport HTTPS indisponible")?;
     if let Some(body)=body{if child.stdin.take().ok_or("Transport indisponible")?.write_all(body.as_bytes()).is_err(){let _=child.kill();let _=child.wait();return Err("Échange HTTPS interrompu")}}
     let mut data=vec![];let read=child.stdout.take().ok_or("Transport indisponible")?.take(MAX_BODY as u64+5).read_to_end(&mut data);if read.is_err()||data.len()>MAX_BODY+4{let _=child.kill();}let status=child.wait().map_err(|_|"Transport indisponible")?;
-    if read.is_err()||!status.success()||data.len()<4||data.len()>MAX_BODY+4||!data.ends_with(b"\n200"){return Err("Réponse HTTPS OpenAI refusée ou indisponible")}data.truncate(data.len()-4);Ok(data)
+    if read.is_err()||!status.success()||data.len()<4||data.len()>MAX_BODY+4{return Err("Réponse HTTPS OpenAI refusée ou indisponible")}
+    if !data.ends_with(b"\n200"){
+        // Server text is untrusted. Surface only a fixed recognized OAuth code.
+        if url==protocol::TOKEN_ENDPOINT{if let Ok(v)=serde_json::from_slice::<Value>(&data[..data.len()-4]){
+            if v["error"]=="invalid_client"{return Err("invalid_client : client enregistré refusé par OpenAI. Vérifiez le compte et sa connexion dans les paramètres ChatGPT.")}
+            if v["error"]=="invalid_grant"{return Err("invalid_grant : autorisation expirée; recommencez avec le même compte.")}
+        }}
+        return Err("Réponse HTTPS OpenAI refusée ou indisponible")
+    }
+    data.truncate(data.len()-4);Ok(data)
 }}
 impl Transport for Https{fn get(&self,url:&str)->Result<Vec<u8>>{self.request(url,None)}fn post(&self,url:&str,body:&str)->Result<Vec<u8>>{self.request(url,Some(body))}}
 #[derive(Deserialize)]struct TokenResponse{id_token:String,access_token:String,#[serde(default)]refresh_token:Option<String>,token_type:String,expires_in:u64,scope:String}
@@ -126,7 +135,7 @@ pub struct BrowserLogin{cancel:Arc<AtomicBool>,rx:Option<mpsc::Receiver<Result<S
 impl Drop for BrowserLogin{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(rx)=self.rx.take(){thread::spawn(move||{if let Ok(Ok(s))=rx.recv(){let _=revoke(s,&Https);}});}}}
 impl BrowserLogin{pub fn poll(&self)->Option<Result<Session>>{match self.rx.as_ref()?.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Connexion interrompue")),Err(_)=>None}}}
 pub fn begin(profile:Option<usize>,plan:bool)->Result<(BrowserLogin,String)>{for exe in ["/usr/bin/curl","/usr/bin/openssl"]{let m=fs::metadata(exe).map_err(|_|"curl ou OpenSSL manquant")?;if !m.is_file()||m.mode()&0o111==0{return Err("curl ou OpenSSL indisponible")}}let mut store=Store::open()?;let selected=profile.map(|i|store.profiles.registrations.get(i).cloned().ok_or("Compte inconnu")).transpose()?;
-    let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).map_err(|_|"Callback local indisponible")?;listener.set_nonblocking(true).map_err(|_|"Callback local indisponible")?;let port=listener.local_addr().map_err(|_|"Callback local indisponible")?.port();let attempt=protocol::Attempt::begin(&store.profiles.host,selected.as_ref().map(|r|r.client_id.as_str()),port,plan)?;let url=attempt.authorization_url();let(cancel,worker_cancel)={let a=Arc::new(AtomicBool::new(false));(a.clone(),a)};let(tx,rx)=mpsc::channel();thread::spawn(move||{
+    let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).map_err(|_|"Callback local indisponible")?;listener.set_nonblocking(true).map_err(|_|"Callback local indisponible")?;let port=listener.local_addr().map_err(|_|"Callback local indisponible")?.port();let attempt=protocol::Attempt::begin(&store.profiles.host,selected.as_ref().map(|r|r.client_id.as_str()),port,plan)?.with_login_hint(selected.as_ref().map(|r|r.email.as_str()));let url=attempt.authorization_url();let(cancel,worker_cancel)={let a=Arc::new(AtomicBool::new(false));(a.clone(),a)};let(tx,rx)=mpsc::channel();thread::spawn(move||{
         let result=(||{let start=Instant::now();let pending=loop{if worker_cancel.load(Ordering::Acquire)||start.elapsed()>TTL{return Err("Connexion annulée ou expirée")};match listener.accept(){Ok((mut stream,peer))=>{if !peer.ip().is_loopback(){reply(&mut stream,false);continue}match callback_request(&mut stream,port){Ok(target)=>{let result=attempt.callback("GET",&target);reply(&mut stream,result.is_ok());break result?},Err(_)=>{reply(&mut stream,false);continue}}},Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(30)),_=>return Err("Callback local indisponible")}};
         drop(listener);if worker_cancel.load(Ordering::Acquire){return Err("Connexion annulée")};let session=exchange(pending,&Https,selected.as_ref())?;if worker_cancel.load(Ordering::Acquire){let _=revoke(session,&Https);return Err("Connexion annulée")};if let Err(e)=store.register(session.registration.clone()){let _=revoke(session,&Https);return Err(e)};Ok(session)})();if let Err(mpsc::SendError(Ok(session)))=tx.send(result){let _=revoke(session,&Https);}
     });Ok((BrowserLogin{cancel,rx:Some(rx)},url))}

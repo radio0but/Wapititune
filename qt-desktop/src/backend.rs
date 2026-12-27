@@ -3481,7 +3481,7 @@ impl qobject::LibraryController {
     pub fn siwc_sign_out(mut self:Pin<&mut Self>){self.as_mut().siwc_cancel();self.as_mut().ai_help_cancel();let r=self.as_mut().rust_mut().get_mut();r.siwc_models.clear();r.siwc_models_rx=None;if let Some(s)=r.siwc_session.take(){r.siwc_logout=Some(rockdock::siwc_browser::sign_out(s));r.siwc_message="Déconnexion en cours.".into()}}
     pub fn siwc_poll(mut self:Pin<&mut Self>)->QString{
         let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_login.as_ref().and_then(|s|s.poll()){
-            r.siwc_login=None;match result{Ok(s)=>{r.siwc_session=Some(s);r.siwc_message="Identité vérifiée. Aucune demande IA envoyée.".into()},Err(_)=>r.siwc_message="Connexion refusée, annulée ou non disponible. Aucune session activée.".into()}
+            r.siwc_login=None;match result{Ok(s)=>{r.siwc_session=Some(s);r.siwc_message="Identité vérifiée. Aucune demande IA envoyée.".into()},Err(e)=>r.siwc_message=if e.starts_with("invalid_client")||e.starts_with("invalid_grant"){e.into()}else{"Connexion refusée, annulée ou non disponible. Aucune session activée.".into()}}
         }
         if let Some(result)=r.siwc_logout.as_ref().and_then(|rx|match rx.try_recv(){Ok(r)=>Some(r),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Déconnexion interrompue")),Err(_)=>None}){r.siwc_logout=None;r.siwc_message=if result.is_ok(){"Déconnecté localement."}else{"Déconnecté localement. Révocation distante non confirmée; consultez les paramètres ChatGPT."}.into()}
         let summary=r.siwc_session.as_ref().map(|s|s.summary()).unwrap_or(serde_json::json!({"connected":false}));

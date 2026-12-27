@@ -86,6 +86,7 @@ fn valid_host_id(host:&str)->bool{
 pub struct Attempt{
     host:String,
     issued:Option<String>,
+    login_hint:Option<String>,
     redirect:String,
     state:String,
     nonce:String,
@@ -105,8 +106,14 @@ pub struct PendingExchange{
 impl Attempt{
     pub fn begin(host:&str,issued:Option<&str>,port:u16,plan:bool)->Result<Self,&'static str>{
         if !valid_host_id(host)||issued.is_some_and(|s|!issued_id(s))||port<1024{return Err("Invalid local authorization configuration")}
-        Ok(Self{host:host.into(),issued:issued.map(str::to_owned),redirect:format!("http://127.0.0.1:{port}{CALLBACK_PATH}"),
+        Ok(Self{host:host.into(),issued:issued.map(str::to_owned),login_hint:None,redirect:format!("http://127.0.0.1:{port}{CALLBACK_PATH}"),
             state:base64url(&random::<32>()?),nonce:base64url(&random::<32>()?),verifier:base64url(&random::<32>()?),plan,start:Instant::now()})
+    }
+    /// A hint may only come from the selected, previously verified account.
+    /// Never put access/refresh tokens in an authorization URL.
+    pub fn with_login_hint(mut self,email:Option<&str>)->Self{
+        self.login_hint=email.filter(|e|self.issued.is_some()&&e.len()<=320&&e.contains('@')&&!e.chars().any(|c|c.is_control()||c.is_whitespace())).map(str::to_owned);
+        self
     }
     /// For system browser only, after a real listener is bound on this
     /// exact loopback address; never print or log this URL.
@@ -117,6 +124,7 @@ impl Attempt{
             ("scope",if self.plan{PLAN_SCOPES}else{IDENTITY_SCOPES}),("resource",RESOURCE),
             ("state",&self.state),("nonce",&self.nonce),("code_challenge_method","S256"),("code_challenge",&c)];
         if self.issued.is_none(){pairs.push(("agent_name_hint","Wapititune"))}
+        else if let Some(email)=self.login_hint.as_deref(){pairs.push(("login_hint",email))}
         format!("{AUTHORIZATION_ENDPOINT}?{}",form(&pairs))
     }
     /// Receives the HTTP request target only from a future verified
@@ -133,7 +141,7 @@ impl Attempt{
             if fields.insert(k,v).is_some(){return Err("Duplicate callback field")}
         }
         if !fields.get("state").is_some_and(|s|equal_secret(s,&self.state)){return Err("Invalid callback state")}
-        if fields.contains_key("error"){return Err("Authorization declined or failed")}
+        if let Some(error)=fields.get("error"){return Err(match error.as_str(){"invalid_client"=>"invalid_client : client enregistré refusé par OpenAI. Vérifiez le compte et sa connexion dans les paramètres ChatGPT.","access_denied"=>"Autorisation refusée.","invalid_grant"=>"invalid_grant : autorisation expirée; recommencez avec le même compte.",_=>"Autorisation refusée ou indisponible."})}
         if fields.get("iss").is_some_and(|v|v!=ISSUER){return Err("Authorization issuer mismatch")}
         let code=fields.remove("code").filter(|s|!s.is_empty()&&s.len()<=4096).ok_or("Missing authorization code")?;
         let client_id=match self.issued{
@@ -267,6 +275,20 @@ mod tests{
     }
     fn query(url:&str)->BTreeMap<String,String>{
         url.split_once('?').unwrap().1.split('&').map(|f|{let(k,v)=f.split_once('=').unwrap();(unpercent(k).unwrap(),unpercent(v).unwrap())}).collect()
+    }
+    #[test]
+    fn returning_account_hint_and_invalid_client(){
+        let host="urn:uuid:12345678-1234-4123-8123-123456789abc";
+        let new=Attempt::begin(host,None,1455,true).unwrap().with_login_hint(Some("fictional@example.invalid"));
+        assert!(!query(&new.authorization_url()).contains_key("login_hint"));
+        let a=Attempt::begin(host,Some("oaiapp_saved"),54321,true).unwrap().with_login_hint(Some("fictional@example.invalid"));
+        let q=query(&a.authorization_url());
+        assert_eq!(q["client_id"],"oaiapp_saved");
+        assert_eq!(q["ext_agent_host_id"],host);
+        assert_eq!(q["login_hint"],"fictional@example.invalid");
+        assert!(!q.contains_key("agent_name_hint"));
+        let callback=format!("/auth/callback?state={}&error=invalid_client",q["state"]);
+        assert!(a.callback("GET",&callback).err().unwrap().starts_with("invalid_client"));
     }
     #[test]
     fn pkce_rfc7636_and_dynamic_registration(){
