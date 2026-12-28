@@ -11,6 +11,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, status)]
+        #[qproperty(QString, status_presentation, cxx_name="statusPresentation")]
         #[qproperty(QString, drives)]
         #[qproperty(QString, disc_data, cxx_name="discData")]
         #[qproperty(QString, disc_id, cxx_name="discId")]
@@ -66,7 +67,7 @@ fn q(s:&str)->QString{QString::from(s)}
 fn path(s:&QString)->PathBuf{let s=s.to_string();if s.starts_with("file:"){PathBuf::from(QUrl::from(s.as_str()).to_local_file().map(|s|s.to_string()).unwrap_or_default())}else{PathBuf::from(s)}}
 #[derive(Default)]
 pub struct CdImportControllerState{
-    status:QString,drives:QString,disc_data:QString,disc_id:QString,release_candidates:QString,report:QString,inspected_device:QString,busy:bool,read_available:bool,encode_available:bool,completed:i32,total:i32,
+    status:QString,status_presentation:QString,drives:QString,disc_data:QString,disc_id:QString,release_candidates:QString,report:QString,inspected_device:QString,busy:bool,read_available:bool,encode_available:bool,completed:i32,total:i32,
     detected:Vec<Drive>,disc:Option<(Drive,Toc,Disc)>,plan:Option<PreparedRip>,mock_target:Option<PathBuf>,releases:Vec<rockdock::cd_musicbrainz::ReleasePreview>,
     rx:Option<mpsc::Receiver<Event>>,cancel:Option<Arc<AtomicBool>>,
 }
@@ -95,6 +96,17 @@ impl CddaReader for SilentSmokeReader{
     }
 }
 impl qobject::CdImportController{
+    fn set_local_status(mut self:Pin<&mut Self>,raw:QString){
+        let presentation=crate::localization::status(&raw);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+    fn set_format_status(mut self:Pin<&mut Self>,raw:QString,template:&str,args:&[String]){
+        let presentation=crate::localization::formatted_status(template,args);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+
     pub fn smoke_target(&self)->QString{
         let Some(target)=crate::smoke_device_fixture::target("cd-import-mock","cd-target")else{return q("")};
         q(&target.to_string_lossy())
@@ -105,7 +117,7 @@ impl qobject::CdImportController{
     }
 
     fn start(mut self:Pin<&mut Self>,text:&str,work:impl FnOnce(Arc<AtomicBool>,mpsc::Sender<Event>)->Result<Outcome,String>+Send+'static){
-        self.as_mut().set_status(q(text));self.as_mut().set_busy(true);
+        self.as_mut().set_local_status(q(text));self.as_mut().set_busy(true);
         let cancel=Arc::new(AtomicBool::new(false));let (tx,rx)=mpsc::channel();
         let r=self.as_mut().rust_mut().get_mut();r.cancel=Some(cancel.clone());r.rx=Some(rx);
         thread::spawn(move||{let result=work(cancel,tx.clone());let _=tx.send(Event::Done(result));});
@@ -123,7 +135,7 @@ impl qobject::CdImportController{
         self.as_mut().rust_mut().get_mut().mock_target=None;
         if std::env::var("ROCKDOCK_QT_CAPTURE_MODE").as_deref()==Ok("cd-import-mock"){
             let Some(target)=crate::smoke_device_fixture::target("cd-import-mock","cd-target")else{
-                self.as_mut().set_status(q("Fixture CD non autorisée"));return
+                self.as_mut().set_local_status(q("Fixture CD non autorisée"));return
             };
             let device=target.join("synthetic-cd-only");
             self.as_mut().rust_mut().get_mut().mock_target=Some(target);
@@ -138,8 +150,8 @@ impl qobject::CdImportController{
     pub fn inspect_drive(mut self:Pin<&mut Self>,device:&QString){
         if *self.busy(){return}
         let device=path(device);
-        let Some(drive)=self.rust().detected.iter().find(|d|d.device==device).cloned()else{self.as_mut().set_status(q("Sélectionnez un lecteur détecté"));return};
-        if !*self.read_available(){self.as_mut().set_status(q("Les bibliothèques CDDA optionnelles ne sont pas disponibles"));return}
+        let Some(drive)=self.rust().detected.iter().find(|d|d.device==device).cloned()else{self.as_mut().set_local_status(q("Sélectionnez un lecteur détecté"));return};
+        if !*self.read_available(){self.as_mut().set_local_status(q("Les bibliothèques CDDA optionnelles ne sont pas disponibles"));return}
         self.as_mut().clear_disc();
         if self.rust().mock_target.is_some(){
             self.start("TOC fictive · aucun lecteur physique",move|cancel,_|{
@@ -154,7 +166,7 @@ impl qobject::CdImportController{
             Ok(Outcome::Inspected(drive,toc,disc))
         });
     }
-    pub fn reset_disc(mut self:Pin<&mut Self>){if !*self.busy(){self.as_mut().clear_disc();self.as_mut().set_status(q("Lisez explicitement les pistes du lecteur sélectionné"));}}
+    pub fn reset_disc(mut self:Pin<&mut Self>){if !*self.busy(){self.as_mut().clear_disc();self.as_mut().set_local_status(q("Lisez explicitement les pistes du lecteur sélectionné"));}}
     pub fn invalidate(mut self:Pin<&mut Self>){
         if *self.busy(){return}
         self.as_mut().rust_mut().get_mut().plan=None;self.as_mut().set_report(q(""));
@@ -166,9 +178,9 @@ impl qobject::CdImportController{
         let mock=self.rust().mock_target.clone();
         if std::env::var("ROCKDOCK_QT_CAPTURE_MODE").as_deref()==Ok("cd-import-mock")&&
            mock.as_ref().is_none_or(|target|crate::smoke_device_fixture::target("cd-import-mock","cd-target").as_ref()!=Some(target)){
-            self.as_mut().set_status(q("Fixture de métadonnées CD invalide"));return
+            self.as_mut().set_local_status(q("Fixture de métadonnées CD invalide"));return
         }
-        if rockdock::cd_musicbrainz::disc_id(toc).ok().as_deref()!=Some(&confirmed){self.as_mut().set_status(q("Disc ID non confirmé ou TOC non prise en charge"));return}
+        if rockdock::cd_musicbrainz::disc_id(toc).ok().as_deref()!=Some(&confirmed){self.as_mut().set_local_status(q("Disc ID non confirmé ou TOC non prise en charge"));return}
         let toc=toc.clone();
         self.as_mut().rust_mut().get_mut().releases.clear();self.as_mut().set_release_candidates(q(""));
         self.start("Recherche explicite de l’identifiant du CD…",move|cancel,_|{
@@ -195,18 +207,18 @@ impl qobject::CdImportController{
             rockdock::cd_musicbrainz::selected_metadata(toc,release,&current)
         })();
         match result{
-            Ok(disc)=>{self.as_mut().invalidate();self.as_mut().set_status(q("Édition choisie · métadonnées modifiables; aucune extraction"));q(&json!(disc).to_string())}
-            Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+            Ok(disc)=>{self.as_mut().invalidate();self.as_mut().set_local_status(q("Édition choisie · métadonnées modifiables; aucune extraction"));q(&json!(disc).to_string())}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));q("")}
         }
     }
     pub fn prepare_preview(mut self:Pin<&mut Self>,metadata:&QString,format:&QString,destination:&QString,selected:&QString){
         if *self.busy(){return}
         self.as_mut().invalidate();
-        if !*self.encode_available(){self.as_mut().set_status(q("FFmpeg et ffprobe sont requis pour importer un CD"));return}
+        if !*self.encode_available(){self.as_mut().set_local_status(q("FFmpeg et ffprobe sont requis pour importer un CD"));return}
         let dest=path(destination);
         if let Some(expected)=&self.rust().mock_target{
             if &dest!=expected||crate::smoke_device_fixture::target("cd-import-mock","cd-target").as_ref()!=Some(expected){
-                self.as_mut().set_status(q("Destination de fixture CD invalide"));return
+                self.as_mut().set_local_status(q("Destination de fixture CD invalide"));return
             }
         }
         let result=(||{
@@ -219,8 +231,8 @@ impl qobject::CdImportController{
         match result{
             Ok(plan)=>{self.as_mut().set_report(report(plan.summary(),false));
                 self.as_mut().rust_mut().get_mut().plan=Some(plan);
-                self.as_mut().set_status(q("Aperçu calculé · aucune extraction ni écriture"));}
-            Err(e)=>self.as_mut().set_status(q(&e)),
+                self.as_mut().set_local_status(q("Aperçu calculé · aucune extraction ni écriture"));}
+            Err(e)=>self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn apply_preview(mut self:Pin<&mut Self>,token:&QString){
@@ -228,11 +240,11 @@ impl qobject::CdImportController{
         let token=token.to_string();
         let Some((drive,_,_))=self.rust().disc.as_ref()else{return};let drive=drive.clone();
         let Some(plan)=self.as_mut().rust_mut().get_mut().plan.take()else{return};
-        if plan.summary().token!=token{self.as_mut().invalidate();self.as_mut().set_status(q("Confirmation invalide"));return}
+        if plan.summary().token!=token{self.as_mut().invalidate();self.as_mut().set_local_status(q("Confirmation invalide"));return}
         let mock=self.rust().mock_target.clone();
         if let Some(target)=&mock{
             if crate::smoke_device_fixture::target("cd-import-mock","cd-target").as_ref()!=Some(target)||plan.summary().album_directory.parent()!=Some(target.as_path()){
-                self.as_mut().set_status(q("Destination de fixture CD invalide"));return
+                self.as_mut().set_local_status(q("Destination de fixture CD invalide"));return
             }
         }
         let count=plan.summary().tracks.len()as i32;
@@ -251,7 +263,7 @@ impl qobject::CdImportController{
             Some(Ok(e))=>e,Some(Err(mpsc::TryRecvError::Disconnected))=>Event::Done(Err("Opération interrompue".into())),_=>return
         };
         match event{
-            Event::Progress(i,n)=>{self.as_mut().set_completed(i as i32);self.as_mut().set_total(n as i32);self.as_mut().set_status(q(&format!("{i}/{n} pistes encodées et vérifiées")));}
+            Event::Progress(i,n)=>{self.as_mut().set_completed(i as i32);self.as_mut().set_total(n as i32);self.as_mut().set_format_status(q(&format!("{i}/{n} pistes encodées et vérifiées")),crate::localization::status_template("%1/%2 pistes encodées et vérifiées"),&[i.to_string(),n.to_string()]);}
             Event::Done(result)=>{
                 let r=self.as_mut().rust_mut().get_mut();r.rx=None;r.cancel=None;
                 self.as_mut().set_busy(false);
@@ -259,19 +271,19 @@ impl qobject::CdImportController{
                     Ok(Outcome::Discovered(drives,read,encode))=>{
                         let count=drives.len();self.as_mut().set_drives(q(&json!(drives).to_string()));self.as_mut().set_read_available(read);self.as_mut().set_encode_available(encode);
                         self.as_mut().rust_mut().get_mut().detected=drives;
-                        self.as_mut().set_status(q(&format!("{count} lecteur(s) détecté(s) · aucun disque lu")));
+                        self.as_mut().set_format_status(q(&format!("{count} lecteur(s) détecté(s) · aucun disque lu")),crate::localization::status_template("%1 lecteur(s) détecté(s) · aucun disque lu"),&[count.to_string()]);
                     }
                     Ok(Outcome::Inspected(drive,toc,disc))=>{
                         let count=disc.tracks.len();self.as_mut().set_disc_id(q(&rockdock::cd_musicbrainz::disc_id(&toc).unwrap_or_default()));self.as_mut().set_inspected_device(q(&drive.device.to_string_lossy()));self.as_mut().set_disc_data(q(&json!(disc).to_string()));self.as_mut().rust_mut().get_mut().disc=Some((drive,toc,disc));
-                        self.as_mut().set_status(q(&format!("{count} pistes audio · renseignez les métadonnées")));
+                        self.as_mut().set_format_status(q(&format!("{count} pistes audio · renseignez les métadonnées")),crate::localization::status_template("%1 pistes audio · renseignez les métadonnées"),&[count.to_string()]);
                     }
                     Ok(Outcome::Metadata(releases))=>{
                         let count=releases.len();self.as_mut().set_release_candidates(q(&json!(releases).to_string()));
                         self.as_mut().rust_mut().get_mut().releases=releases;
-                        self.as_mut().set_status(q(&format!("{count} édition(s) compatible(s) · choisissez explicitement, ou poursuivez manuellement")));
+                        self.as_mut().set_format_status(q(&format!("{count} édition(s) compatible(s) · choisissez explicitement, ou poursuivez manuellement")),crate::localization::status_template("%1 édition(s) compatible(s) · choisissez explicitement, ou poursuivez manuellement"),&[count.to_string()]);
                     }
-                    Ok(Outcome::Applied(r))=>{self.as_mut().set_report(report(&r,true));self.as_mut().set_status(q("Album extrait, encodé et vérifié dans le nouveau dossier"));}
-                    Err(e)=>{self.as_mut().set_status(q(&e));self.as_mut().set_report(q(""));}
+                    Ok(Outcome::Applied(r))=>{self.as_mut().set_report(report(&r,true));self.as_mut().set_local_status(q("Album extrait, encodé et vérifié dans le nouveau dossier"));}
+                    Err(e)=>{self.as_mut().set_local_status(q(&e));self.as_mut().set_report(q(""));}
                 }
             }
         }

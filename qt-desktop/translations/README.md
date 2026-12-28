@@ -35,11 +35,26 @@ New formatted messages should use complete translatable templates with
 placeholders rather than joining translated fragments, and plural-aware
 translations where appropriate.
 
-The current English catalog covers all extracted static and conditional
-interface text and constant backend status messages. Dynamic backend errors,
-formatted progress reports and some generated messages can still appear in
-French; raw diagnostic data and user content deliberately remain unchanged.
-This is not a claim of complete human-reviewed localization.
+The English catalog covers extracted static and conditional interface text,
+constant backend statuses, structured scan/copy/import/preview counters,
+native media compatibility explanations, and major AI/remote messages.
+Formatted worker messages carry their untranslated diagnostics and explicit
+template arguments separately; arbitrary file paths, song metadata and
+diagnostic details are never used as translation keys. The single-pass
+placeholder renderer prevents literal text such as `%2` in a filename from
+being substituted a second time.
+
+Remaining limitations: arbitrary lower-level error strings from core Rust,
+OS/Qt diagnostics and JSON reports are shown verbatim. Some generated
+smart-playlist, native undo and recommendation result messages, and
+user-entered/default names, remain in their original language. The English
+catalog is not a claim of complete human-reviewed localization. For further
+coverage, convert remaining generated messages to structured presentation
+templates and review all feature dialogs in context.
+
+```sh
+python scripts/test-i18n-catalog.py
+```
 
 The synthetic regression uses the actual Qt entry point, runs isolated
 without host media, sound, USB or network, and checks FR/EN, override/restart,

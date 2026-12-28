@@ -35,7 +35,7 @@ if args.add:
 # The actual status stays untranslated for application control flow.
 statuses = set()
 for source in (ROOT / "src").glob("*backend.rs"):
-    for raw in re.findall(r'\.set_status\(q\("((?:[^"\\]|\\.)*)"\)\)', source.read_text()):
+    for raw in re.findall(r'(?:\.set_(?:local_status|status|import_preview_ui)\(q\(|(?:status_template|status_fragment)\()"((?:[^"\\]|\\.)*)"', source.read_text()):
         statuses.add(json.loads('"' + raw + '"'))
 with tempfile.TemporaryDirectory(prefix="wapititune-i18n-") as directory:
     generated = Path(directory) / "status_sources.cpp"

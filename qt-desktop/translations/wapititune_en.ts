@@ -4,6 +4,106 @@
 <context>
     <name>WapitituneStatus</name>
     <message>
+        <source> Liste intelligente/Genius : membres enregistrés et données de règles disponibles conservés ; recalcul ou réimportation dans iTunes non validés.</source>
+        <translation> Smart/Genius playlist: saved members and available rule data retained; recalculation or reimport into iTunes not validated.</translation>
+    </message>
+    <message>
+        <source> · %1 liste(s) intelligente(s)/Genius : instantané des membres et données de règles disponibles ; recalcul/réimportation iTunes non validés.</source>
+        <translation> · %1 Smart/Genius playlist(s): member snapshot and available rule data; iTunes recalculation/reimport not validated.</translation>
+    </message>
+    <message>
+        <source> · aucune écriture</source>
+        <translation> · no writes</translation>
+    </message>
+    <message>
+        <source> · index indisponible, rouvrez la bibliothèque : %1</source>
+        <translation> · index unavailable, reopen library: %1</translation>
+    </message>
+    <message>
+        <source> · préférences non enregistrées</source>
+        <translation> · preferences not saved</translation>
+    </message>
+    <message>
+        <source> · révision précédente sauvegardée</source>
+        <translation> · previous revision backed up</translation>
+    </message>
+    <message>
+        <source>%1 %2 · %3 inchangé(s) · %4 modifié(s) détecté(s) · %5 anciennes références à vérifier · %6 avertissements</source>
+        <translation>%1 %2 · %3 unchanged · %4 detected changes · %5 old references to check · %6 warnings</translation>
+    </message>
+    <message>
+        <source>%1 ajout(s) ITL %2 · %3 anciennes références à vérifier · %4 avertissements · originaux intacts%5</source>
+        <translation>%1 ITL addition(s) %2 · %3 old references to check · %4 warnings · originals intact%5</translation>
+    </message>
+    <message>
+        <source>%1 ancienne(s) référence(s) restaurée(s) · métadonnées et médias conservés.</source>
+        <translation>%1 previous reference(s) restored · metadata and media retained.</translation>
+    </message>
+    <message>
+        <source>%1 fichiers audio référencés</source>
+        <translation>%1 referenced audio files</translation>
+    </message>
+    <message>
+        <source>%1 fichiers copiés et vérifiés · originaux conservés · %2 MP3 récupérés · %3 avertissements</source>
+        <translation>%1 files copied and verified · originals retained · %2 MP3 recovered · %3 warnings</translation>
+    </message>
+    <message>
+        <source>%1 fichiers examinés · %2 morceaux reconnus…</source>
+        <translation>%1 files reviewed · %2 songs recognized…</translation>
+    </message>
+    <message>
+        <source>%1 lecteur(s) détecté(s) · aucun disque lu</source>
+        <translation>%1 drive(s) detected · no disc read</translation>
+    </message>
+    <message>
+        <source>%1 morceau(x) %2 · fichiers et identités préservés.</source>
+        <translation>%1 song(s) %2 · files and identities preserved.</translation>
+    </message>
+    <message>
+        <source>%1 morceau(x) ajouté(s), sans recopier les fichiers</source>
+        <translation>%1 song(s) added without copying files</translation>
+    </message>
+    <message>
+        <source>%1 morceau(x) modifié(s) dans la bibliothèque. Fichiers audio intacts.</source>
+        <translation>%1 song(s) edited in library. Audio files intact.</translation>
+    </message>
+    <message>
+        <source>%1 morceau(x) · sources protégées</source>
+        <translation>%1 song(s) · protected sources</translation>
+    </message>
+    <message>
+        <source>%1 morceaux copiés et vérifiés · %2 élément(s) ignoré(s) · %3 avertissement(s) · originaux conservés · ITL sauvegardé</source>
+        <translation>%1 songs copied and verified · %2 item(s) skipped · %3 warning(s) · originals retained · ITL backed up</translation>
+    </message>
+    <message>
+        <source>%1 morceaux importés · %2 ignorés · %3 MP3 récupérés · %4 avertissements</source>
+        <translation>%1 songs imported · %2 skipped · %3 MP3 recovered · %4 warnings</translation>
+    </message>
+    <message>
+        <source>%1 morceaux reconnus · aperçu non enregistré</source>
+        <translation>%1 songs recognized · preview not saved</translation>
+    </message>
+    <message>
+        <source>%1 pistes audio · renseignez les métadonnées</source>
+        <translation>%1 audio tracks · enter metadata</translation>
+    </message>
+    <message>
+        <source>%1 référence(s) associée(s) · %2 inchangée(s) · médias et source d’origine intacts.</source>
+        <translation>%1 reference(s) mapped · %2 unchanged · media and original source intact.</translation>
+    </message>
+    <message>
+        <source>%1 édition(s) compatible(s) · choisissez explicitement, ou poursuivez manuellement</source>
+        <translation>%1 matching release(s) · choose explicitly, or continue manually</translation>
+    </message>
+    <message>
+        <source>%1 éléments · sources protégées</source>
+        <translation>%1 items · protected sources</translation>
+    </message>
+    <message>
+        <source>%1/%2 pistes encodées et vérifiées</source>
+        <translation>%1/%2 tracks encoded and verified</translation>
+    </message>
+    <message>
         <source>Action ITL non disponible.</source>
         <translation>ITL action unavailable.</translation>
     </message>
@@ -22,6 +122,14 @@
     <message>
         <source>Album extrait, encodé et vérifié dans le nouveau dossier</source>
         <translation>Album ripped, encoded and verified in new folder</translation>
+    </message>
+    <message>
+        <source>Annulation ITL : %1</source>
+        <translation>ITL undo: %1</translation>
+    </message>
+    <message>
+        <source>Aperçu : %1 morceau(x) · liste figée · aucune écriture</source>
+        <translation>Preview: %1 song(s) · static playlist · no writes</translation>
     </message>
     <message>
         <source>Aperçu calculé · aucun fichier modifié</source>
@@ -68,8 +176,16 @@
         <translation>Local preview calculated · no target device or transfer</translation>
     </message>
     <message>
+        <source>Aperçu momentanément indisponible : %1</source>
+        <translation>Preview temporarily unavailable: %1</translation>
+    </message>
+    <message>
         <source>Aperçu périmé; aucun fichier modifié.</source>
         <translation>Preview expired; no files changed.</translation>
+    </message>
+    <message>
+        <source>Aucun média compatible ajouté · bibliothèque et préférences intactes</source>
+        <translation>No compatible media added · library and preferences intact</translation>
     </message>
     <message>
         <source>Autorisation ChatGPT expirée.</source>
@@ -80,12 +196,28 @@
         <translation>Local authorization expired.</translation>
     </message>
     <message>
+        <source>Balises du fichier original modifiées; audio vérifié, catalogue inchangé. Sauvegarde : %1</source>
+        <translation>Original file tags edited; audio verified, catalog unchanged. Backup: %1</translation>
+    </message>
+    <message>
+        <source>Bibliothèque ITL créée · ajoutez votre musique</source>
+        <translation>ITL library created · add your music</translation>
+    </message>
+    <message>
+        <source>Bibliothèque Wapititune · référence locale · ITL expérimental</source>
+        <translation>Wapititune library · local reference · experimental ITL</translation>
+    </message>
+    <message>
         <source>Bibliothèque différente de l’aperçu.</source>
         <translation>Library differs from preview.</translation>
     </message>
     <message>
         <source>Bibliothèque déjà enregistrée; ouverture en cours…</source>
         <translation>Library already registered; opening…</translation>
+    </message>
+    <message>
+        <source>Bibliothèque enregistrée · ouverture de l’index final…</source>
+        <translation>Library saved · opening final index…</translation>
     </message>
     <message>
         <source>Bibliothèque historique en lecture seule. Créez une copie ITL détenue par Wapititune.</source>
@@ -96,8 +228,16 @@
         <translation>Library not found.</translation>
     </message>
     <message>
+        <source>Bibliothèque vide créée sans écraser un fichier existant.</source>
+        <translation>Empty library created without overwriting an existing file.</translation>
+    </message>
+    <message>
         <source>Capacité fictive invalide.</source>
         <translation>Invalid synthetic capacity.</translation>
+    </message>
+    <message>
+        <source>Catalogue XML importé · %1 chemins associés explicitement · source intacte</source>
+        <translation>XML catalog imported · %1 paths explicitly mapped · source intact</translation>
     </message>
     <message>
         <source>Cette bibliothèque est déjà ouverte.</source>
@@ -112,6 +252,10 @@
         <translation>Invalid confirmation</translation>
     </message>
     <message>
+        <source>Copie ITL d’essai éditable · original intact · synchronisation interdite</source>
+        <translation>Editable trial ITL copy · original intact · sync prohibited</translation>
+    </message>
+    <message>
         <source>Copie Music examinée · aucune identité ni synchronisation matérielle validée</source>
         <translation>Music copy reviewed · no identity or hardware sync validated</translation>
     </message>
@@ -122,6 +266,10 @@
     <message>
         <source>Copie locale modifiable créée.</source>
         <translation>Editable local copy created.</translation>
+    </message>
+    <message>
+        <source>Copie vérifiée : %1 / %2 fichiers · les originaux sont conservés…</source>
+        <translation>Verified copy: %1 / %2 files · originals retained…</translation>
     </message>
     <message>
         <source>Copier/organiser : confirmez explicitement les sources et le dossier média avant la copie ITL.</source>
@@ -156,6 +304,18 @@
         <translation>Invalid CD fixture destination</translation>
     </message>
     <message>
+        <source>Diagnostic local : %1/%2 référence(s) · aucun fichier audio lu…</source>
+        <translation>Local diagnostic: %1/%2 reference(s) · no audio files read…</translation>
+    </message>
+    <message>
+        <source>Diagnostic terminé · indices de doublons, aucune suppression automatique.</source>
+        <translation>Diagnostic complete · duplicate clues, no automatic removal.</translation>
+    </message>
+    <message>
+        <source>Diagnostic terminé · présence / taille uniquement, aucun fichier audio lu.</source>
+        <translation>Diagnostic complete · presence / size only, no audio file read.</translation>
+    </message>
+    <message>
         <source>Disc ID non confirmé ou TOC non prise en charge</source>
         <translation>Disc ID not confirmed or TOC unsupported</translation>
     </message>
@@ -174,6 +334,18 @@
     <message>
         <source>Examen local terminé · aucune bibliothèque ni copie créée.</source>
         <translation>Local review complete · no library or copy created.</translation>
+    </message>
+    <message>
+        <source>Export XML créé · ce n’est pas un fichier ITL binaire.</source>
+        <translation>XML export created · this is not a binary ITL file.</translation>
+    </message>
+    <message>
+        <source>Export annulé</source>
+        <translation>Export canceled</translation>
+    </message>
+    <message>
+        <source>édition ITL native expérimentale</source>
+        <translation>experimental native ITL editing</translation>
     </message>
     <message>
         <source>Export local vérifié · aucune musique n’a encore été transférée sur le téléphone</source>
@@ -200,6 +372,26 @@
         <translation>Direct ITL: read-only viewing.</translation>
     </message>
     <message>
+        <source>ITL direct · %1 · %2 · %3 chemins associés · aucun média analysé</source>
+        <translation>Direct ITL · %1 · %2 · %3 paths mapped · no media analyzed</translation>
+    </message>
+    <message>
+        <source>ITL expérimental créé · %1 morceaux · %2 ignorés · %3 avertissements · métadonnées non représentées : %4 · %5 · médias référencés</source>
+        <translation>Experimental ITL created · %1 songs · %2 skipped · %3 warnings · unrepresented metadata: %4 · %5 · media referenced</translation>
+    </message>
+    <message>
+        <source>ITL expérimental enregistré · sauvegarde de la révision précédente · médias intacts</source>
+        <translation>Experimental ITL saved · previous revision backed up · media intact</translation>
+    </message>
+    <message>
+        <source>ITL expérimental · %1 chemins associés · copie source intacte · fidélité non certifiée</source>
+        <translation>Experimental ITL · %1 paths mapped · source copy intact · fidelity not certified</translation>
+    </message>
+    <message>
+        <source>ITL historique lecture seule · %1 chemins associés · original intact, aucun média lu</source>
+        <translation>Historical read-only ITL · %1 paths mapped · original intact, no media read</translation>
+    </message>
+    <message>
         <source>ITL non ouvert · original intact · export XML possible.</source>
         <translation>ITL not opened · original intact · XML export possible.</translation>
     </message>
@@ -216,6 +408,10 @@
         <translation>Identifier saved in catalog only.</translation>
     </message>
     <message>
+        <source>Import annulé : aucun fichier créé</source>
+        <translation>Import canceled: no files created</translation>
+    </message>
+    <message>
         <source>Impossible de copier ce chemin.</source>
         <translation>Unable to copy this path.</translation>
     </message>
@@ -226,6 +422,14 @@
     <message>
         <source>Index ITL incomplet : rouvrez la source directement.</source>
         <translation>Incomplete ITL index: reopen source directly.</translation>
+    </message>
+    <message>
+        <source>Index de recherche optimisé · %1 métadonnées · aucun fichier audio lu ou modifié.</source>
+        <translation>Search index optimized · %1 metadata records · no audio file read or changed.</translation>
+    </message>
+    <message>
+        <source>Indexation des métadonnées locales : %1/%2 · aucun fichier audio lu…</source>
+        <translation>Indexing local metadata: %1/%2 · no audio file read…</translation>
     </message>
     <message>
         <source>Informations modèle/OS en lecture seule · synchronisation bloquée</source>
@@ -252,6 +456,10 @@
         <translation>Removing songs from a native or historical ITL catalog is unavailable.</translation>
     </message>
     <message>
+        <source>Lecture des métadonnées locales… aperçu non enregistré.</source>
+        <translation>Reading local metadata… preview not saved.</translation>
+    </message>
+    <message>
         <source>Les bibliothèques CDDA optionnelles ne sont pas disponibles</source>
         <translation>Optional CDDA libraries are unavailable</translation>
     </message>
@@ -260,8 +468,16 @@
         <translation>Explicitly read the selected drive’s tracks</translation>
     </message>
     <message>
+        <source>Liste Music importée dans la copie ITL · révision précédente sauvegardée · aucun appareil ni média modifié</source>
+        <translation>Music playlist imported into ITL copy · previous revision backed up · no device or media changed</translation>
+    </message>
+    <message>
         <source>Liste XML disponible dans le catalogue local, sans recopier les morceaux.</source>
         <translation>XML playlist available in local catalog, without copying songs.</translation>
+    </message>
+    <message>
+        <source>Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.%1</source>
+        <translation>XML playlist exported, sources intact. iTunes may create a new playlist with the same name.%1</translation>
     </message>
     <message>
         <source>Liste copiée dans la bibliothèque locale. Aucun appareil ni fichier audio modifié.</source>
@@ -296,8 +512,16 @@
         <translation>Invalid removal batch</translation>
     </message>
     <message>
+        <source>Modification groupée annulée : %1 morceau(x).</source>
+        <translation>Batch edit undone: %1 song(s).</translation>
+    </message>
+    <message>
         <source>Nom de liste : 1 à 512 octets, sans caractère de contrôle.</source>
         <translation>Playlist name: 1 to 512 bytes, no control characters.</translation>
+    </message>
+    <message>
+        <source>Nouvelle copie étiquetée vérifiée · données audio et original intacts · %1</source>
+        <translation>New tagged copy verified · audio data and original intact · %1</translation>
     </message>
     <message>
         <source>Options d’affichage invalides</source>
@@ -314,6 +538,14 @@
     <message>
         <source>Ouvrez un catalogue ou importez un dossier de musique.</source>
         <translation>Open a catalog or import a music folder.</translation>
+    </message>
+    <message>
+        <source>Pochette du fichier original modifiée et audio vérifié. Sauvegarde : %1</source>
+        <translation>Original file artwork edited and audio verified. Backup: %1</translation>
+    </message>
+    <message>
+        <source>Pochette déjà identique; aucun fichier modifié.</source>
+        <translation>Artwork already identical; no files changed.</translation>
     </message>
     <message>
         <source>Pochette d’origine ou de dossier rétablie. Fichiers intacts.</source>
@@ -336,8 +568,20 @@
         <translation>Visible local artwork refreshed, without full scan.</translation>
     </message>
     <message>
+        <source>Préférences non enregistrées : %1</source>
+        <translation>Preferences not saved: %1</translation>
+    </message>
+    <message>
         <source>Prévisualisation XML terminée · aucun fichier audio modifié.</source>
         <translation>XML preview complete · no audio files changed.</translation>
+    </message>
+    <message>
+        <source>Rapport local de %1 références exporté · aucun média lu.</source>
+        <translation>Local report of %1 references exported · no media read.</translation>
+    </message>
+    <message>
+        <source>Rapport privé créé · catalogue et fichiers intacts.</source>
+        <translation>Private report created · catalog and files intact.</translation>
     </message>
     <message>
         <source>Recherche USB terminée · aucun appairage ni session</source>
@@ -346,6 +590,18 @@
     <message>
         <source>Retrait indisponible pour une bibliothèque ITL.</source>
         <translation>Removal unavailable for an ITL library.</translation>
+    </message>
+    <message>
+        <source>Règle d’association invalide : %1</source>
+        <translation>Invalid location mapping rule: %1</translation>
+    </message>
+    <message>
+        <source>Règles invalides : %1</source>
+        <translation>Invalid rules: %1</translation>
+    </message>
+    <message>
+        <source>Références examinées : %1/%2 · aucun média lu…</source>
+        <translation>References reviewed: %1/%2 · no media read…</translation>
     </message>
     <message>
         <source>Résultats MusicBrainz consultés · aucun identifiant associé automatiquement.</source>
@@ -366,6 +622,54 @@
     <message>
         <source>Sélectionnez un lecteur détecté</source>
         <translation>Select a detected drive</translation>
+    </message>
+    <message>
+        <source>Valeurs identiques; aucun fichier modifié.</source>
+        <translation>Identical values; no files changed.</translation>
+    </message>
+    <message>
+        <source>Vérification nécessaire : la transaction peut avoir créé la liste. Ne pas la soumettre de nouveau.</source>
+        <translation>Verification required: the transaction may have created the playlist. Do not submit it again.</translation>
+    </message>
+    <message>
+        <source>ajout(s)</source>
+        <translation>addition(s)</translation>
+    </message>
+    <message>
+        <source>copie d’essai éditable</source>
+        <translation>editable trial copy</translation>
+    </message>
+    <message>
+        <source>copie(s) vérifiée(s)</source>
+        <translation>verified copy/copies</translation>
+    </message>
+    <message>
+        <source>copiés et vérifiés</source>
+        <translation>copied and verified</translation>
+    </message>
+    <message>
+        <source>index créé</source>
+        <translation>index created</translation>
+    </message>
+    <message>
+        <source>index réutilisé</source>
+        <translation>index reused</translation>
+    </message>
+    <message>
+        <source>lecture seule</source>
+        <translation>read-only</translation>
+    </message>
+    <message>
+        <source>par référence</source>
+        <translation>by reference</translation>
+    </message>
+    <message>
+        <source>retiré(s) de la bibliothèque</source>
+        <translation>removed from library</translation>
+    </message>
+    <message>
+        <source>rétabli(s)</source>
+        <translation>restored</translation>
     </message>
     <message>
         <source>Édition choisie · métadonnées modifiables; aucune extraction</source>
@@ -669,6 +973,10 @@
     <message>
         <source>Encodeur</source>
         <translation>Encoder</translation>
+    </message>
+    <message>
+        <source>FLAC (sans perte)</source>
+        <translation>FLAC (lossless)</translation>
     </message>
     <message>
         <source>Dossier musique</source>
@@ -4017,6 +4325,320 @@ AGPLv3-only license. Independent project, not affiliated with Apple.</translatio
         <translation>Summary</translation>
     </message>
     <message>
+        <source>Proposé · fichier présent</source>
+        <translation>Proposed · file present</translation>
+    </message>
+    <message>
+        <source>Déjà associé</source>
+        <translation>Already mapped</translation>
+    </message>
+    <message>
+        <source>Référence locale valide</source>
+        <translation>Valid local reference</translation>
+    </message>
+    <message>
+        <source>Référence locale absente</source>
+        <translation>Missing local reference</translation>
+    </message>
+    <message>
+        <source>Fichier proposé absent</source>
+        <translation>Proposed file missing</translation>
+    </message>
+    <message>
+        <source>Ancien chemin non associé</source>
+        <translation>Unmapped old path</translation>
+    </message>
+    <message>
+        <source>Règles ambiguës</source>
+        <translation>Ambiguous rules</translation>
+    </message>
+    <message>
+        <source>Collision de chemins</source>
+        <translation>Path collision</translation>
+    </message>
+    <message>
+        <source>Lien ou fichier non régulier</source>
+        <translation>Link or non-regular file</translation>
+    </message>
+    <message>
+        <source>Taille différente · association exclue</source>
+        <translation>Size mismatch · mapping excluded</translation>
+    </message>
+    <message>
+        <source>Déjà associé · taille différente</source>
+        <translation>Already mapped · size mismatch</translation>
+    </message>
+    <message>
+        <source>Chemin lié/non canonique</source>
+        <translation>Linked/non-canonical path</translation>
+    </message>
+    <message>
+        <source>Accès impossible</source>
+        <translation>Access unavailable</translation>
+    </message>
+    <message>
+        <source>Référence non régulière</source>
+        <translation>Non-regular reference</translation>
+    </message>
+    <message>
+        <source>Chemin local lié/non canonique</source>
+        <translation>Linked/non-canonical local path</translation>
+    </message>
+    <message>
+        <source>Accès local impossible</source>
+        <translation>Local access unavailable</translation>
+    </message>
+    <message>
+        <source>Copie organisée protégée</source>
+        <translation>Protected managed copy</translation>
+    </message>
+    <message>
+        <source>Morceau retiré · référence réservée</source>
+        <translation>Removed song · reserved reference</translation>
+    </message>
+    <message>
+        <source>Chemin non local ou invalide</source>
+        <translation>Non-local or invalid path</translation>
+    </message>
+    <message>
+        <source>Aucun emplacement</source>
+        <translation>No location</translation>
+    </message>
+    <message>
+        <source>Rapport JSON (*.json)</source>
+        <translation>JSON Report (*.json)</translation>
+    </message>
+    <message>
+        <source>Restaurer les références</source>
+        <translation>Restore References</translation>
+    </message>
+    <message>
+        <source>Aperçu à actualiser · </source>
+        <translation>Preview needs refresh · </translation>
+    </message>
+    <message>
+        <source>Genre est</source>
+        <translation>Genre is</translation>
+    </message>
+    <message>
+        <source>Année supérieure à</source>
+        <translation>Year greater than</translation>
+    </message>
+    <message>
+        <source>Vérifiez la valeur de chaque règle.</source>
+        <translation>Check the value of each rule.</translation>
+    </message>
+    <message>
+        <source>Images (*.png *.jpg *.jpeg)</source>
+        <translation>Images (*.png *.jpg *.jpeg)</translation>
+    </message>
+    <message>
+        <source>PNG (*.png)</source>
+        <translation>PNG (*.png)</translation>
+    </message>
+    <message>
+        <source>JPEG (*.jpg *.jpeg)</source>
+        <translation>JPEG (*.jpg *.jpeg)</translation>
+    </message>
+    <message>
+        <source>Proposition annulée. Aucune liste créée.</source>
+        <translation>Proposal canceled. No playlist created.</translation>
+    </message>
+    <message>
+        <source>Création demandée. Consultez l’état de la bibliothèque.</source>
+        <translation>Creation requested. Check library status.</translation>
+    </message>
+    <message>
+        <source>Même ID persistant · conflit</source>
+        <translation>Same persistent ID · conflict</translation>
+    </message>
+    <message>
+        <source>Même chemin de référence</source>
+        <translation>Same reference path</translation>
+    </message>
+    <message>
+        <source>Titre / artiste / durée proches</source>
+        <translation>Similar title / artist / duration</translation>
+    </message>
+    <message>
+        <source>Fichier introuvable</source>
+        <translation>File not found</translation>
+    </message>
+    <message>
+        <source>Ancien chemin à associer</source>
+        <translation>Old path needs mapping</translation>
+    </message>
+    <message>
+        <source>URI non locale / non prise en charge</source>
+        <translation>Non-local / unsupported URI</translation>
+    </message>
+    <message>
+        <source>Chemin lié / non canonique</source>
+        <translation>Linked / non-canonical path</translation>
+    </message>
+    <message>
+        <source>Taille différente</source>
+        <translation>Size mismatch</translation>
+    </message>
+    <message>
+        <source>Le fichier référencé est introuvable ou inaccessible.</source>
+        <translation>The referenced file is missing or inaccessible.</translation>
+    </message>
+    <message>
+        <source>Ce morceau ne possède pas d’emplacement local.</source>
+        <translation>This song has no local location.</translation>
+    </message>
+    <message>
+        <source>L’ancien emplacement doit être associé à un dossier local.</source>
+        <translation>The old location must be mapped to a local folder.</translation>
+    </message>
+    <message>
+        <source>Cet emplacement distant ou invalide ne peut pas être ouvert.</source>
+        <translation>This remote or invalid location cannot be opened.</translation>
+    </message>
+    <message>
+        <source>Ce média protégé n’est pas pris en charge.</source>
+        <translation>This protected media is not supported.</translation>
+    </message>
+    <message>
+        <source>Le morceau ne peut pas être lu.</source>
+        <translation>This song cannot be played.</translation>
+    </message>
+    <message>
+        <source>%1 fichiers incompatibles avec l’importation ITL intégrale</source>
+        <translation>%1 files incompatible with full ITL import</translation>
+    </message>
+    <message>
+        <source>Extension média non prise en charge pour l’importation ITL (contenu non examiné).</source>
+        <translation>Media extension unsupported for ITL import (content not examined).</translation>
+    </message>
+    <message>
+        <source>Métadonnées hors des limites du format ITL.</source>
+        <translation>Metadata exceeds ITL format limits.</translation>
+    </message>
+    <message>
+        <source>Chemin non UTF-8 non pris en charge pour l’écriture ITL.</source>
+        <translation>Non-UTF-8 path unsupported for ITL writing.</translation>
+    </message>
+    <message>
+        <source>Format ou codec non validé pour l’écriture ITL : </source>
+        <translation>Format or codec not validated for ITL writing: </translation>
+    </message>
+    <message>
+        <source>
+  Aucun exemple.</source>
+        <translation>
+  No examples.</translation>
+    </message>
+    <message>
+        <source>%1 fichier incompatible avec l’importation ITL intégrale</source>
+        <translation>%1 file incompatible with full ITL import</translation>
+    </message>
+    <message>
+        <source> (extensions détectées, contenu non examiné).</source>
+        <translation> (extensions detected, content not examined).</translation>
+    </message>
+    <message>
+        <source> (profils natifs non validés).</source>
+        <translation> (native profiles not validated).</translation>
+    </message>
+    <message>
+        <source>%1 fichier(s) au profil natif reconnu · %2 média(s) potentiel(s) non examinés · %3 profil(s) natifs refusés · %4 avertissement(s) · %5 autres fichiers non examinés</source>
+        <translation>%1 file(s) with recognized native profile · %2 potential media file(s) not examined · %3 native profile(s) refused · %4 warning(s) · %5 other files not examined</translation>
+    </message>
+    <message>
+        <source>Fichiers à examiner</source>
+        <translation>Files to review</translation>
+    </message>
+    <message>
+        <source>Médias potentiels non pris en charge (</source>
+        <translation>Unsupported potential media (</translation>
+    </message>
+    <message>
+        <source>Profils natifs non validés (</source>
+        <translation>Unvalidated native profiles (</translation>
+    </message>
+    <message>
+        <source>Avertissements / fichiers non vérifiés (</source>
+        <translation>Warnings / unverified files (</translation>
+    </message>
+    <message>
+        <source>Profils reconnus (</source>
+        <translation>Recognized profiles (</translation>
+    </message>
+    <message>
+        <source>Fichiers audio (*.mp3 *.flac *.wav *.m4a *.m4b *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)</source>
+        <translation>Audio files (*.mp3 *.flac *.wav *.m4a *.m4b *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)</translation>
+    </message>
+    <message>
+        <source>Tous les fichiers (*)</source>
+        <translation>All Files (*)</translation>
+    </message>
+    <message>
+        <source>Ajouter</source>
+        <translation>Add</translation>
+    </message>
+    <message>
+        <source>Importer</source>
+        <translation>Import</translation>
+    </message>
+    <message>
+        <source>Retour</source>
+        <translation>Back</translation>
+    </message>
+    <message>
+        <source>Bibliothèque ITL (*.itl)</source>
+        <translation>ITL Library (*.itl)</translation>
+    </message>
+    <message>
+        <source>Bibliothèque iTunes (*.itl)</source>
+        <translation>iTunes Library (*.itl)</translation>
+    </message>
+    <message>
+        <source>Bibliothèque XML (*.xml)</source>
+        <translation>XML Library (*.xml)</translation>
+    </message>
+    <message>
+        <source>Bibliothèques iTunes / Wapititune (*.itl *.ITL *.sqlite *.db)</source>
+        <translation>iTunes / Wapititune Libraries (*.itl *.ITL *.sqlite *.db)</translation>
+    </message>
+    <message>
+        <source>Bibliothèque iTunes (*.itl *.ITL)</source>
+        <translation>iTunes Library (*.itl *.ITL)</translation>
+    </message>
+    <message>
+        <source>Catalogue SQLite (*.sqlite)</source>
+        <translation>SQLite Catalog (*.sqlite)</translation>
+    </message>
+    <message>
+        <source>Optimiser</source>
+        <translation>Optimize</translation>
+    </message>
+    <message>
+        <source>Liste XML (*.xml)</source>
+        <translation>XML Playlist (*.xml)</translation>
+    </message>
+    <message>
+        <source>Instantané JSON (*.json)</source>
+        <translation>JSON Snapshot (*.json)</translation>
+    </message>
+    <message>
+        <source>Impossible d’ouvrir le navigateur.</source>
+        <translation>Unable to open browser.</translation>
+    </message>
+    <message>
+        <source>Les nouvelles propositions restent en attente. Aucune création à distance.</source>
+        <translation>New proposals remain pending. No remote creation.</translation>
+    </message>
+    <message>
+        <source>Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone.</source>
+        <translation>Local authorization active. Now ask your assistant to create a playlist, then confirm the proposal on your phone.</translation>
+    </message>
+    <message>
+        <source>Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée.</source>
+        <translation>Revoked. Received proposals remain in the inbox; no playlist is created.</translation>
+    </message>
+    <message>
         <source>Photos</source>
         <translation>Photos</translation>
     </message>
@@ -4565,6 +5187,42 @@ Target action: </translation>
         <translation>Done</translation>
     </message>
     <message>
+        <source>Forfait non autorisé ou session expirée.</source>
+        <translation>Plan not authorized or session expired.</translation>
+    </message>
+    <message>
+        <source>Choisissez un modèle.</source>
+        <translation>Choose a model.</translation>
+    </message>
+    <message>
+        <source>Recherche locale terminée.</source>
+        <translation>Local search complete.</translation>
+    </message>
+    <message>
+        <source>Proposition prête. Rien n’a été créé.</source>
+        <translation>Proposal ready. Nothing was created.</translation>
+    </message>
+    <message>
+        <source>Candidats locaux. Vérifiez avant l’envoi.</source>
+        <translation>Local candidates. Review before sending.</translation>
+    </message>
+    <message>
+        <source>Recherche Web effectuée. Aucune liste créée.</source>
+        <translation>Web search completed. No playlist created.</translation>
+    </message>
+    <message>
+        <source>Réponse reçue. Aucune liste créée.</source>
+        <translation>Response received. No playlist created.</translation>
+    </message>
+    <message>
+        <source>Proposition reçue. Rien n’a été créé.</source>
+        <translation>Proposal received. Nothing was created.</translation>
+    </message>
+    <message>
+        <source>Aucune liste proposée.</source>
+        <translation>No playlist proposed.</translation>
+    </message>
+    <message>
         <source>ChatGPT · modèle en attente</source>
         <translation>ChatGPT · waiting for model</translation>
     </message>
@@ -4631,6 +5289,10 @@ Target action: </translation>
     <message>
         <source>Préparer la proposition</source>
         <translation>Prepare Proposal</translation>
+    </message>
+    <message>
+        <source>Demande ignorée.</source>
+        <translation>Request ignored.</translation>
     </message>
     <message>
         <source>Écris un message…</source>
@@ -4749,8 +5411,16 @@ Target action: </translation>
         <translation>Send to Local Assistant (5 min)</translation>
     </message>
     <message>
+        <source>En attente de l’assistant local. Demande préparée, aucune transmission vers Internet.</source>
+        <translation>Waiting for local assistant. Request prepared; no Internet transmission.</translation>
+    </message>
+    <message>
         <source>Révoquer</source>
         <translation>Revoke</translation>
+    </message>
+    <message>
+        <source>Accès révoqué.</source>
+        <translation>Access revoked.</translation>
     </message>
     <message>
         <source>Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux.</source>
@@ -4765,6 +5435,14 @@ Target action: </translation>
         <translation>Private session authorized · 5 minutes maximum. Ask your local assistant to read the Wapititune request.</translation>
     </message>
     <message>
+        <source>Autorisation locale expirée ou révoquée.</source>
+        <translation>Local authorization expired or revoked.</translation>
+    </message>
+    <message>
+        <source>Proposition reçue. Vérifiez le nom et l’ordre avant de confirmer.</source>
+        <translation>Proposal received. Verify name and order before confirming.</translation>
+    </message>
+    <message>
         <source>Détails techniques / copier-coller manuel</source>
         <translation>Technical Details / Manual Copy and Paste</translation>
     </message>
@@ -4773,8 +5451,16 @@ Target action: </translation>
         <translation>Prepare Selection (JSON)</translation>
     </message>
     <message>
+        <source> métadonnée(s) préparée(s), aucune transmission.</source>
+        <translation> metadata record(s) prepared, no transmission.</translation>
+    </message>
+    <message>
         <source>Autoriser le pont technique (5 min)</source>
         <translation>Authorize Technical Bridge (5 min)</translation>
+    </message>
+    <message>
+        <source>Pont local autorisé. La création reste à confirmer ici.</source>
+        <translation>Local bridge authorized. Creation still requires confirmation here.</translation>
     </message>
     <message>
         <source>Session privée : </source>

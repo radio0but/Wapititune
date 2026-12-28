@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 mod backend;
+mod localization;
 mod android_backend;
 mod cd_backend;
 mod smoke_device_fixture;

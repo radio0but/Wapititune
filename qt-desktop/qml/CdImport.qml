@@ -241,7 +241,7 @@ ColumnLayout{
             anchors.fill:parent;columns:2
             Label{text:qsTranslate("WapitituneUI", "Encodeur")}
             RowLayout{
-                ComboBox{id:formatChoice;model:["MP3","FLAC (sans perte)","Apple Lossless (ALAC)","WAV (PCM)"];onActivated:page.change()}
+                ComboBox{id:formatChoice;model:["MP3",qsTranslate("WapitituneUI","FLAC (sans perte)"),"Apple Lossless (ALAC)","WAV (PCM)"];onActivated:page.change()}
                 ComboBox{
                     id:quality;visible:formatChoice.currentIndex<2
                     model:formatChoice.currentIndex===0?["96","128","160","192","224","256","320"]:["0","1","2","3","4","5","6","7","8"]
@@ -266,7 +266,7 @@ ColumnLayout{
     }
     ProgressBar{Layout.fillWidth:true;visible:controller.busy&&controller.total>0;from:0;to:controller.total;value:controller.completed}
     BusyIndicator{running:controller.busy;visible:running&&controller.total===0}
-    Label{text:qsTranslate("WapitituneStatus",controller.status);Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    Label{text:controller.statusPresentation;Layout.fillWidth:true;wrapMode:Text.WordWrap}
     GroupBox{
         title:page.preview.applied?qsTranslate("WapitituneUI", "Album extrait et vérifié"):qsTranslate("WapitituneUI", "Aperçu de l’importation");visible:!!page.preview.token;Layout.fillWidth:true
         ColumnLayout{

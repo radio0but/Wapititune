@@ -130,6 +130,11 @@ inline QString pick_ui_language(){
     }
     return "en";
 }
+// Translate only a presentation message, never a persisted data value.
+inline QString translate_ui_status(const QString& source){
+    const auto bytes=source.toUtf8();
+    return QCoreApplication::translate("WapitituneStatus",bytes.constData());
+}
 inline void install_wapititune_translations(){
     const auto language=pick_ui_language();
     static QTranslator appTranslations, qtTranslations;

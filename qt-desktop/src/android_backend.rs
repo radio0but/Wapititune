@@ -10,6 +10,7 @@ pub mod qobject {
         #[qobject]
         #[qml_element]
         #[qproperty(QString, status)]
+        #[qproperty(QString, status_presentation, cxx_name="statusPresentation")]
         #[qproperty(QString, playlists)]
         #[qproperty(QString, report)]
         #[qproperty(bool, busy)]
@@ -54,7 +55,7 @@ use std::{collections::BTreeSet,path::PathBuf,pin::Pin,sync::{mpsc,Arc,atomic::{
 use serde_json::json;
 #[derive(Default)]
 pub struct AndroidController {
-    status:QString,playlists:QString,report:QString,busy:bool,revision:i32,
+    status:QString,status_presentation:QString,playlists:QString,report:QString,busy:bool,revision:i32,
     catalog:PathBuf,tracks:Vec<sync::Track>,lists:Vec<sync::Playlist>,
     plan:Option<PendingPlan>,rx:Option<mpsc::Receiver<Result<Outcome,String>>>,cancel:Option<Arc<AtomicBool>>,
 }
@@ -78,6 +79,17 @@ fn portable_report(p:&sync::PortablePreview,applied:bool)->QString{
         "export_only":true,"export_directory":p.export_directory,"checksum_file":p.checksum_file,"manifest_file":p.manifest_file,"fat32_oversized_files":p.fat32_oversized_files}).to_string())
 }
 impl qobject::AndroidFolderController{
+    fn set_local_status(mut self:Pin<&mut Self>,raw:QString){
+        let presentation=crate::localization::status(&raw);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+    fn set_format_status(mut self:Pin<&mut Self>,raw:QString,template:&str,args:&[String]){
+        let presentation=crate::localization::formatted_status(template,args);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+
     pub fn smoke_target(&self)->QString{
         let mode=std::env::var("ROCKDOCK_QT_CAPTURE_MODE").unwrap_or_default();
         if !matches!(mode.as_str(),"android-folder-smoke"|"android-portable-smoke"){return q("")}
@@ -91,7 +103,7 @@ impl qobject::AndroidFolderController{
     }
 
     fn start(mut self:Pin<&mut Self>,message:&str,work:impl FnOnce(Arc<AtomicBool>)->Result<Outcome,String>+Send+'static){
-        self.as_mut().set_status(q(message));self.as_mut().set_busy(true);
+        self.as_mut().set_local_status(q(message));self.as_mut().set_busy(true);
         let cancel=Arc::new(AtomicBool::new(false));let (tx,rx)=mpsc::channel();
         let r=self.as_mut().rust_mut().get_mut();r.cancel=Some(cancel.clone());r.rx=Some(rx);
         thread::spawn(move||{let _=tx.send(work(cancel));});
@@ -125,8 +137,8 @@ impl qobject::AndroidFolderController{
     }
     pub fn prepare_preview(mut self:Pin<&mut Self>,destination:&QString,selection:&QString){
         if *self.busy(){return}self.as_mut().invalidate();
-        let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
-        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_local_status(q(&e.to_string()));return}};
+        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let cat=self.rust().catalog.clone();
         self.start("Vérification des fichiers et du dossier Android…",move|cancel|{
             let lib=rockdock::catalog::export_library(&cat)?;
@@ -136,8 +148,8 @@ impl qobject::AndroidFolderController{
     }
     pub fn prepare_portable_export(mut self:Pin<&mut Self>,destination:&QString,selection:&QString){
         if *self.busy(){return}self.as_mut().invalidate();
-        let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
-        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let s=match serde_json::from_str::<sync::Selection>(&selection.to_string()){Ok(s)=>s,Err(e)=>{self.as_mut().set_local_status(q(&e.to_string()));return}};
+        let p=match chosen_folder(destination){Ok(p)=>p,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let cat=self.rust().catalog.clone();
         self.start("Préparation de l’export local (aucun appareil)…",move|cancel|{
             let lib=rockdock::catalog::export_library(&cat)?;
@@ -149,7 +161,7 @@ impl qobject::AndroidFolderController{
         if *self.busy(){return}
         let token=token.to_string();let Some(p)=self.as_mut().rust_mut().get_mut().plan.take()else{return};
         let expected=match &p{PendingPlan::Managed(p)=>&p.preview.token,PendingPlan::Portable(p)=>&p.preview().preview.token};
-        if expected!=&token{self.as_mut().invalidate();self.as_mut().set_status(q("Confirmation invalide"));return}
+        if expected!=&token{self.as_mut().invalidate();self.as_mut().set_local_status(q("Confirmation invalide"));return}
         self.as_mut().set_report(q(""));
         match p{
             PendingPlan::Managed(p)=>self.start("Copie temporaire et contrôle des empreintes…",move|cancel|Ok(Outcome::Applied(sync::apply(p,&token,&cancel)?))),
@@ -172,13 +184,13 @@ impl qobject::AndroidFolderController{
                 let list=lists.iter().map(|p|json!({"id":p.id,"title":p.title,"count":p.tracks.len()})).collect::<Vec<_>>();
                 let count=tracks.len();let r=self.as_mut().rust_mut().get_mut();r.tracks=tracks;r.lists=lists;
                 self.as_mut().set_playlists(q(&json!(list).to_string()));let n=*self.revision()+1;self.as_mut().set_revision(n);
-                self.as_mut().set_status(q(&format!("{count} fichiers audio référencés")));
+                self.as_mut().set_format_status(q(&format!("{count} fichiers audio référencés")),crate::localization::status_template("%1 fichiers audio référencés"),&[count.to_string()]);
             },
-            Ok(Outcome::Preview(p))=>{self.as_mut().set_report(report(&p.preview,false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Managed(p));self.as_mut().set_status(q("Aperçu calculé · aucun fichier modifié"));},
-            Ok(Outcome::Applied(p))=>{self.as_mut().set_report(report(&p,true));self.as_mut().set_status(q("Synchronisation locale terminée · sélection écrite dans le dossier Wapititune Sync"));},
-            Ok(Outcome::PortablePreview(p))=>{self.as_mut().set_report(portable_report(p.preview(),false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Portable(p));self.as_mut().set_status(q("Aperçu d’export calculé · aucun appareil ni fichier modifié"));},
-            Ok(Outcome::PortableApplied(p))=>{self.as_mut().set_report(portable_report(&p,true));self.as_mut().set_status(q("Export local vérifié · aucune musique n’a encore été transférée sur le téléphone"));},
-            Err(e)=>{self.as_mut().set_status(q(&e));self.as_mut().set_report(q(""));},
+            Ok(Outcome::Preview(p))=>{self.as_mut().set_report(report(&p.preview,false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Managed(p));self.as_mut().set_local_status(q("Aperçu calculé · aucun fichier modifié"));},
+            Ok(Outcome::Applied(p))=>{self.as_mut().set_report(report(&p,true));self.as_mut().set_local_status(q("Synchronisation locale terminée · sélection écrite dans le dossier Wapititune Sync"));},
+            Ok(Outcome::PortablePreview(p))=>{self.as_mut().set_report(portable_report(p.preview(),false));self.as_mut().rust_mut().get_mut().plan=Some(PendingPlan::Portable(p));self.as_mut().set_local_status(q("Aperçu d’export calculé · aucun appareil ni fichier modifié"));},
+            Ok(Outcome::PortableApplied(p))=>{self.as_mut().set_report(portable_report(&p,true));self.as_mut().set_local_status(q("Export local vérifié · aucune musique n’a encore été transférée sur le téléphone"));},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));self.as_mut().set_report(q(""));},
         }
     }
 }

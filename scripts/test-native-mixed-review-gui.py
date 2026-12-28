@@ -4,7 +4,7 @@
 Input media and native revision/ownership bytes must be unchanged.
 """
 import argparse,hashlib,json,os,pathlib,subprocess,tempfile,wave
-p=argparse.ArgumentParser();p.add_argument('cli',type=pathlib.Path);p.add_argument('qt',type=pathlib.Path);p.add_argument('--capture',type=pathlib.Path);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('cli',type=pathlib.Path);p.add_argument('qt',type=pathlib.Path);p.add_argument('--capture',type=pathlib.Path);p.add_argument('--language',choices=['fr_CA.UTF-8','en_US.UTF-8'],default='fr_CA.UTF-8');a=p.parse_args()
 cli=a.cli.resolve(strict=True);qt=a.qt.resolve(strict=True)
 with tempfile.TemporaryDirectory(prefix='wapititune-native-mixed-review-gui-') as td:
     w=pathlib.Path(td)
@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='wapititune-native-mixed-review-gui-') a
         if q.is_symlink():box+=['--symlink',os.readlink(q),str(q)]
         elif q.is_dir():box+=['--ro-bind',str(q),str(q)]
     box+=['--ro-bind',str(cli),'/rockdock','--ro-bind',str(qt),'/rockdock-qt','--bind',str(w),'/work','--ro-bind',str(w/'music'),'/work/music','--ro-bind',str(w/'mixed'),'/work/mixed','--chdir','/work']
-    for k,v in {'HOME':'/work','PATH':'/usr/bin:/bin','XDG_CONFIG_HOME':'/work/config','XDG_CACHE_HOME':'/work/cache','XDG_DATA_HOME':'/work/data','XDG_RUNTIME_DIR':'/work/runtime','QT_QPA_PLATFORM':'offscreen','QT_QUICK_BACKEND':'software','QT_QUICK_CONTROLS_STYLE':'Fusion','QT_MEDIA_BACKEND':'ffmpeg'}.items():box+=['--setenv',k,v]
+    for k,v in {'HOME':'/work','LANG':a.language,'PATH':'/usr/bin:/bin','XDG_CONFIG_HOME':'/work/config','XDG_CACHE_HOME':'/work/cache','XDG_DATA_HOME':'/work/data','XDG_RUNTIME_DIR':'/work/runtime','QT_QPA_PLATFORM':'offscreen','QT_QUICK_BACKEND':'software','QT_QUICK_CONTROLS_STYLE':'Fusion','QT_MEDIA_BACKEND':'ffmpeg'}.items():box+=['--setenv',k,v]
     subprocess.run(box+['/bin/sh','-c','test ! -e /home && test ! -e /dev/snd && test ! -e /dev/bus/usb && test ! -e /run/user'],check=True)
     dest='library/Test.itl'
     subprocess.run(box+['/rockdock','create-itl-experimental','/work/music','/work/'+dest],check=True,timeout=20)
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='wapititune-native-mixed-review-gui-') a
     result=subprocess.run(box+['--setenv','ROCKDOCK_QT_CAPTURE','/work/capture.png','--setenv','ROCKDOCK_QT_CAPTURE_MODE','native-mixed-review','--setenv','ROCKDOCK_QT_TEST_APPEND','/work/mixed','/rockdock-qt','/work/'+dest],capture_output=True,text=True,timeout=50)
     print(result.stdout,result.stderr)
     assert result.returncode==0 and 'Native mixed selection preview and full append refusal; no subset published' in result.stdout+result.stderr,result.returncode
-    assert 'French refusal summary, exact two paths, selectable raw details, plain text verified' in result.stdout+result.stderr
+    assert 'Localized refusal summary, exact two paths, selectable raw details, plain text verified' in result.stdout+result.stderr
     assert (w/'capture.png').stat().st_size>5000
     assert all(digest(n)==h for n,h in originals.items())
     assert {n:digest(n) for n in (w/'library').iterdir() if n.is_file()}==initial

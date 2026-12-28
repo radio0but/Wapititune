@@ -22,6 +22,7 @@ pub mod qobject {
         fn enable_window_alpha();
         fn set_wapititune_application_identity();
         fn install_wapititune_translations();
+        fn translate_ui_status(source:&QString)->QString;
         fn ui_language_preference()->QString;
         fn ui_languages_json()->QString;
         fn save_ui_language_preference(language:&QString)->bool;
@@ -44,6 +45,7 @@ pub mod qobject {
         #[qproperty(QString, mix_tiles, cxx_name="mixTiles")]
         #[qproperty(bool, mix_tiles_pending, cxx_name="mixTilesPending")]
         #[qproperty(QString, status)]
+        #[qproperty(QString, status_presentation, cxx_name="statusPresentation")]
         #[qproperty(QString, direct_open_failure, cxx_name="directOpenFailure")]
         #[qproperty(QString, heading)]
         #[qproperty(bool, system_heading, cxx_name="systemHeading")]
@@ -77,6 +79,7 @@ pub mod qobject {
         #[qproperty(QString, import_preview_rows, cxx_name="importPreviewRows")]
         #[qproperty(QString, import_preview_art, cxx_name="importPreviewArt")]
         #[qproperty(QString, import_preview_message, cxx_name="importPreviewMessage")]
+        #[qproperty(QString, import_preview_presentation, cxx_name="importPreviewPresentation")]
         #[qproperty(i32, import_preview_total, cxx_name="importPreviewTotal")]
         #[qproperty(bool, busy)]
         #[qproperty(bool, can_import_bridge, cxx_name = "canImportBridge")]
@@ -833,11 +836,11 @@ enum Event {
     Completed(Result<Outcome, String>),
 }
 enum Outcome {
-    Open(PathBuf, String),
-    OpenDirect(PathBuf,String),
+    Open(PathBuf, crate::localization::Message),
+    OpenDirect(PathBuf,crate::localization::Message),
     DirectOpenFailed(Value),
-    FirstImportCommitted(Result<PathBuf,String>,String,Option<(bool,PathBuf,String)>,Option<Value>),
-    FirstImportNoOp(Value,String),
+    FirstImportCommitted(Result<PathBuf,String>,crate::localization::Message,Option<(bool,PathBuf,String)>,Option<Value>),
+    FirstImportNoOp(Value,crate::localization::Message),
     NativeMediaReview(Value),
     NativeEdited(PathBuf,String,Option<String>),
     RemoteNativeEdited(PathBuf,String,Option<String>,String,String,usize),
@@ -854,7 +857,7 @@ enum Outcome {
     FileArtworkPreview(PathBuf,Value),
     FileArtworkApplied(PathBuf,Value),
     LocalAudioInspected(PathBuf,Value),
-    Done(String),
+    Done(crate::localization::Message),
     LabReport(Value),
     UsbReport(Value),
     UsbModel(Value),
@@ -904,7 +907,7 @@ fn native_apply(ctx:NativeContext,edit:rockdock::itl_constructor::NativeEdit,sel
     let result=rockdock::itl::direct_index(&ctx.source,&cache,&ctx.rules,&AtomicBool::new(false))
         .map_err(|e|format!("ITL enregistré et sauvegarde conservée; rouvrez la bibliothèque pour reconstruire l’index: {e}"))?;
     let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après modification")?);
-    Ok(Outcome::NativeEdited(path,"ITL expérimental enregistré · sauvegarde de la révision précédente · médias intacts".into(),pid))
+    Ok(Outcome::NativeEdited(path,crate::localization::status_template("ITL expérimental enregistré · sauvegarde de la révision précédente · médias intacts").into(),pid))
 }
 fn static_smart_ui_rule(field:&QString,value:&QString)->Result<rockdock::itl_constructor::StaticSmartRule,String>{
     use rockdock::itl_constructor::StaticSmartRule as R;
@@ -1005,6 +1008,7 @@ pub struct Controller {
     mix_results:serde_json::Map<String,Value>,
 
     status: QString,
+    status_presentation:QString,
     direct_open_failure: QString,
     heading: QString,
     system_heading:bool,
@@ -1067,6 +1071,7 @@ pub struct Controller {
     import_preview_rows:QString,
     import_preview_art:QString,
     import_preview_message:QString,
+    import_preview_presentation:QString,
     import_preview_total:i32,
     preview_index:Option<Arc<rockdock::import_preview::PreviewIndex>>,
     preview_filter:(String,String,String,usize),
@@ -1174,6 +1179,32 @@ fn ensure_thumbnail_worker(r:&mut Controller,path:PathBuf){
         r.thumb_tx=Some(tx);r.thumb_queue=Some(queue);r.thumb_rx=Some(result_rx);
     }
 impl qobject::LibraryController {
+    // Raw status is retained for legacy event/control flow and diagnostics.
+    // Display text is separate, with structured arguments never retranslated.
+    fn set_local_status(mut self:Pin<&mut Self>,raw:QString){
+        let presentation=crate::localization::status(&raw);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+    fn set_format_status(mut self:Pin<&mut Self>,raw:QString,template:&str,args:&[String]){
+        let presentation=crate::localization::formatted_status(template,args);
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+
+    fn set_worker_status(mut self:Pin<&mut Self>,message:crate::localization::Message){
+        let (raw,presentation)=message.into_display();
+        self.as_mut().set_status_presentation(presentation);
+        self.as_mut().set_status(raw);
+    }
+    fn set_import_preview_ui(mut self:Pin<&mut Self>,raw:QString){
+        self.as_mut().set_import_preview_presentation(crate::localization::status(&raw));
+        self.as_mut().set_import_preview_message(raw);
+    }
+    fn set_import_preview_format(mut self:Pin<&mut Self>,raw:QString,template:&str,args:&[String]){
+        self.as_mut().set_import_preview_presentation(crate::localization::formatted_status(template,args));
+        self.as_mut().set_import_preview_message(raw);
+    }
     pub fn smoke_monotonic_ms(&self)->f64{
         static START:std::sync::OnceLock<std::time::Instant>=std::sync::OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()*1000.0
@@ -1211,7 +1242,7 @@ impl qobject::LibraryController {
         self.as_mut().set_playlists(q("[]"));
         self.as_mut().set_system_heading(true);self.as_mut().set_heading(q("Tous les médias"));
         self.as_mut()
-            .set_status(q("Ouvrez un catalogue ou importez un dossier de musique."));
+            .set_local_status(q("Ouvrez un catalogue ou importez un dossier de musique."));
         self.as_mut()
             .set_smoke_playback(std::env::var("ROCKDOCK_QT_PLAYBACK_TEST").as_deref() == Ok("1"));
         self.as_mut()
@@ -1266,7 +1297,7 @@ impl qobject::LibraryController {
                 let cache=rockdock::itl::direct_cache_home()?;
                 let result=rockdock::itl::direct_index(&dest,&cache,&[],&cancel)?;
                 let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
-                Ok(Outcome::OpenDirect(path,"Bibliothèque Wapititune · référence locale · ITL expérimental".into()))
+                Ok(Outcome::OpenDirect(path,crate::localization::status_template("Bibliothèque Wapititune · référence locale · ITL expérimental").into()))
             });
         }
 
@@ -1277,9 +1308,9 @@ impl qobject::LibraryController {
     }
     pub fn save_playlist_presentation(mut self:Pin<&mut Self>,songs:bool){
         let Some((path,ordinal))=self.rust().path.clone().zip(self.rust().ordinal)else{return};
-        let key=match rockdock::catalog::playlist_view_key(&path,ordinal){Ok(k)=>k,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let key=match rockdock::catalog::playlist_view_key(&path,ordinal){Ok(k)=>k,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let mut s=self.rust().settings.clone();
-        if let Err(e)=s.remember_playlist_view(key,songs){self.as_mut().set_status(q(&e));return}
+        if let Err(e)=s.remember_playlist_view(key,songs){self.as_mut().set_local_status(q(&e));return}
         if self.as_mut().persist_settings(s){self.as_mut().set_playlist_artwork_mode(!songs);}
     }
     fn request_playlist_summary(mut self:Pin<&mut Self>){
@@ -1390,10 +1421,10 @@ impl qobject::LibraryController {
                     self.as_mut().set_can_previous(offset > 0);
                     self.as_mut()
                         .set_can_next(rows == PAGE && offset + PAGE < count);
-                    self.as_mut().set_status(q(&format!("{count} éléments · sources protégées")));
+                    self.as_mut().set_format_status(q(&format!("{count} éléments · sources protégées")),crate::localization::status_template("%1 éléments · sources protégées"),&[count.to_string()]);
                     let epoch=self.browse_epoch().wrapping_add(1);self.as_mut().set_browse_epoch(epoch);
                 }
-                Err(e) => self.as_mut().set_status(q(&e)),
+                Err(e) => self.as_mut().set_local_status(q(&e)),
             }
             return;
         }
@@ -1411,10 +1442,10 @@ impl qobject::LibraryController {
                 self.as_mut().set_can_previous(offset > 0);
                 self.as_mut()
                     .set_can_next(rows == PAGE && offset + PAGE < count);
-                self.as_mut().set_status(q(&format!("{count} morceau(x) · sources protégées")));
+                self.as_mut().set_format_status(q(&format!("{count} morceau(x) · sources protégées")),crate::localization::status_template("%1 morceau(x) · sources protégées"),&[count.to_string()]);
                 let epoch=self.browse_epoch().wrapping_add(1);self.as_mut().set_browse_epoch(epoch);
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn open_catalog(self:Pin<&mut Self>,path:&QString){self.open_catalog_impl(path,false)}
@@ -1426,11 +1457,11 @@ impl qobject::LibraryController {
             self.as_mut().open_itl_direct(path,&q(""),&q(""));
             return;
         }
-        let path=match local_path(path).canonicalize(){Ok(path) if path.is_file()=>path,_=>{self.as_mut().set_status(q("Bibliothèque introuvable."));return}};
-        let metadata=match rockdock::catalog::library_metadata(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let path=match local_path(path).canonicalize(){Ok(path) if path.is_file()=>path,_=>{self.as_mut().set_local_status(q("Bibliothèque introuvable."));return}};
+        let metadata=match rockdock::catalog::library_metadata(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         if !verified_direct{
             if let Some(source)=metadata["Wapititune Direct ITL Source"].as_str(){
-                let rules=match serde_json::from_value::<Vec<rockdock::media_map::Rule>>(metadata["Wapititune Direct Rules"].clone()){Ok(v)=>v,Err(_)=>{self.as_mut().set_status(q("Index ITL incomplet : rouvrez la source directement."));return}};
+                let rules=match serde_json::from_value::<Vec<rockdock::media_map::Rule>>(metadata["Wapititune Direct Rules"].clone()){Ok(v)=>v,Err(_)=>{self.as_mut().set_local_status(q("Index ITL incomplet : rouvrez la source directement."));return}};
                 self.as_mut().open_itl_direct_rules(PathBuf::from(source),rules);
                 return;
             }
@@ -1452,7 +1483,7 @@ impl qobject::LibraryController {
                 }
             }
             self.as_mut().set_library_chooser_requested(false);
-            self.as_mut().set_status(q("Cette bibliothèque est déjà ouverte."));
+            self.as_mut().set_local_status(q("Cette bibliothèque est déjà ouverte."));
             return;
         }
         match rockdock::catalog::playlists(&path) {
@@ -1502,19 +1533,19 @@ impl qobject::LibraryController {
                 self.as_mut().set_system_heading(true);self.as_mut().set_heading(q("Tous les médias"));
                 self.as_mut().request_playlist_summary();self.as_mut().refresh();
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn create_native_editable_copy(mut self:Pin<&mut Self>,dest:&QString){
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let dest=local_path(dest);
         self.start(move|cancel,_|{
             if cancel.load(Ordering::Relaxed){return Err("Création annulée".into())}
             rockdock::itl_constructor::create_native_editable_copy(&ctx.source,&dest)?;
             let r=rockdock::itl::direct_index(&dest,&rockdock::itl::direct_cache_home()?,&ctx.rules,&AtomicBool::new(false))?;
-            Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),"Copie ITL d’essai éditable · original intact · synchronisation interdite".into()))
+            Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),crate::localization::status_template("Copie ITL d’essai éditable · original intact · synchronisation interdite").into()))
         })
     }
     fn native_undo_context(&self)->Result<NativeContext,String>{
@@ -1527,7 +1558,7 @@ impl qobject::LibraryController {
     fn native_undo_error(mut self:Pin<&mut Self>,e:&str){
         self.as_mut().set_native_undo_review(q(""));
         self.as_mut().set_native_undo_result(q(&serde_json::json!({"error":e}).to_string()));
-        self.as_mut().set_status(q(&format!("Annulation ITL : {e}")));
+        self.as_mut().set_format_status(q(&format!("Annulation ITL : {e}")),crate::localization::status_template("Annulation ITL : %1"),&[e.to_string()]);
     }
     pub fn preview_native_undo(mut self:Pin<&mut Self>){
         if *self.busy(){return}
@@ -1567,7 +1598,7 @@ impl qobject::LibraryController {
     fn submit_native(mut self:Pin<&mut Self>,edit:rockdock::itl_constructor::NativeEdit,select:bool)->bool{
         if *self.busy()||!*self.native_editable(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
         // Metadata edits do not select a new playlist. Preserve the stable
         // current playlist PID across replacement of the derived index, so
         // Get Info behaves like an edit in place rather than a navigation.
@@ -1583,7 +1614,7 @@ impl qobject::LibraryController {
     fn submit_native_playlist_action(mut self:Pin<&mut Self>,ordinal:usize,action:rockdock::catalog::PlaylistEdit,select:bool){
         if *self.busy()||!*self.native_editable(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         self.start(move|cancel,_|{
             let edit=native_playlist_action(&path,ordinal,action)?;
             native_apply(ctx,edit,select,&cancel)
@@ -1594,7 +1625,7 @@ impl qobject::LibraryController {
         self.start(move |cancel,_|{
             if cancel.load(Ordering::Relaxed){return Err("Création annulée".into())}
             rockdock::catalog::create_empty_library(&dest,&name)?;
-            Ok(Outcome::Open(dest,"Bibliothèque vide créée sans écraser un fichier existant.".into()))
+            Ok(Outcome::Open(dest,crate::localization::status_template("Bibliothèque vide créée sans écraser un fichier existant.").into()))
         })
     }
     pub fn smoke_empty_path(&self)->QString{
@@ -1631,7 +1662,7 @@ impl qobject::LibraryController {
         if offset<0{return}
         match rockdock::catalog::artist_detail_scoped(&path,&artist.to_string(),offset as usize,500,true){
             Ok(report)=>self.as_mut().set_artist_detail(q(&report.to_string())),
-            Err(reason)=>{self.as_mut().set_artist_detail(q(""));self.as_mut().set_status(q(&reason));}
+            Err(reason)=>{self.as_mut().set_artist_detail(q(""));self.as_mut().set_local_status(q(&reason));}
         }
     }
     pub fn browse_media(mut self: Pin<&mut Self>, kind: &QString, title: &QString) {
@@ -1762,7 +1793,7 @@ impl qobject::LibraryController {
         if offset<0||r.path.as_ref()!=Some(&scope.path){return q("{}")}
         match rockdock::catalog::sorted_tracks(&scope.path,scope.ordinal,scope.facet.as_ref().map(|(k,v,s)|(k.as_str(),v.as_str(),s.as_str())),scope.recent,&scope.filters,&scope.sort,scope.descending,scope.limit,offset as usize,&scope.query){
             Ok(v)=>q(&v.to_string()),
-            Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}
         }
     }
     pub fn remember_position(mut self:Pin<&mut Self>,track:&QString,pid:&QString,position:i32){
@@ -1780,7 +1811,7 @@ impl qobject::LibraryController {
         if !self.rust().settings.remember_playback||self.rust().path.as_ref()!=Some(&b.catalog){return q("{}")}
         match rockdock::catalog::playback_bookmark_row(&b.catalog,&b.track_id){
             Ok((row,id)) if id==b.identity=>q(&serde_json::json!({"row":row,"position":b.position_ms}).to_string()),
-            _=>{self.as_mut().set_status(q("La référence mémorisée a changé; reprise bloquée."));q("{}")}
+            _=>{self.as_mut().set_local_status(q("La référence mémorisée a changé; reprise bloquée."));q("{}")}
         }
     }
     pub fn clear_resume(mut self:Pin<&mut Self>){
@@ -1806,7 +1837,7 @@ impl qobject::LibraryController {
         })();
         match result{
             Ok((cycle,v))=>{self.as_mut().rust_mut().get_mut().shuffle_cycle=Some(cycle);q(&v.to_string())}
-            Err(e)=>{self.as_mut().set_status(q(&e));q(&serde_json::json!({"ok":false,"error":e}).to_string())}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));q(&serde_json::json!({"ok":false,"error":e}).to_string())}
         }
     }
     pub fn take_shuffle(mut self:Pin<&mut Self>,repeat_all:bool)->QString{
@@ -1821,7 +1852,7 @@ impl qobject::LibraryController {
             let row=rows.remove(0);
             Ok(serde_json::json!({"ok":true,"row":row,"preview":rows,"remaining":cycle.remaining()}))
         })();
-        match result{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q(&serde_json::json!({"ok":false,"error":e}).to_string())}}
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q(&serde_json::json!({"ok":false,"error":e}).to_string())}}
     }
     fn start(
         mut self: Pin<&mut Self>,
@@ -1833,7 +1864,7 @@ impl qobject::LibraryController {
             return;
         }
         self.as_mut().set_busy(true);
-        self.as_mut().set_status(q("Opération en cours…"));
+        self.as_mut().set_local_status(q("Opération en cours…"));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let rust = self.as_mut().rust_mut().get_mut();
@@ -1865,7 +1896,7 @@ impl qobject::LibraryController {
                 true
             }
             Err(e) => {
-                self.as_mut().set_status(q(&format!("Préférences non enregistrées : {e}"))); false
+                self.as_mut().set_format_status(q(&format!("Préférences non enregistrées : {e}")),crate::localization::status_template("Préférences non enregistrées : %1"),&[e.to_string()]); false
             },
         }
     }
@@ -1882,19 +1913,19 @@ impl qobject::LibraryController {
         self.as_mut().persist_settings(settings);
     }
     pub fn save_preferences(mut self:Pin<&mut Self>,copy:bool,parent:&QString,media_name:&QString,library_name:&QString,volume:f64,layout:&QString,remember:bool)->bool{
-        let Ok(layout)=serde_json::from_str::<rockdock::settings::TableLayout>(&layout.to_string())else{self.as_mut().set_status(q("Disposition invalide"));return false};
+        let Ok(layout)=serde_json::from_str::<rockdock::settings::TableLayout>(&layout.to_string())else{self.as_mut().set_local_status(q("Disposition invalide"));return false};
         if !volume.is_finite()||!(0.0..=1.0).contains(&volume){return false}
         let mut settings=self.rust().settings.clone();
         settings.copy_files=copy;settings.media_parent=local_path(parent);settings.media_name=media_name.to_string();
         settings.library_name=library_name.to_string();settings.volume=volume;settings.table_layout=layout;settings.remember_playback=remember;if !remember{settings.playback_bookmark=None;}
         if let Some(path)=self.rust().path.clone(){
-            if let Err(e)=settings.remember_catalog(path,settings.library_name.clone()){self.as_mut().set_status(q(&e));return false}
+            if let Err(e)=settings.remember_catalog(path,settings.library_name.clone()){self.as_mut().set_local_status(q(&e));return false}
         }
         self.as_mut().persist_settings(settings)
     }
     pub fn save_section_view(mut self:Pin<&mut Self>,section:&QString,view:&QString)->bool{
-        let section=section.to_string();let Ok(view)=serde_json::from_str::<rockdock::settings::SectionView>(&view.to_string())else{self.as_mut().set_status(q("Options d’affichage invalides"));return false};
-        if let Err(e)=view.validate(&section){self.as_mut().set_status(q(&e));return false}
+        let section=section.to_string();let Ok(view)=serde_json::from_str::<rockdock::settings::SectionView>(&view.to_string())else{self.as_mut().set_local_status(q("Options d’affichage invalides"));return false};
+        if let Err(e)=view.validate(&section){self.as_mut().set_local_status(q(&e));return false}
         let mut settings=self.rust().settings.clone();let previous=settings.section_views.get(&section).cloned().unwrap_or_default();
         if previous==view{return true}
         let refresh=section==self.media_category().to_string()&&self.rust().ordinal.is_none()&&(previous.mode=="artwork-list"||view.mode=="artwork-list"||previous.sort!=view.sort||previous.group!=view.group||previous.descending!=view.descending);
@@ -1904,8 +1935,8 @@ impl qobject::LibraryController {
         true
     }
     pub fn save_table_layout(mut self:Pin<&mut Self>,layout:&QString){
-        let Ok(layout)=serde_json::from_str::<rockdock::settings::TableLayout>(&layout.to_string())else{self.as_mut().set_status(q("Disposition de colonnes invalide"));return};
-        if let Err(e)=layout.validate(){self.as_mut().set_status(q(&e));return}
+        let Ok(layout)=serde_json::from_str::<rockdock::settings::TableLayout>(&layout.to_string())else{self.as_mut().set_local_status(q("Disposition de colonnes invalide"));return};
+        if let Err(e)=layout.validate(){self.as_mut().set_local_status(q(&e));return}
         let mut settings=self.rust().settings.clone();let section=self.media_category().to_string();
         if self.rust().ordinal.is_none()&&rockdock::settings::SectionView::default().validate(&section).is_ok(){
             // Legacy All Media preferences retain their established global
@@ -1938,7 +1969,7 @@ impl qobject::LibraryController {
         options.media_parent = parent.clone();
         options.media_name = name.clone();
         if let Err(e) = options.validate() {
-            self.as_mut().set_status(q(&e));
+            self.as_mut().set_local_status(q(&e));
             return;
         }
         let media = parent.join(name);
@@ -1964,20 +1995,20 @@ impl qobject::LibraryController {
             )?;
             Ok(Outcome::Open(
                 catalog,
-                format!(
+                crate::localization::Message::formatted(format!(
                     "{} fichiers copiés et vérifiés · originaux conservés · {} MP3 récupérés · {} avertissements",
                     result.imported,
                     result.library["RockDock Metadata Recovery Count"].as_u64().unwrap_or(0),
                     result.warnings.len()
-                ),
+                ),crate::localization::status_template("%1 fichiers copiés et vérifiés · originaux conservés · %2 MP3 récupérés · %3 avertissements"),vec![result.imported.to_string(),result.library["RockDock Metadata Recovery Count"].as_u64().unwrap_or(0).to_string(),result.warnings.len().to_string()]),
             ))
         })
     }
     fn append_native_references(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,recursive:bool)->bool{
         if *self.busy()||!*self.native_editable(){return false}
         let Some(index)=self.rust().path.clone()else{return false};
-        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
-        if !ctx.rules.is_empty(){self.as_mut().set_status(q("Ajout ITL indisponible avec un mappage de chemins actif. Ouvrez la bibliothèque Wapititune locale éditable sans mappage."));return false}
+        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
+        if !ctx.rules.is_empty(){self.as_mut().set_local_status(q("Ajout ITL indisponible avec un mappage de chemins actif. Ouvrez la bibliothèque Wapititune locale éditable sans mappage."));return false}
         self.as_mut().set_append_report(q(""));self.as_mut().set_native_media_review(q(""));
         self.start(move|cancel,tx|{
             let report=rockdock::itl_constructor::append_native_references(&ctx.source,&ctx.sha,&paths,recursive,&cancel,|a,b|{if a%16==0||a==b{let _=tx.send(Event::Progress(a,b));}})?;
@@ -1994,11 +2025,11 @@ impl qobject::LibraryController {
     fn append_native_managed(mut self:Pin<&mut Self>,paths:Vec<PathBuf>,recursive:bool,parent:&QString,name:&QString){
         if *self.busy()||!*self.native_editable(){return}
         let Some(index)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
-        if !ctx.rules.is_empty(){self.as_mut().set_status(q("Copier/organiser indisponible avec un mappage de chemins actif."));return}
+        let ctx=match native_context(&index){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
+        if !ctx.rules.is_empty(){self.as_mut().set_local_status(q("Copier/organiser indisponible avec un mappage de chemins actif."));return}
         let mut options=self.rust().settings.clone();
         options.copy_files=true;options.media_parent=local_path(parent);options.media_name=name.to_string();
-        if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return}
+        if let Err(e)=options.validate(){self.as_mut().set_local_status(q(&e));return}
         let media=options.media_parent.join(options.media_name);
         self.as_mut().set_append_report(q(""));self.as_mut().set_native_media_review(q(""));
         self.start(move|cancel,tx|{
@@ -2017,7 +2048,7 @@ impl qobject::LibraryController {
         let Some(dest)=self.rust().path.clone()else{return};
         let mut options=self.rust().settings.clone();
         options.copy_files=true;options.media_parent=local_path(parent);options.media_name=name.to_string();
-        if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return}
+        if let Err(e)=options.validate(){self.as_mut().set_local_status(q(&e));return}
         let media=options.media_parent.join(options.media_name);
         self.as_mut().set_append_report(q(""));
         self.start(move |cancel,tx|{
@@ -2037,7 +2068,7 @@ impl qobject::LibraryController {
     }
     pub fn append_managed_files(mut self:Pin<&mut Self>,sources:&QString,parent:&QString,name:&QString){
         if *self.direct_readonly()&&!*self.native_editable(){return}
-        let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
+        let Ok(raw)=serde_json::from_str::<Vec<String>>(&sources.to_string())else{self.as_mut().set_local_status(q("Sélection de fichiers invalide"));return};
         let paths=raw.iter().map(|v|local_path(&q(v))).collect();
         if *self.native_editable(){self.append_native_managed(paths,false,parent,name);return}
         self.append_managed(paths,false,parent,name)
@@ -2061,19 +2092,19 @@ impl qobject::LibraryController {
     }
     pub fn validate_native_managed_drop(mut self:Pin<&mut Self>,sources:&QString)->bool{
         if *self.busy()||!*self.native_editable()||self.rust().path.is_none(){return false}
-        match Self::checked_drop_paths(sources){Ok(_)=>true,Err(e)=>{self.as_mut().set_status(q(e));false}}
+        match Self::checked_drop_paths(sources){Ok(_)=>true,Err(e)=>{self.as_mut().set_local_status(q(e));false}}
     }
     pub fn append_dropped_paths(mut self:Pin<&mut Self>,sources:&QString)->bool{
         if *self.direct_readonly()&&!*self.native_editable(){return false}
         if *self.busy(){return false}
-        let Some(dest)=self.rust().path.clone()else{self.as_mut().set_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
-        let paths=match Self::checked_drop_paths(sources){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(e));return false}};
+        let Some(dest)=self.rust().path.clone()else{self.as_mut().set_local_status(q("Créez ou ouvrez une bibliothèque avant de déposer les fichiers."));return false};
+        let paths=match Self::checked_drop_paths(sources){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(e));return false}};
         let options=self.rust().settings.clone();
         // A single folder uses the established recursive scanner directly;
         // multiple folders and files are expanded once into one atomic batch.
         let single_folder=paths.len()==1&&paths[0].is_dir();
-        if *self.native_editable(){if options.copy_files{self.as_mut().set_status(q("Copier/organiser : confirmez explicitement les sources et le dossier média avant la copie ITL."));return false}return self.append_native_references(paths,single_folder)}
-        if options.copy_files{if let Err(e)=options.validate(){self.as_mut().set_status(q(&e));return false}}
+        if *self.native_editable(){if options.copy_files{self.as_mut().set_local_status(q("Copier/organiser : confirmez explicitement les sources et le dossier média avant la copie ITL."));return false}return self.append_native_references(paths,single_folder)}
+        if options.copy_files{if let Err(e)=options.validate(){self.as_mut().set_local_status(q(&e));return false}}
         let media=options.media_parent.join(&options.media_name);
         self.as_mut().set_append_report(q(""));
         self.start(move|cancel,tx|{
@@ -2150,7 +2181,7 @@ impl qobject::LibraryController {
         if *self.busy(){return}
         let Some(dest)=self.rust().path.clone()else{return};
         let parsed=serde_json::from_str::<Vec<String>>(&sources.to_string());
-        let Ok(raw)=parsed else{self.as_mut().set_status(q("Sélection de fichiers invalide"));return};
+        let Ok(raw)=parsed else{self.as_mut().set_local_status(q("Sélection de fichiers invalide"));return};
         let paths=raw.iter().map(|v|local_path(&q(v))).collect::<Vec<_>>();
         if *self.native_editable(){self.append_native_references(paths,false);return}
         self.as_mut().set_append_report(q(""));
@@ -2180,14 +2211,14 @@ impl qobject::LibraryController {
             if !folder.is_dir(){return Err("Choisissez un dossier de bibliothèque".into())}
             let dest=rockdock::itl_constructor::create_empty_at(&folder.join("Wapititune Library.itl"))?;
             let result=rockdock::itl::direct_index(&dest,&rockdock::itl::direct_cache_home()?,&[],&cancel)?;
-            Ok(Outcome::OpenDirect(PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?),"Bibliothèque ITL créée · ajoutez votre musique".into()))
+            Ok(Outcome::OpenDirect(PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?),crate::localization::status_template("Bibliothèque ITL créée · ajoutez votre musique").into()))
         })
     }
     fn begin_import_preview(mut self:Pin<&mut Self>)->bool{
         if *self.busy(){return false}
         self.as_mut().clear_import_preview();
         self.as_mut().rust_mut().get_mut().preview_filter=("tracks".into(),String::new(),String::new(),0);
-        self.as_mut().set_import_preview_message(q("Lecture des métadonnées locales… aperçu non enregistré."));
+        self.as_mut().set_import_preview_ui(q("Lecture des métadonnées locales… aperçu non enregistré."));
         self.as_mut().set_import_preview_active(true);
         true
     }
@@ -2206,7 +2237,7 @@ impl qobject::LibraryController {
         let (kind,key,secondary,offset)=self.rust().preview_filter.clone();
         match index.page(&kind,&key,&secondary,offset){
             Ok(page)=>self.as_mut().set_import_preview_rows(q(&page.to_string())),
-            Err(e)=>self.as_mut().set_import_preview_message(q(&format!("Aperçu momentanément indisponible : {e}"))),
+            Err(e)=>self.as_mut().set_import_preview_format(q(&format!("Aperçu momentanément indisponible : {e}")),crate::localization::status_template("Aperçu momentanément indisponible : %1"),&[e.to_string()]),
         }
     }
     pub fn preview_import_page(mut self:Pin<&mut Self>,kind:&QString,key:&QString,secondary:&QString,offset:i32){
@@ -2225,7 +2256,7 @@ impl qobject::LibraryController {
         if !*self.import_preview_active(){return q("")}
         let Some(index)=self.rust().preview_index.clone()else{return q("")};
         match index.media_uri(&id.to_string()){
-            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_import_preview_message(q(&e));q("")}
+            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_import_preview_ui(q(&e));q("")}
         }
     }
     pub fn preview_import_artwork(mut self:Pin<&mut Self>,id:&QString){
@@ -2295,7 +2326,7 @@ impl qobject::LibraryController {
             return
         }
         let (ctx,source,media)=match self.first_managed_context(source,dest,parent,name){
-            Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}
+            Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}
         };
         let preference=remember.then(||(true,local_path(parent),name.to_string()));
         if !self.as_mut().begin_import_preview(){return}
@@ -2306,11 +2337,11 @@ impl qobject::LibraryController {
                 if a%16==0||a==b{if phase=="copy"{let _=tx.send(Event::CopyProgress(a,b));}else{let _=tx.send(Event::Progress(a,b));}}
             },|row|preview.observe(row))?;
             report["initial_import"]=serde_json::json!(true);
-            if report["no_op"]==true{return Ok(Outcome::FirstImportNoOp(report,"Aucun média compatible ajouté · bibliothèque et préférences intactes".into()))}
+            if report["no_op"]==true{return Ok(Outcome::FirstImportNoOp(report,crate::localization::status_template("Aucun média compatible ajouté · bibliothèque et préférences intactes").into()))}
             let _=tx.send(Event::ImportPublished);
             let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&ctx.source,&cache,&[],&AtomicBool::new(false)))
                 .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
-            let message=format!("{} morceaux copiés et vérifiés · {} élément(s) ignoré(s) · {} avertissement(s) · originaux conservés · ITL sauvegardé",report["added"],report["ignored_entries"],report["warning_count"]);
+            let message=crate::localization::Message::formatted(format!("{} morceaux copiés et vérifiés · {} élément(s) ignoré(s) · {} avertissement(s) · originaux conservés · ITL sauvegardé",report["added"],report["ignored_entries"],report["warning_count"]),crate::localization::status_template("%1 morceaux copiés et vérifiés · %2 élément(s) ignoré(s) · %3 avertissement(s) · originaux conservés · ITL sauvegardé"),vec![report["added"].to_string(),report["ignored_entries"].to_string(),report["warning_count"].to_string()]);
             let warnings=(report["warning_count"].as_u64().unwrap_or(0)>0).then_some(report);
             Ok(Outcome::FirstImportCommitted(path,message,preference,warnings))
         })
@@ -2336,9 +2367,9 @@ impl qobject::LibraryController {
             let _=tx.send(Event::ImportPublished);
             let path=rockdock::itl::direct_cache_home().and_then(|cache|rockdock::itl::direct_index(&dest,&cache,&[],&AtomicBool::new(false)))
                 .and_then(|r|r["catalog"].as_str().map(PathBuf::from).ok_or("Index introuvable".into()));
-            let mode=if report["native_editable"]==true{"édition ITL native expérimentale".to_owned()}else{format!("lecture seule · {}",report["native_edit_warning"].as_str().unwrap_or("propriété non vérifiée"))};
+            let mode=if report["native_editable"]==true{crate::localization::status_template("édition ITL native expérimentale").to_owned()}else{format!("lecture seule · {}",report["native_edit_warning"].as_str().unwrap_or("propriété non vérifiée"))};
             let warning_report=(report["scan"]["warning_count"].as_u64().unwrap_or(0)>0).then(||serde_json::json!({"mode":"native-reference","added":report["scan"]["imported"],"ignored_entries":report["scan"]["ignored"],"other_unscanned_files":report["scan"]["other_unscanned_files"],"warning_count":report["scan"]["warning_count"],"warnings":report["scan"]["warnings"],"omitted_metadata_fields":report["scan"]["omitted_metadata_fields"],"initial_import":true}));
-            Ok(Outcome::FirstImportCommitted(path,format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"]),preference,warning_report))
+            Ok(Outcome::FirstImportCommitted(path,crate::localization::Message::formatted(format!("ITL expérimental créé · {} morceaux · {} ignorés · {} avertissements · métadonnées non représentées : {} · {mode} · médias référencés",report["scan"]["imported"],report["scan"]["ignored"],report["scan"]["warning_count"],report["scan"]["omitted_metadata_fields"]),crate::localization::status_template("ITL expérimental créé · %1 morceaux · %2 ignorés · %3 avertissements · métadonnées non représentées : %4 · %5 · médias référencés"),vec![report["scan"]["imported"].to_string(),report["scan"]["ignored"].to_string(),report["scan"]["warning_count"].to_string(),report["scan"]["omitted_metadata_fields"].to_string(),mode.clone()]).localized_terms(&[4]),preference,warning_report))
         })
     }
     pub fn import_folder(mut self: Pin<&mut Self>, source: &QString, dest: &QString) {
@@ -2353,18 +2384,18 @@ impl qobject::LibraryController {
                 }
             },|row|preview.observe(row))?;
             if cancel.load(Ordering::Relaxed) {
-                return Err("Import annulé : aucun fichier créé".into());
+                return Err(crate::localization::status_template("Import annulé : aucun fichier créé").into());
             }
             rockdock::catalog::build_catalog_cancellable(&result.library, &dest, &cancel)?;
             Ok(Outcome::Open(
                 dest,
-                format!(
+                crate::localization::Message::formatted(format!(
                     "{} morceaux importés · {} ignorés · {} MP3 récupérés · {} avertissements",
                     result.imported,
                     result.ignored,
                     result.library["RockDock Metadata Recovery Count"].as_u64().unwrap_or(0),
                     result.warnings.len()
-                ),
+                ),crate::localization::status_template("%1 morceaux importés · %2 ignorés · %3 MP3 récupérés · %4 avertissements"),vec![result.imported.to_string(),result.ignored.to_string(),result.library["RockDock Metadata Recovery Count"].as_u64().unwrap_or(0).to_string(),result.warnings.len().to_string()]),
             ))
         });
     }
@@ -2378,7 +2409,7 @@ impl qobject::LibraryController {
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
         self.as_mut().set_location_report(q(""));self.as_mut().set_location_result(q(""));
-        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
+        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_format_status(q(&format!("Règle d’association invalide : {e}")),crate::localization::status_template("Règle d’association invalide : %1"),&[e.to_string()]);return}};
         let direct=*self.direct_readonly();
         let historical=direct&&!*self.native_editable();
         self.start(move|cancel,tx|{
@@ -2392,7 +2423,7 @@ impl qobject::LibraryController {
     pub fn apply_locations(mut self:Pin<&mut Self>,rules:&QString,token:&QString,replace_existing:bool){
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
+        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_format_status(q(&format!("Règle d’association invalide : {e}")),crate::localization::status_template("Règle d’association invalide : %1"),&[e.to_string()]);return}};
         let token=token.to_string();
         let direct=*self.direct_readonly();
         if direct&&*self.native_editable(){return}
@@ -2401,7 +2432,7 @@ impl qobject::LibraryController {
             if direct{
                 let cache=rockdock::itl::direct_cache_home()?;
                 let r=rockdock::itl::historical_mapping_open(&path,&cache,&rules,&token,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
-                return Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),format!("ITL historique lecture seule · {} chemins associés · original intact, aucun média lu",r["mapped"])))
+                return Ok(Outcome::OpenDirect(PathBuf::from(r["catalog"].as_str().ok_or("Index ITL introuvable")?),crate::localization::Message::formatted(format!("ITL historique lecture seule · {} chemins associés · original intact, aucun média lu",r["mapped"]),crate::localization::status_template("ITL historique lecture seule · %1 chemins associés · original intact, aucun média lu"),vec![r["mapped"].to_string()])))
             }
             let report=rockdock::catalog::apply_location_mapping(&path,&rules,&token,replace_existing,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
             Ok(Outcome::LocationsMapped(path,report))
@@ -2410,17 +2441,17 @@ impl qobject::LibraryController {
     pub fn export_location_report(mut self:Pin<&mut Self>,rules:&QString,token:&QString,destination:&QString){
         if *self.busy(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règle d’association invalide : {e}")));return}};
+        let rules=match Self::location_rules(rules){Ok(v)=>v,Err(e)=>{self.as_mut().set_format_status(q(&format!("Règle d’association invalide : {e}")),crate::localization::status_template("Règle d’association invalide : %1"),&[e.to_string()]);return}};
         let (token,dest)=(token.to_string(),local_path(destination));
         self.start(move|cancel,tx|{
             let count=rockdock::catalog::export_location_report(&path,&rules,&token,&dest,&cancel,|a,b|{let _=tx.send(Event::LocationProgress(a,b));})?;
-            Ok(Outcome::Done(format!("Rapport local de {count} références exporté · aucun média lu.")))
+            Ok(Outcome::Done(crate::localization::Message::formatted(format!("Rapport local de {count} références exporté · aucun média lu."),crate::localization::status_template("Rapport local de %1 références exporté · aucun média lu."),vec![count.to_string()])))
         })
     }
     pub fn clear_triage(mut self:Pin<&mut Self>){self.as_mut().rust_mut().get_mut().triage_report=None;self.as_mut().set_triage_summary(q(""));}
     pub fn review_triage(mut self:Pin<&mut Self>,mode:&QString){
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
-        let mode=match rockdock::triage::Mode::parse(&mode.to_string()){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let mode=match rockdock::triage::Mode::parse(&mode.to_string()){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         self.as_mut().clear_triage();self.start(move|cancel,tx|{
             let report=rockdock::triage::review(&path,mode,&cancel,|done,total|{let _=tx.send(Event::TriageProgress(done,total));})?;
             Ok(Outcome::TriageReport(path,report))
@@ -2429,18 +2460,18 @@ impl qobject::LibraryController {
     pub fn triage_page(mut self:Pin<&mut Self>,category:&QString,offset:i32,query:&QString)->QString{
         if offset<0{return q("{}")}
         let Some(report)=self.rust().triage_report.as_ref()else{return q("{}")};
-        match report.page_filtered(&category.to_string(),offset as usize,PAGE,&query.to_string()){Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}}
+        match report.page_filtered(&category.to_string(),offset as usize,PAGE,&query.to_string()){Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}}
     }
     pub fn export_triage(self:Pin<&mut Self>,destination:&QString){
         if *self.busy(){return}let Some(report)=self.rust().triage_report.clone()else{return};let dest=local_path(destination);
-        self.start(move|cancel,_|{report.write_new(&dest,&cancel)?;Ok(Outcome::Done("Rapport privé créé · catalogue et fichiers intacts.".into()))})
+        self.start(move|cancel,_|{report.write_new(&dest,&cancel)?;Ok(Outcome::Done(crate::localization::status_template("Rapport privé créé · catalogue et fichiers intacts.").into()))})
     }
     fn refresh_removal_undo(mut self:Pin<&mut Self>){
         let state=self.rust().path.as_ref().and_then(|path|rockdock::catalog::last_track_removal(path).ok().flatten()).map(|(id,n)|serde_json::json!({"batch":id.to_string(),"count":n})).unwrap_or(Value::Null);
         self.as_mut().set_removal_undo(q(&state.to_string()));
     }
     pub fn preview_track_removal(mut self:Pin<&mut Self>,ids:&QString){
-        if *self.direct_readonly(){self.as_mut().set_status(q("Le retrait de morceaux du catalogue ITL natif ou historique n’est pas disponible."));return}
+        if *self.direct_readonly(){self.as_mut().set_local_status(q("Le retrait de morceaux du catalogue ITL natif ou historique n’est pas disponible."));return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let ids=ids.to_string();self.as_mut().set_removal_preview(q(""));self.as_mut().set_removal_result(q(""));
         self.start(move|cancel,_|{
@@ -2449,7 +2480,7 @@ impl qobject::LibraryController {
         })
     }
     pub fn apply_track_removal(mut self:Pin<&mut Self>,ids:&QString,token:&QString){
-        if *self.direct_readonly(){self.as_mut().set_status(q("Retrait indisponible pour une bibliothèque ITL."));return}
+        if *self.direct_readonly(){self.as_mut().set_local_status(q("Retrait indisponible pour une bibliothèque ITL."));return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
         let (ids,token)=(ids.to_string(),token.to_string());self.as_mut().set_removal_result(q(""));self.as_mut().set_removal_preview(q(""));
         self.start(move|cancel,_|{
@@ -2460,7 +2491,7 @@ impl qobject::LibraryController {
     pub fn undo_track_removal(mut self:Pin<&mut Self>,batch:&QString){
         if *self.direct_readonly(){return}
         if *self.busy(){return}let Some(path)=self.rust().path.clone()else{return};
-        let Ok(batch)=batch.to_string().parse::<u64>()else{self.as_mut().set_status(q("Lot de retrait invalide"));return};
+        let Ok(batch)=batch.to_string().parse::<u64>()else{self.as_mut().set_local_status(q("Lot de retrait invalide"));return};
         self.as_mut().set_removal_result(q(""));self.start(move|cancel,_|{
             let n=rockdock::catalog::undo_track_removal_cancellable(&path,batch,&cancel)?;Ok(Outcome::RemovalChanged(path,n,true))
         })
@@ -2499,7 +2530,7 @@ impl qobject::LibraryController {
     pub fn media_directory(mut self:Pin<&mut Self>,track:&QString)->QString{
         let Some(path)=self.rust().path.as_ref()else{return q("")};
         match rockdock::catalog::local_media_directory_uri(path,&track.to_string()){
-            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_local_status(q(&e));q("")}
         }
     }
     pub fn reveal_media(mut self:Pin<&mut Self>,track:&QString)->bool{
@@ -2507,17 +2538,17 @@ impl qobject::LibraryController {
         match rockdock::catalog::local_media_reveal_uris(path,&track.to_string()){
             Ok((uri,directory))=>{
                 if qobject::reveal_local_file(&q(&uri),&q(&directory)){
-                    self.as_mut().set_status(q("Demande d’affichage du morceau local dans l’explorateur."));true
-                }else{self.as_mut().set_status(q("Impossible d’ouvrir l’explorateur local."));false}
+                    self.as_mut().set_local_status(q("Demande d’affichage du morceau local dans l’explorateur."));true
+                }else{self.as_mut().set_local_status(q("Impossible d’ouvrir l’explorateur local."));false}
             }
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn native_menu_host(&self)->bool{qobject::native_menu_host_available()}
     pub fn native_menu_exported(&self)->bool{qobject::native_menu_exported()}
     pub fn copy_location_text(mut self:Pin<&mut Self>,text:&QString)->bool{
-        if qobject::copy_location_text(text){self.as_mut().set_status(q("Chemin copié dans le presse-papiers local."));true}
-        else{self.as_mut().set_status(q("Impossible de copier ce chemin."));false}
+        if qobject::copy_location_text(text){self.as_mut().set_local_status(q("Chemin copié dans le presse-papiers local."));true}
+        else{self.as_mut().set_local_status(q("Impossible de copier ce chemin."));false}
     }
     pub fn smoke_clipboard_text(&self)->QString{
         if self.smoke_capture().to_string().is_empty(){q("")}else{qobject::test_offscreen_clipboard_text()}
@@ -2547,7 +2578,7 @@ impl qobject::LibraryController {
                 }
             };
             let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable")?);
-            Ok(Outcome::OpenDirect(path,format!("ITL direct · {} · {} · {} chemins associés · aucun média analysé",if result["native_editable"]==true{"copie d’essai éditable"}else{"lecture seule"},if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"])))
+            Ok(Outcome::OpenDirect(path,crate::localization::Message::formatted(format!("ITL direct · {} · {} · {} chemins associés · aucun média analysé",if result["native_editable"]==true{"copie d’essai éditable"}else{"lecture seule"},if result["cache_hit"]==true{"index réutilisé"}else{"index créé"},result["mapped"]),crate::localization::status_template("ITL direct · %1 · %2 · %3 chemins associés · aucun média analysé"),vec![if result["native_editable"]==true{crate::localization::status_template("copie d’essai éditable").into()}else{crate::localization::status_template("lecture seule").into()},if result["cache_hit"]==true{crate::localization::status_template("index réutilisé").into()}else{crate::localization::status_template("index créé").into()},result["mapped"].to_string()]).localized_terms(&[0,1])))
         })
     }
     pub fn import_itl(
@@ -2568,7 +2599,7 @@ impl qobject::LibraryController {
             };
             if cancel.load(Ordering::Relaxed){return Err("Import annulé".into())}
             rockdock::catalog::build_catalog_cancellable(&lib,&dest,&cancel)?;
-            Ok(Outcome::Open(dest,format!("ITL expérimental · {mapped} chemins associés · copie source intacte · fidélité non certifiée")))
+            Ok(Outcome::Open(dest,crate::localization::Message::formatted(format!("ITL expérimental · {mapped} chemins associés · copie source intacte · fidélité non certifiée"),crate::localization::status_template("ITL expérimental · %1 chemins associés · copie source intacte · fidélité non certifiée"),vec![mapped.to_string()])))
         })
     }
     pub fn import_xml(self:Pin<&mut Self>,source:&QString,dest:&QString){
@@ -2581,9 +2612,9 @@ impl qobject::LibraryController {
             let mapped=if prefix.trim().is_empty()&&root.as_os_str().is_empty(){0}
                 else if prefix.trim().is_empty()||root.as_os_str().is_empty(){return Err("Précisez le préfixe ancien et le dossier correspondant".into())}
                 else{let map=rockdock::media_map::PathMap::new(&prefix,&root)?;rockdock::media_map::apply(&mut library,&[map])?};
-            if cancel.load(Ordering::Relaxed){return Err("Import annulé : aucun fichier créé".into())}
+            if cancel.load(Ordering::Relaxed){return Err(crate::localization::status_template("Import annulé : aucun fichier créé").into())}
             rockdock::catalog::build_catalog_cancellable(&library,&dest,&cancel)?;
-            Ok(Outcome::Open(dest,format!("Catalogue XML importé · {mapped} chemins associés explicitement · source intacte")))
+            Ok(Outcome::Open(dest,crate::localization::Message::formatted(format!("Catalogue XML importé · {mapped} chemins associés explicitement · source intacte"),crate::localization::status_template("Catalogue XML importé · %1 chemins associés explicitement · source intacte"),vec![mapped.to_string()])))
         })
     }
     pub fn smoke_playlist_xml(&self)->QString{
@@ -2634,30 +2665,33 @@ impl qobject::LibraryController {
         let dest=local_path(dest);
         self.start(move |cancel,_|{
             let lib=rockdock::catalog::export_playlist(&path,ordinal)?;
-            if cancel.load(Ordering::Relaxed){return Err("Export annulé".into())}
+            if cancel.load(Ordering::Relaxed){return Err(crate::localization::status_template("Export annulé").into())}
             rockdock::export::write_xml_new(&lib,&dest)?;
             let warning=if rockdock::catalog::smart_xml_export_count(&lib)>0{
-                " Liste intelligente/Genius : membres enregistrés et données de règles disponibles conservés ; recalcul ou réimportation dans iTunes non validés."
+                crate::localization::status_template(" Liste intelligente/Genius : membres enregistrés et données de règles disponibles conservés ; recalcul ou réimportation dans iTunes non validés.")
             }else{""};
-            Ok(Outcome::Done(format!("Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.{warning}")))
+            Ok(Outcome::Done(crate::localization::Message::formatted(format!("Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.{warning}"),crate::localization::status_template("Liste XML exportée, sources intactes. iTunes peut créer une nouvelle liste de même nom.%1"),vec![warning.to_string()]).localized_terms(&[0])))
         })
     }
     pub fn export_xml(mut self: Pin<&mut Self>, dest: &QString) {
         let Some(path) = self.rust().path.clone() else {
             self.as_mut()
-                .set_status(q("Ouvrez un catalogue avant d’exporter."));
+                .set_local_status(q("Ouvrez un catalogue avant d’exporter."));
             return;
         };
         let dest = local_path(dest);
         self.start(move |cancel, _| {
             let lib = rockdock::catalog::export_library(&path)?;
             if cancel.load(Ordering::Relaxed) {
-                return Err("Export annulé".into());
+                return Err(crate::localization::status_template("Export annulé").into());
             }
             rockdock::export::write_xml_new(&lib, &dest)?;
             let smart=rockdock::catalog::smart_xml_export_count(&lib);
-            let warning=if smart>0{format!(" · {smart} liste(s) intelligente(s)/Genius : instantané des membres et données de règles disponibles ; recalcul/réimportation iTunes non validés.")}else{String::new()};
-            Ok(Outcome::Done(format!("Export XML créé · ce n’est pas un fichier ITL binaire.{warning}")))
+            let mut message:crate::localization::Message=crate::localization::status_template("Export XML créé · ce n’est pas un fichier ITL binaire.").into();
+            if smart>0{
+                message.append(&format!(" · {smart} liste(s) intelligente(s)/Genius : instantané des membres et données de règles disponibles ; recalcul/réimportation iTunes non validés."),crate::localization::status_template(" · %1 liste(s) intelligente(s)/Genius : instantané des membres et données de règles disponibles ; recalcul/réimportation iTunes non validés."),vec![smart.to_string()]);
+            }
+            Ok(Outcome::Done(message))
         });
     }
     pub fn smoke_ios_db(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_IOS_DB").unwrap_or_default())}
@@ -2690,7 +2724,7 @@ impl qobject::LibraryController {
     pub fn review_owned_ios_snapshot(mut self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,name:&QString){
         if *self.busy()||!*self.native_editable(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         self.as_mut().set_ios_review_report(q(""));
         let (source,wal,playlist,name)=(local_path(source),local_path(wal),playlist.to_string(),name.to_string());
         self.start(move |_,_|{
@@ -2702,7 +2736,7 @@ impl qobject::LibraryController {
     pub fn import_reviewed_owned_ios(mut self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool){
         if *self.busy()||!*self.native_editable(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let (source,wal,playlist,token,name)=(local_path(source),local_path(wal),playlist.to_string(),token.to_string(),name.to_string());
         self.start(move |cancel,_|{
             let mode=if !wal.as_os_str().is_empty(){rockdock::ios_snapshot::SnapshotMode::WithWal(&wal)}
@@ -2715,7 +2749,7 @@ impl qobject::LibraryController {
             let result=rockdock::itl::direct_index(&ctx.source,&cache,&ctx.rules,&AtomicBool::new(false))
                 .map_err(|e|format!("ITL enregistré et sauvegarde conservée; rouvrez la bibliothèque pour reconstruire l’index : {e}"))?;
             let path=PathBuf::from(result["catalog"].as_str().ok_or("Index ITL introuvable après import")?);
-            Ok(Outcome::NativeEdited(path,"Liste Music importée dans la copie ITL · révision précédente sauvegardée · aucun appareil ni média modifié".into(),pid))
+            Ok(Outcome::NativeEdited(path,crate::localization::status_template("Liste Music importée dans la copie ITL · révision précédente sauvegardée · aucun appareil ni média modifié").into(),pid))
         })
     }
     pub fn import_reviewed_ios(self:Pin<&mut Self>,source:&QString,wal:&QString,checkpointed:bool,playlist:&QString,token:&QString,name:&QString,confirmed:bool){
@@ -2749,7 +2783,7 @@ impl qobject::LibraryController {
     }
     pub fn append_tracks(mut self:Pin<&mut Self>,ordinal:i32,ids:&QString){
         if *self.native_editable(){
-            let Ok(ord)=usize::try_from(ordinal)else{return};let ids:Vec<String>=match serde_json::from_str(&ids.to_string()){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e.to_string()));return}};
+            let Ok(ord)=usize::try_from(ordinal)else{return};let ids:Vec<String>=match serde_json::from_str(&ids.to_string()){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e.to_string()));return}};
             self.submit_native_playlist_action(ord,rockdock::catalog::PlaylistEdit::AppendMany(ids),true);return
         }
 
@@ -2759,8 +2793,8 @@ impl qobject::LibraryController {
         let result=(||{let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|e|e.to_string())?;
             let count=ids.len();rockdock::catalog::edit_playlist(&path,id,rockdock::catalog::PlaylistEdit::AppendMany(ids))?;Ok::<usize,String>(count)})();
         match result{
-            Ok(n)=>{self.as_mut().update_playlist_ui(id,false);self.as_mut().set_status(q(&format!("{n} morceau(x) ajouté(s), sans recopier les fichiers")))}
-            Err(e)=>self.as_mut().set_status(q(&e))
+            Ok(n)=>{self.as_mut().update_playlist_ui(id,false);self.as_mut().set_format_status(q(&format!("{n} morceau(x) ajouté(s), sans recopier les fichiers")),crate::localization::status_template("%1 morceau(x) ajouté(s), sans recopier les fichiers"),&[n.to_string()])}
+            Err(e)=>self.as_mut().set_local_status(q(&e))
         }
     }
     pub fn request_thumbnail(self:Pin<&mut Self>,id:&QString){self.request_thumbnail_key(id.to_string())}
@@ -2834,7 +2868,7 @@ impl qobject::LibraryController {
         let result=serde_json::from_str::<rockdock::catalog::ColumnFilters>(&filter.to_string());
         match result{
             Ok(f)=>{let r=self.as_mut().rust_mut().get_mut();r.column_filter=f;r.offset=0;self.refresh()}
-            Err(e)=>self.as_mut().set_status(q(&e.to_string()))
+            Err(e)=>self.as_mut().set_local_status(q(&e.to_string()))
         }
     }
     pub fn column_groups(mut self:Pin<&mut Self>,dimension:&QString,filters:&QString,offset:i32)->QString{
@@ -2848,13 +2882,13 @@ impl qobject::LibraryController {
                 else{None}
             })};
             rockdock::catalog::column_groups_scoped(&path,&dimension.to_string(),&f,100,offset as usize,&r.query,scope)})();
-        match result{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}}
+        match result{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}}
     }
     pub fn sync_facets(mut self:Pin<&mut Self>,kind:&QString,query:&QString,offset:i32)->QString{
         let Some(path)=self.rust().path.clone()else{return q("{}")};
         if offset<0{return q("{}")}
         match rockdock::catalog::facets(&path,&kind.to_string(),100,offset as usize,&query.to_string()){
-            Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}
+            Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}
         }
     }
     pub fn preview_music(mut self:Pin<&mut Self>,selection:&QString){
@@ -2900,23 +2934,23 @@ impl qobject::LibraryController {
     pub fn tag_preview(mut self:Pin<&mut Self>,id:&QString)->QString{
         let Some(path)=self.rust().path.clone()else{return q("{}")};
         match rockdock::tags::preview(&path,&id.to_string()){
-            Ok(data)=>q(&data.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}
+            Ok(data)=>q(&data.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}
         }
     }
     pub fn export_tagged_copy(self:Pin<&mut Self>,id:&QString,dest:&QString,cover:bool){
         let Some(path)=self.rust().path.clone()else{return};
         let id=id.to_string();let dest=local_path(dest);
         self.start(move |cancel,_| {
-            if cancel.load(Ordering::Relaxed){return Err("Export annulé".into())}
+            if cancel.load(Ordering::Relaxed){return Err(crate::localization::status_template("Export annulé").into())}
             let report=rockdock::tags::export_copy_with_art(&path,&id,&dest,cover)?;
-            Ok(Outcome::Done(format!("Nouvelle copie étiquetée vérifiée · données audio et original intacts · {}",report["destination"].as_str().unwrap_or(""))))
+            Ok(Outcome::Done(crate::localization::Message::formatted(format!("Nouvelle copie étiquetée vérifiée · données audio et original intacts · {}",report["destination"].as_str().unwrap_or("")),crate::localization::status_template("Nouvelle copie étiquetée vérifiée · données audio et original intacts · %1"),vec![report["destination"].as_str().unwrap_or("").to_string()])))
         })
     }
     pub fn smoke_cover_path(&self)->QString{q(&std::env::var("ROCKDOCK_QT_TEST_COVER").unwrap_or_default())}
     pub fn cover_uri(mut self:Pin<&mut Self>,id:&QString)->QString{
         let Some(path)=self.rust().path.clone()else{return q("")};
         match rockdock::catalog::artwork_data_uri(&path,&id.to_string()){
-            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+            Ok(uri)=>q(&uri),Err(e)=>{self.as_mut().set_local_status(q(&e));q("")}
         }
     }
     pub fn file_text_eligible(&self,id:&QString)->bool{
@@ -2929,7 +2963,7 @@ impl qobject::LibraryController {
     fn file_text_error(mut self:Pin<&mut Self>,message:&str){
         self.as_mut().set_file_text_review(q(""));
         self.as_mut().set_file_text_result(q(&serde_json::json!({"error":message}).to_string()));
-        self.as_mut().set_status(q(message));
+        self.as_mut().set_local_status(q(message));
     }
     fn file_text_context(&self,id:&QString,expected_catalog:&QString,patch:&QString)->Result<(PathBuf,String,Value),String>{
         if *self.direct_readonly(){return Err("Balises physiques indisponibles pour les bibliothèques ITL.".into())}
@@ -2994,7 +3028,7 @@ impl qobject::LibraryController {
         let id=id.to_string();let image=local_path(source);let token=token.to_string();
         let review:Value=serde_json::from_str(&self.file_artwork_review().to_string()).unwrap_or_default();
         if review["catalog_review_path"].as_str().map(Path::new)!=Some(path.as_path())||review["track_id"].as_str()!=Some(id.as_str())||review["token"].as_str()!=Some(token.as_str())||review["new_cover"]["path"].as_str().map(Path::new)!=Some(image.as_path()){
-            self.as_mut().set_status(q("Aperçu périmé; aucun fichier modifié."));return
+            self.as_mut().set_local_status(q("Aperçu périmé; aucun fichier modifié."));return
         }
         self.as_mut().set_file_artwork_review(q(""));self.as_mut().set_file_artwork_result(q(""));
         self.start(move|cancel,_|{
@@ -3015,60 +3049,60 @@ impl qobject::LibraryController {
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::set_artwork(&path,&id.to_string(),&local_path(source)){
-            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette locale ajoutée. Médias intacts."));true},
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette locale ajoutée. Médias intacts."));true},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn restore_cover_default(mut self:Pin<&mut Self>,id:&QString)->bool{
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::restore_artwork_default(&path,&id.to_string()){
-            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette d’origine ou de dossier rétablie. Fichiers intacts."));true},
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette d’origine ou de dossier rétablie. Fichiers intacts."));true},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
-    pub fn refresh_artwork(mut self:Pin<&mut Self>){self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochettes locales visibles actualisées, sans scan complet."));}
+    pub fn refresh_artwork(mut self:Pin<&mut Self>){self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochettes locales visibles actualisées, sans scan complet."));}
     pub fn remove_cover(mut self:Pin<&mut Self>,id:&QString)->bool{
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::remove_artwork(&path,&id.to_string()){
-            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_status(q("Pochette masquée dans Wapititune. Média intact."));true},
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette masquée dans Wapititune. Média intact."));true},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn export_cover(mut self:Pin<&mut Self>,id:&QString,dest:&QString)->bool{
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::export_artwork(&path,&id.to_string(),&local_path(dest)){
-            Ok(())=>{self.as_mut().set_status(q("Pochette exportée sans écrasement."));true},
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(())=>{self.as_mut().set_local_status(q("Pochette exportée sans écrasement."));true},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn track_info(mut self: Pin<&mut Self>,id:&QString)->QString{
         let Some(path)=self.rust().path.clone() else{return q("{}")};
         match rockdock::catalog::track_metadata(&path,&id.to_string()) {
             Ok(raw)=>q(&raw.to_string()),
-            Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}
         }
     }
     pub fn metadata_summary(mut self:Pin<&mut Self>,ids:&QString)->QString{
         let Some(path)=self.rust().path.clone()else{return q("{}")};
         let r=(||{let ids:Vec<String>=serde_json::from_str(&ids.to_string()).map_err(|e|e.to_string())?;rockdock::catalog::metadata_batch_summary(&path,&ids)})();
-        match r{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_status(q(&e));q("{}")}}
+        match r{Ok(v)=>q(&v.to_string()),Err(e)=>{self.as_mut().set_local_status(q(&e));q("{}")}}
     }
     pub fn undo_track_batch(mut self:Pin<&mut Self>,ids:&QString)->bool{
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let r=(||{let ids:Vec<String>=serde_json::from_str(&ids.to_string()).map_err(|e|e.to_string())?;rockdock::catalog::undo_track_metadata_batch(&path,&ids)})();
-        match r{Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q(&format!("Modification groupée annulée : {n} morceau(x).")));true},Err(e)=>{self.as_mut().set_status(q(&e));false}}
+        match r{Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_format_status(q(&format!("Modification groupée annulée : {n} morceau(x).")),crate::localization::status_template("Modification groupée annulée : %1 morceau(x)."),&[n.to_string()]);true},Err(e)=>{self.as_mut().set_local_status(q(&e));false}}
     }
     pub fn edit_track_info(mut self: Pin<&mut Self>,ids:&QString,patch:&QString)->bool{
         if *self.native_editable(){
             let r=(||{let ids=serde_json::from_str::<Vec<String>>(&ids.to_string()).map_err(|e|e.to_string())?;let patch:Value=serde_json::from_str(&patch.to_string()).map_err(|e|e.to_string())?;
                 Ok::<_,String>(rockdock::itl_constructor::NativeEdit::TrackMetadata{ids:native_track_ids(ids)?,patch})})();
-            return match r{Ok(edit)=>self.submit_native(edit,false),Err(e)=>{self.as_mut().set_status(q(&e));false}}
+            return match r{Ok(edit)=>self.submit_native(edit,false),Err(e)=>{self.as_mut().set_local_status(q(&e));false}}
         }
 
-        if *self.direct_readonly(){self.as_mut().set_status(q("ITL direct : consultation en lecture seule."));return false}
+        if *self.direct_readonly(){self.as_mut().set_local_status(q("ITL direct : consultation en lecture seule."));return false}
         let Some(path)=self.rust().path.clone() else{return false};
         let r=(||{
             let ids:Vec<String>=serde_json::from_str(&ids.to_string()).map_err(|e|e.to_string())?;
@@ -3076,16 +3110,16 @@ impl qobject::LibraryController {
             rockdock::catalog::edit_track_metadata(&path,&ids,&patch)
         })();
         match r{
-            Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q(&format!("{n} morceau(x) modifié(s) dans la bibliothèque. Fichiers audio intacts.")));true}
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(n)=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_format_status(q(&format!("{n} morceau(x) modifié(s) dans la bibliothèque. Fichiers audio intacts.")),crate::localization::status_template("%1 morceau(x) modifié(s) dans la bibliothèque. Fichiers audio intacts."),&[n.to_string()]);true}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn undo_track_info(mut self: Pin<&mut Self>,id:&QString)->bool{
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone() else{return false};
         match rockdock::catalog::undo_track_metadata(&path,&id.to_string()){
-            Ok(())=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_status(q("Dernière modification locale annulée."));true}
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(())=>{self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().set_local_status(q("Dernière modification locale annulée."));true}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn run_lab(self:Pin<&mut Self>){
@@ -3094,7 +3128,7 @@ impl qobject::LibraryController {
     pub fn run_lab_profile(mut self:Pin<&mut Self>,target:&QString,capacity:i32,fault:&QString){
         if *self.busy(){return}
         let target=target.to_string();let fault=fault.to_string();
-        let Ok(capacity)=u64::try_from(capacity)else{self.as_mut().set_status(q("Capacité fictive invalide."));return};
+        let Ok(capacity)=u64::try_from(capacity)else{self.as_mut().set_local_status(q("Capacité fictive invalide."));return};
         self.as_mut().set_lab_report(q(""));
         self.start(move |_,_| {
             use std::os::unix::fs::DirBuilderExt;
@@ -3160,14 +3194,14 @@ impl qobject::LibraryController {
                     else{self.as_mut().refresh()}
                 }else{if self.rust().ordinal==Some(edited){self.as_mut().request_playlist_summary()}self.as_mut().refresh()}
             },
-            Err(e)=>self.as_mut().set_status(q(&e))
+            Err(e)=>self.as_mut().set_local_status(q(&e))
         }
     }
     pub fn save_smart_playlist(mut self:Pin<&mut Self>,ordinal:i32,name:&QString,parent:&QString,rules:&QString)->bool{
         if *self.direct_readonly(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let parsed=match serde_json::from_str::<rockdock::catalog::SmartRules>(&rules.to_string()){
-            Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&format!("Règles invalides : {e}")));return false}
+            Ok(v)=>v,Err(e)=>{self.as_mut().set_format_status(q(&format!("Règles invalides : {e}")),crate::localization::status_template("Règles invalides : %1"),&[e.to_string()]);return false}
         };
         let result=if ordinal<0{
             rockdock::catalog::create_local_smart_playlist(&path,&name.to_string(),&parent.to_string(),parsed)
@@ -3176,16 +3210,16 @@ impl qobject::LibraryController {
             rockdock::catalog::edit_playlist(&path,id,rockdock::catalog::PlaylistEdit::UpdateSmartRules(parsed)).map(|_|id)
         };
         match result{
-            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste intelligente locale recalculée."));true},
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_local_status(q("Liste intelligente locale recalculée."));true},
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn preview_native_static_smart(mut self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString)->bool{
         if *self.busy()||!*self.native_editable(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
         self.as_mut().set_native_static_review(q(""));
-        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};let name=name.to_string();
+        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};let name=name.to_string();
         self.start(move|cancel,_|{
             if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé".into())}
             Ok(Outcome::NativeStaticSmartReview(rockdock::itl_constructor::preview_native_static_smart(&ctx.source,&ctx.sha,&name,&rule)?))
@@ -3194,8 +3228,8 @@ impl qobject::LibraryController {
     pub fn apply_native_static_smart(mut self:Pin<&mut Self>,name:&QString,field:&QString,value:&QString,token:&QString,confirmed:bool)->bool{
         if *self.busy()||!*self.native_editable()||!confirmed{return false}
         let Some(path)=self.rust().path.clone()else{return false};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
-        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
+        let rule=match static_smart_ui_rule(field,value){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
         let (name,token)=(name.to_string(),token.to_string());self.as_mut().set_native_static_review(q(""));
         self.start(move|cancel,_|{
             let report=rockdock::itl_constructor::apply_reviewed_native_static_smart(&ctx.source,&ctx.sha,&name,rule,&token,true,&cancel)?;
@@ -3214,16 +3248,16 @@ impl qobject::LibraryController {
         if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         match rockdock::catalog::create_local_folder(&path,&name.to_string(),&parent.to_string()){
-            Ok(id)=>{self.as_mut().update_playlist_ui(id,false);self.as_mut().set_status(q("Dossier local créé, aucun média déplacé."))},
-            Err(e)=>self.as_mut().set_status(q(&e))
+            Ok(id)=>{self.as_mut().update_playlist_ui(id,false);self.as_mut().set_local_status(q("Dossier local créé, aucun média déplacé."))},
+            Err(e)=>self.as_mut().set_local_status(q(&e))
         }
     }
     pub fn create_playlist_in_folder(mut self:Pin<&mut Self>,name:&QString,parent:&QString){
         if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
         match rockdock::catalog::create_local_playlist_in_folder(&path,&name.to_string(),&parent.to_string(),&[]){
-            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste locale créée dans le dossier."))},
-            Err(e)=>self.as_mut().set_status(q(&e))
+            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_local_status(q("Liste locale créée dans le dossier."))},
+            Err(e)=>self.as_mut().set_local_status(q(&e))
         }
     }
     // Native parent edits must bind the persistent ID rather than sidebar ordinal:
@@ -3232,7 +3266,7 @@ impl qobject::LibraryController {
     pub fn organize_native_playlist(mut self:Pin<&mut Self>,pid:&QString,previous_parent:&QString,previous_name:&QString,action:&QString,value:&QString){
         if *self.busy()||!*self.native_editable(){return}
         let Some(path)=self.rust().path.clone()else{return};
-        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};
+        let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};
         let (pid,old,name,action,value)=(pid.to_string(),previous_parent.to_string(),previous_name.to_string(),action.to_string(),value.to_string());
         self.start(move|cancel,_|{
             use rockdock::itl_constructor::NativeEdit as N;
@@ -3251,7 +3285,7 @@ impl qobject::LibraryController {
         });
     }
     pub fn edit_playlist_entry(mut self:Pin<&mut Self>,ordinal:i32,action:&QString,value:&QString){
-        if *self.native_editable(){let Ok(ord)=usize::try_from(ordinal)else{return};let edit=match action.to_string().as_str(){"rename"=>rockdock::catalog::PlaylistEdit::Rename(value.to_string()),"delete"=>rockdock::catalog::PlaylistEdit::Delete,_=>{self.as_mut().set_status(q("Action ITL non disponible."));return}};self.submit_native_playlist_action(ord,edit,true);return}
+        if *self.native_editable(){let Ok(ord)=usize::try_from(ordinal)else{return};let edit=match action.to_string().as_str(){"rename"=>rockdock::catalog::PlaylistEdit::Rename(value.to_string()),"delete"=>rockdock::catalog::PlaylistEdit::Delete,_=>{self.as_mut().set_local_status(q("Action ITL non disponible."));return}};self.submit_native_playlist_action(ord,edit,true);return}
 
         if *self.direct_readonly(){return}
         let Some(path)=self.rust().path.clone()else{return};
@@ -3260,12 +3294,12 @@ impl qobject::LibraryController {
             "rename"=>(rockdock::catalog::PlaylistEdit::Rename(value.to_string()),"Nom modifié localement."),
             "move"=>(rockdock::catalog::PlaylistEdit::MoveInto(value.to_string()),"Liste ou dossier réorganisé localement, fichiers intacts."),
             "delete"=>(rockdock::catalog::PlaylistEdit::Delete,"Entrée retirée du catalogue local; fichiers intacts."),
-            _=>{self.as_mut().set_status(q("Action de liste inconnue."));return}
+            _=>{self.as_mut().set_local_status(q("Action de liste inconnue."));return}
         };
         let select=self.rust().ordinal==Some(id);
         match rockdock::catalog::edit_playlist(&path,id,edit){
-            Ok(())=>{self.as_mut().update_playlist_ui(id,select);self.as_mut().set_status(q(message))},
-            Err(e)=>self.as_mut().set_status(q(&e))
+            Ok(())=>{self.as_mut().update_playlist_ui(id,select);self.as_mut().set_local_status(q(message))},
+            Err(e)=>self.as_mut().set_local_status(q(&e))
         }
     }
     pub fn display_local_path(&self,path:&QString)->QString{
@@ -3321,7 +3355,7 @@ impl qobject::LibraryController {
     }
     pub fn generate_recommendation_playlist(mut self:Pin<&mut Self>,seed:&QString){
         if *self.native_editable(){
-            let Some(path)=self.rust().path.clone()else{return};let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};let seed=seed.to_string();
+            let Some(path)=self.rust().path.clone()else{return};let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};let seed=seed.to_string();
             self.start(move|cancel,_|{
                 let report=rockdock::recommendations::preview(&path,&seed,false,&cancel)?;
                 if report.items.len()<2{return Err("Aucun autre morceau similaire local".into())}
@@ -3370,7 +3404,7 @@ impl qobject::LibraryController {
         self.as_mut().set_recording_candidates(q(""));
         let mock_mode=self.smoke_capture_mode().to_string()=="native-recommendation-mock";
         let mock=mock_mode&&valid_native_metadata_smoke(&path);
-        if mock_mode&&!mock{self.as_mut().set_status(q("Fixture native de recommandations invalide"));return}
+        if mock_mode&&!mock{self.as_mut().set_local_status(q("Fixture native de recommandations invalide"));return}
         self.as_mut().start(move |cancel,_|{
             let report=if let Some(id)=confirmed{
                 if mock{
@@ -3387,7 +3421,7 @@ impl qobject::LibraryController {
             if *self.busy(){return false}
             let Some((path,report))=self.rust().reviewed_recommendation.clone()else{return false};
             if self.rust().path.as_ref()!=Some(&path)||report.items.len()<2{return false}
-            let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+            let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
             let name=name.to_string();
             self.as_mut().rust_mut().get_mut().reviewed_recommendation=None;self.as_mut().set_recommendation_report(q(""));
             self.start(move|cancel,_|{
@@ -3399,15 +3433,15 @@ impl qobject::LibraryController {
         if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some((path,report))=self.rust().reviewed_recommendation.clone()else{return false};
-        if self.rust().path.as_ref()!=Some(&path){self.as_mut().set_status(q("Bibliothèque différente de l’aperçu."));return false}
+        if self.rust().path.as_ref()!=Some(&path){self.as_mut().set_local_status(q("Bibliothèque différente de l’aperçu."));return false}
         match rockdock::recommendations::create_playlist(&path,&report,&name.to_string()){
             Ok(id)=>{
                 self.as_mut().rust_mut().get_mut().reviewed_recommendation=None;
                 self.as_mut().set_recommendation_report(q(""));
                 self.as_mut().update_playlist_ui(id,true);
-                self.as_mut().set_status(q("Liste de recommandations locale créée · aucun fichier modifié."));true
+                self.as_mut().set_local_status(q("Liste de recommandations locale créée · aucun fichier modifié."));true
             }
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn search_recording_candidates(mut self:Pin<&mut Self>,seed:&QString){
@@ -3426,19 +3460,19 @@ impl qobject::LibraryController {
             if *self.busy(){return false}
             let Some(path)=self.rust().path.clone()else{return false};
             match rockdock::native_recording_ids::associate(&path,&seed.to_string(),&mbid.to_string()){
-                Ok(())=>{self.as_mut().set_status(q("Identifiant associé à cette piste dans le registre privé Wapititune; ITL et média intacts."));return true}
-                Err(e)=>{self.as_mut().set_status(q(&e));return false}
+                Ok(())=>{self.as_mut().set_local_status(q("Identifiant associé à cette piste dans le registre privé Wapititune; ITL et média intacts."));return true}
+                Err(e)=>{self.as_mut().set_local_status(q(&e));return false}
             }
         }
         if *self.direct_readonly(){return false}
         if *self.busy(){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         let Some(mbid)=rockdock::recommendations::mbid(&mbid.to_string())else{
-            self.as_mut().set_status(q("Identifiant MusicBrainz invalide."));return false;
+            self.as_mut().set_local_status(q("Identifiant MusicBrainz invalide."));return false;
         };
         match rockdock::catalog::edit_track_metadata(&path,&[seed.to_string()],&serde_json::json!({"MusicBrainz Recording ID":mbid})){
-            Ok(_)=>{self.as_mut().set_status(q("Identifiant enregistré dans le catalogue uniquement."));true}
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(_)=>{self.as_mut().set_local_status(q("Identifiant enregistré dans le catalogue uniquement."));true}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn ai_help_smoke_allowed(&self)->bool{
@@ -3519,7 +3553,7 @@ impl qobject::LibraryController {
                             let (name,ids)=scope.deferred_snapshot(path)?;
                             rockdock::pending_playlists::enqueue(&ctx.source,&bound.pid,path,&session,name,ids)
                         })();
-                        match queued{Ok(receipt)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_publish_queued(&session,receipt);}},Err(e)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}self.as_mut().set_status(q(&e));}}
+                        match queued{Ok(receipt)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_publish_queued(&session,receipt);}},Err(e)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}self.as_mut().set_local_status(q(&e));}}
                     }else if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_publish_review(&session,review,&ctx.sha)){self.as_mut().rust_mut().get_mut().remote_pending=Some(RemotePending{session,scope,ctx});}
                 },Err(_)=>{if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&session)}}}
             }
@@ -3721,8 +3755,8 @@ impl qobject::LibraryController {
         match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }
     pub fn ai_help_apply(mut self:Pin<&mut Self>,confirmed:bool)->bool{
-        if self.rust().siwc_direct&&!self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation ChatGPT expirée."));return false}
-        if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();self.as_mut().set_status(q("Autorisation locale expirée."));return false}
+        if self.rust().siwc_direct&&!self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();self.as_mut().set_local_status(q("Autorisation ChatGPT expirée."));return false}
+        if self.rust().ai_bridge.as_ref().is_some_and(|b|!b.active()){self.as_mut().ai_help_cancel();self.as_mut().set_local_status(q("Autorisation locale expirée."));return false}
         let rust=self.as_mut().rust_mut().get_mut();rust.ai_bridge=None;rust.ai_help_snapshot=None;rust.siwc_proposal_rx=None;rust.siwc_direct=false;rust.siwc_discover_rx=None;rust.siwc_catalogue_preview=None;let session=rust.ai_help_session.take();
         let result=(||{
             if !self.rust().settings.ai_help_opt_in||!self.rust().ai_help_enabled||*self.busy(){return Err("Aide IA désactivée ou bibliothèque occupée.".into())}
@@ -3730,33 +3764,33 @@ impl qobject::LibraryController {
             let path=self.rust().path.clone().ok_or("Bibliothèque absente.")?;
             session.ok_or("Aucune session active.")?.consume(&path,confirmed)
         })();
-        let (name,ids)=match result{Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+        let (name,ids)=match result{Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
         let catalog=self.catalog().clone();let ordinal=*self.selected_ordinal();let revision=self.playlist_revision().clone();
         self.create_selection_playlist(&q(&name),&q(&serde_json::to_string(&ids).unwrap_or_default()),&catalog,ordinal,&revision)
     }
 
     pub fn create_selection_playlist(mut self:Pin<&mut Self>,name:&QString,ids:&QString,expected_catalog:&QString,expected_ordinal:i32,expected_revision:&QString)->bool{
         if *self.busy(){return false}
-        if *self.direct_readonly()&&!*self.native_editable(){self.as_mut().set_status(q("Bibliothèque historique en lecture seule. Créez une copie ITL détenue par Wapititune."));return false}
+        if *self.direct_readonly()&&!*self.native_editable(){self.as_mut().set_local_status(q("Bibliothèque historique en lecture seule. Créez une copie ITL détenue par Wapititune."));return false}
         let Some(path)=self.rust().path.clone()else{return false};
         if path!=local_path(expected_catalog)||*self.selected_ordinal()!=expected_ordinal||self.playlist_revision().to_string()!=expected_revision.to_string(){
-            self.as_mut().set_status(q("La sélection ou la bibliothèque a changé. Recommencez depuis les morceaux visibles."));return false
+            self.as_mut().set_local_status(q("La sélection ou la bibliothèque a changé. Recommencez depuis les morceaux visibles."));return false
         }
         let name=name.to_string();let name=name.trim();
         if name.is_empty()||name.len()>512||name.chars().any(char::is_control){
-            self.as_mut().set_status(q("Nom de liste : 1 à 512 octets, sans caractère de contrôle."));return false
+            self.as_mut().set_local_status(q("Nom de liste : 1 à 512 octets, sans caractère de contrôle."));return false
         }
         let items:Vec<String>=match serde_json::from_str::<Vec<String>>(&ids.to_string()){
             Ok(v) if !v.is_empty()&&v.len()<=1000=>v,
-            _=>{self.as_mut().set_status(q("Sélection vide ou trop grande."));return false}
+            _=>{self.as_mut().set_local_status(q("Sélection vide ou trop grande."));return false}
         };
         if *self.native_editable(){
-            let members=match native_track_ids(items){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return false}};
+            let members=match native_track_ids(items){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return false}};
             return self.submit_native(rockdock::itl_constructor::NativeEdit::CreatePlaylist{name:name.to_owned(),members},true)
         }
         match rockdock::catalog::create_local_playlist(&path,name,&items){
-            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste créée à partir de la sélection · occurrences dans l’ordre visible · médias intacts."));true}
-            Err(e)=>{self.as_mut().set_status(q(&e));false}
+            Ok(id)=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_local_status(q("Liste créée à partir de la sélection · occurrences dans l’ordre visible · médias intacts."));true}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
     }
     pub fn create_local_playlist(mut self: Pin<&mut Self>, name: &QString) {
@@ -3768,19 +3802,19 @@ impl qobject::LibraryController {
         match rockdock::catalog::create_local_playlist(&path, &name.to_string(), &[]) {
             Ok(id) => {
                 self.as_mut().update_playlist_ui(id, true);
-                self.as_mut().set_status(q("Liste locale créée."));
+                self.as_mut().set_local_status(q("Liste locale créée."));
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn copy_current_playlist(mut self: Pin<&mut Self>, name: &QString) {
         if *self.native_editable(){
             let (Some(path),Some(id))=(self.rust().path.clone(),self.rust().ordinal)else{return};
-            let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_status(q(&e));return}};let name=name.to_string();
+            let ctx=match native_context(&path){Ok(v)=>v,Err(e)=>{self.as_mut().set_local_status(q(&e));return}};let name=name.to_string();
             self.start(move|cancel,_|{let (_,members)=native_ordinary(&path,id)?;native_apply(ctx,rockdock::itl_constructor::NativeEdit::CreatePlaylist{name,members},true,&cancel)});return
         }
 
-        if *self.direct_readonly(){self.as_mut().set_status(q("Copie de liste indisponible sur une bibliothèque ITL historique en lecture seule."));return}
+        if *self.direct_readonly(){self.as_mut().set_local_status(q("Copie de liste indisponible sur une bibliothèque ITL historique en lecture seule."));return}
         let r = self.rust();
         let (Some(path), Some(ordinal)) = (r.path.clone(), r.ordinal) else {
             return;
@@ -3789,9 +3823,9 @@ impl qobject::LibraryController {
             Ok(id) => {
                 self.as_mut().update_playlist_ui(id, true);
                 self.as_mut()
-                    .set_status(q("Copie locale modifiable créée."))
+                    .set_local_status(q("Copie locale modifiable créée."))
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     fn current_edit(mut self: Pin<&mut Self>, action: rockdock::catalog::PlaylistEdit) {
@@ -3803,7 +3837,7 @@ impl qobject::LibraryController {
         };
         match rockdock::catalog::edit_playlist(&path, id, action) {
             Ok(()) => self.as_mut().update_playlist_ui(id, true),
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn rename_local_playlist(self: Pin<&mut Self>, name: &QString) {
@@ -3819,7 +3853,7 @@ impl qobject::LibraryController {
         let parsed=(||{let members:Vec<rockdock::catalog::PlaylistOccurrence>=serde_json::from_str(&members.to_string()).map_err(|e|e.to_string())?;
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             Ok::<_,String>(rockdock::catalog::PlaylistEdit::RemoveMany{members,expected_revision})})();
-        match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
+        match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_local_status(q(&e))}
     }
     pub fn move_playlist_members(mut self:Pin<&mut Self>,members:&QString,revision:&QString,direction:i32){
         if *self.direct_readonly()&&!*self.native_editable(){return}
@@ -3827,7 +3861,7 @@ impl qobject::LibraryController {
             let expected_revision=revision.to_string().parse::<usize>().map_err(|_|"Playlist revision missing".to_string())?;
             let direction=i8::try_from(direction).map_err(|_|"Invalid move direction".to_string())?;
             Ok::<_,String>(rockdock::catalog::PlaylistEdit::MoveMany{members,expected_revision,direction})})();
-        match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_status(q(&e))}
+        match parsed{Ok(edit)=>self.current_edit(edit),Err(e)=>self.as_mut().set_local_status(q(&e))}
     }
     pub fn remove_local_member(self: Pin<&mut Self>, position: i32, track_id: &QString) {
         if *self.direct_readonly()&&!*self.native_editable(){return}
@@ -3868,11 +3902,11 @@ impl qobject::LibraryController {
         ) {
             Ok(()) => {
                 self.as_mut().update_playlist_ui(id, false);
-                self.as_mut().set_status(q(
+                self.as_mut().set_local_status(q(
                     "Morceau ajouté localement à la liste, sans recopier le fichier.",
                 ))
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn undo_playlist_edit(mut self: Pin<&mut Self>) {
@@ -3889,9 +3923,9 @@ impl qobject::LibraryController {
             Ok(()) => {
                 self.as_mut().update_playlist_ui(id, true);
                 self.as_mut()
-                    .set_status(q("Dernière modification annulée."))
+                    .set_local_status(q("Dernière modification annulée."))
             }
-            Err(e) => self.as_mut().set_status(q(&e)),
+            Err(e) => self.as_mut().set_local_status(q(&e)),
         }
     }
     pub fn media_uri(mut self: Pin<&mut Self>, track_id: &QString) -> QString {
@@ -3901,7 +3935,7 @@ impl qobject::LibraryController {
         match rockdock::catalog::playable_media_uri(&path, &track_id.to_string()) {
             Ok(uri) => q(&uri),
             Err(e) => {
-                self.as_mut().set_status(q(&e));
+                self.as_mut().set_local_status(q(&e));
                 q("")
             }
         }
@@ -3910,15 +3944,15 @@ impl qobject::LibraryController {
         let Some(path)=self.rust().path.clone()else{return q("")};
         match rockdock::catalog::readable_book_uri(&path,&track_id.to_string()){
             Ok(uri)=>q(&uri),
-            Err(e)=>{self.as_mut().set_status(q(&e));q("")}
+            Err(e)=>{self.as_mut().set_local_status(q(&e));q("")}
         }
     }
     pub fn cancel(mut self: Pin<&mut Self>) {
-        if *self.import_preview_committed(){self.as_mut().set_status(q("Bibliothèque déjà enregistrée; ouverture en cours…"));return}
+        if *self.import_preview_committed(){self.as_mut().set_local_status(q("Bibliothèque déjà enregistrée; ouverture en cours…"));return}
         if let Some(c) = &self.rust().cancel {
             c.store(true, Ordering::Relaxed)
         }
-        self.as_mut().set_status(q(
+        self.as_mut().set_local_status(q(
             "Annulation demandée · vérification à la prochaine étape…",
         ));
     }
@@ -3955,25 +3989,25 @@ impl qobject::LibraryController {
             if let Some((index,n))=preview_event{
                 self.as_mut().rust_mut().get_mut().preview_index=Some(index);
                 self.as_mut().set_import_preview_total(n.min(i32::MAX as usize) as i32);
-                self.as_mut().set_import_preview_message(q(&format!("{n} morceaux reconnus · aperçu non enregistré")));
+                self.as_mut().set_import_preview_format(q(&format!("{n} morceaux reconnus · aperçu non enregistré")),crate::localization::status_template("%1 morceaux reconnus · aperçu non enregistré"),&[n.to_string()]);
                 self.as_mut().refresh_import_preview();
             }
             if preview_published {
                 self.as_mut().set_import_preview_committed(true);
-                self.as_mut().set_import_preview_message(q("Bibliothèque enregistrée · ouverture de l’index final…"));
+                self.as_mut().set_import_preview_ui(q("Bibliothèque enregistrée · ouverture de l’index final…"));
             }
         }
         match event {
             Some(Event::ImportPreview(_, _)|Event::ImportPublished)=>unreachable!(),
-            Some(Event::TriageProgress(a,b))=>self.as_mut().set_status(q(&format!("Diagnostic local : {a}/{b} référence(s) · aucun fichier audio lu…"))),
-            Some(Event::LocationProgress(a,b))=>self.as_mut().set_status(q(&format!("Références examinées : {a}/{b} · aucun média lu…"))),
-            Some(Event::SearchProgress(a,b))=>self.as_mut().set_status(q(&format!("Indexation des métadonnées locales : {a}/{b} · aucun fichier audio lu…"))),
-            Some(Event::CopyProgress(a, b)) => self.as_mut().set_status(q(&format!(
+            Some(Event::TriageProgress(a,b))=>self.as_mut().set_format_status(q(&format!("Diagnostic local : {a}/{b} référence(s) · aucun fichier audio lu…")),crate::localization::status_template("Diagnostic local : %1/%2 référence(s) · aucun fichier audio lu…"),&[a.to_string(),b.to_string()]),
+            Some(Event::LocationProgress(a,b))=>self.as_mut().set_format_status(q(&format!("Références examinées : {a}/{b} · aucun média lu…")),crate::localization::status_template("Références examinées : %1/%2 · aucun média lu…"),&[a.to_string(),b.to_string()]),
+            Some(Event::SearchProgress(a,b))=>self.as_mut().set_format_status(q(&format!("Indexation des métadonnées locales : {a}/{b} · aucun fichier audio lu…")),crate::localization::status_template("Indexation des métadonnées locales : %1/%2 · aucun fichier audio lu…"),&[a.to_string(),b.to_string()]),
+            Some(Event::CopyProgress(a, b)) => self.as_mut().set_format_status(q(&format!(
                 "Copie vérifiée : {a} / {b} fichiers · les originaux sont conservés…"
-            ))),
-            Some(Event::Progress(a, b)) => self.as_mut().set_status(q(&format!(
+            )),crate::localization::status_template("Copie vérifiée : %1 / %2 fichiers · les originaux sont conservés…"),&[a.to_string(),b.to_string()]),
+            Some(Event::Progress(a, b)) => self.as_mut().set_format_status(q(&format!(
                 "{a} fichiers examinés · {b} morceaux reconnus…"
-            ))),
+            )),crate::localization::status_template("%1 fichiers examinés · %2 morceaux reconnus…"),&[a.to_string(),b.to_string()]),
             Some(Event::Completed(result)) => {
                 if *self.import_preview_active(){self.as_mut().clear_import_preview();}
                 let r = self.as_mut().rust_mut().get_mut();
@@ -3983,7 +4017,7 @@ impl qobject::LibraryController {
                 match result {
                     Ok(Outcome::Open(path, message)) => {
                         self.as_mut().open_catalog(&q(&path.to_string_lossy()));
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_worker_status(message);
                     }
                     Ok(Outcome::QueuedNativeEdited(path,message,pid))=>{
                         let tx=self.as_mut().rust_mut().get_mut().queued_tx.take();
@@ -3997,7 +4031,7 @@ impl qobject::LibraryController {
                             if keep_hook&&self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_resume_after_local_approval(&path)){if let Some(bound)=self.as_mut().rust_mut().get_mut().remote_bound.as_mut(){bound.index=path.clone();}}
                             else if keep_hook{self.as_mut().remote_stop();}
                             let saved=rockdock::pending_playlists::finish(&tx.source,&tx.library_pid,&tx.id,verified);
-                            self.as_mut().set_status(q(if verified&&saved.is_ok(){&message}else{"Vérification nécessaire : la transaction peut avoir créé la liste. Ne pas la soumettre de nouveau."}));
+                            self.as_mut().set_local_status(q(if verified&&saved.is_ok(){&message}else{crate::localization::status_template("Vérification nécessaire : la transaction peut avoir créé la liste. Ne pas la soumettre de nouveau.")}));
                         }
                     }
                     Ok(Outcome::RemoteNativeEdited(path,message,pid,request,name,count))=>{
@@ -4011,7 +4045,7 @@ impl qobject::LibraryController {
                         if verified{let pid=pid.unwrap();if self.rust().remote_bridge.as_ref().is_some_and(|b|b.remote_finish(&request,&path,serde_json::json!({"name":name,"track_count":count,"playlist_pid":pid}))){if let Some(bound)=self.as_mut().rust_mut().get_mut().remote_bound.as_mut(){bound.index=path.clone();}}else{self.as_mut().remote_stop()}}
                         else if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&request)}
                         self.as_mut().rust_mut().get_mut().remote_tx=None;
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_local_status(q(&message));
                     }
                     Ok(Outcome::NativeEdited(path,message,pid))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
@@ -4022,11 +4056,11 @@ impl qobject::LibraryController {
                                 }
                             }
                         }
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_local_status(q(&message));
                     }
                     Ok(Outcome::NativeUndoReview(report))=>{
                         self.as_mut().set_native_undo_review(q(&report.to_string()));
-                        self.as_mut().set_status(q("Aperçu de l’annulation ITL vérifié · aucune écriture."));
+                        self.as_mut().set_local_status(q("Aperçu de l’annulation ITL vérifié · aucune écriture."));
                     }
                     Ok(Outcome::NativeUndoFailed(e))=>{
                         if e.starts_with("Annulation publiée"){self.as_mut().set_native_editable(false);self.as_mut().set_local_editable(false);}
@@ -4052,40 +4086,40 @@ impl qobject::LibraryController {
                         }
                         self.as_mut().set_native_undo_review(q(""));
                         self.as_mut().set_native_undo_result(q(&report.to_string()));
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_local_status(q(&message));
                     }
                     Ok(Outcome::NativeAppended(path,report))=>{
                         if self.rust().path.as_ref()!=Some(&path){self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);}
                         self.as_mut().set_append_report(q(&report.to_string()));
-                        self.as_mut().set_status(q(&format!("{} ajout(s) ITL {} · {} anciennes références à vérifier · {} avertissements · originaux intacts{}",report["added"],if report["mode"]=="native-copy-organized"{"copiés et vérifiés"}else{"par référence"},report["unverified"],report["warning_count"],if report["no_op"]==true{" · aucune écriture"}else{" · révision précédente sauvegardée"})));
+                        self.as_mut().set_format_status(q(&format!("{} ajout(s) ITL {} · {} anciennes références à vérifier · {} avertissements · originaux intacts{}",report["added"],if report["mode"]=="native-copy-organized"{crate::localization::status_template("copiés et vérifiés")}else{crate::localization::status_template("par référence")},report["unverified"],report["warning_count"],if report["no_op"]==true{crate::localization::status_template(" · aucune écriture")}else{crate::localization::status_template(" · révision précédente sauvegardée")})),crate::localization::status_template("%1 ajout(s) ITL %2 · %3 anciennes références à vérifier · %4 avertissements · originaux intacts%5"),&[report["added"].to_string(),crate::localization::status_fragment(if report["mode"]=="native-copy-organized"{crate::localization::status_template("copiés et vérifiés")}else{crate::localization::status_template("par référence")}),report["unverified"].to_string(),report["warning_count"].to_string(),crate::localization::status_fragment(if report["no_op"]==true{crate::localization::status_template(" · aucune écriture")}else{crate::localization::status_template(" · révision précédente sauvegardée")})]);
                     }
                     Ok(Outcome::NativeMediaReview(report))=>{
                         self.as_mut().set_native_media_review(q(&report.to_string()));
-                        self.as_mut().set_status(q("Examen local terminé · aucune bibliothèque ni copie créée."));
+                        self.as_mut().set_local_status(q("Examen local terminé · aucune bibliothèque ni copie créée."));
                     }
                     Ok(Outcome::FirstImportNoOp(report,message))=>{
-                        self.as_mut().set_append_report(q(&report.to_string()));self.as_mut().set_status(q(&message));
+                        self.as_mut().set_append_report(q(&report.to_string()));self.as_mut().set_worker_status(message);
                     }
                     Ok(Outcome::FirstImportCommitted(path,mut message,preference,warning_report))=>{
                         match path{
                             Ok(path)=>self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true),
-                            Err(e)=>message+=&format!(" · index indisponible, rouvrez la bibliothèque : {e}"),
+                            Err(e)=>message.append(&format!(" · index indisponible, rouvrez la bibliothèque : {e}"),crate::localization::status_template(" · index indisponible, rouvrez la bibliothèque : %1"),vec![e]),
                         }
                         if let Some((copy,parent,name))=preference{
                             let mut settings=self.rust().settings.clone();
                             settings.copy_files=copy;settings.media_parent=parent;settings.media_name=name;
-                            if !self.as_mut().persist_settings(settings){message+=" · préférences non enregistrées";}
+                            if !self.as_mut().persist_settings(settings){message.append(" · préférences non enregistrées",crate::localization::status_template(" · préférences non enregistrées"),vec![]);}
                         }
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_worker_status(message);
                         if let Some(report)=warning_report{self.as_mut().set_append_report(q(&report.to_string()));}
                     }
                     Ok(Outcome::DirectOpenFailed(report))=>{
-                        self.as_mut().set_status(q("ITL non ouvert · original intact · export XML possible."));
+                        self.as_mut().set_local_status(q("ITL non ouvert · original intact · export XML possible."));
                         self.as_mut().set_direct_open_failure(q(&report.to_string()));
                     }
                     Ok(Outcome::OpenDirect(path,message))=>{
                         self.as_mut().open_catalog_impl(&q(&path.to_string_lossy()),true);
-                        self.as_mut().set_status(q(&message));
+                        self.as_mut().set_worker_status(message);
                     }
                     Ok(Outcome::Appended(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
@@ -4099,47 +4133,47 @@ impl qobject::LibraryController {
                             }
                             self.as_mut().set_append_report(q(&report.to_string()));
                         }
-                        let label=if report["mode"]=="copy-organized"{"copie(s) vérifiée(s)"}else{"ajout(s)"};
-                        self.as_mut().set_status(q(&format!("{} {label} · {} inchangé(s) · {} modifié(s) détecté(s) · {} anciennes références à vérifier · {} avertissements",
-                            report["added"],report["unchanged"],report["changed"],report["unverified"],report["warning_count"])));
+                        let label=if report["mode"]=="copy-organized"{crate::localization::status_template("copie(s) vérifiée(s)")}else{crate::localization::status_template("ajout(s)")};
+                        self.as_mut().set_format_status(q(&format!("{} {label} · {} inchangé(s) · {} modifié(s) détecté(s) · {} anciennes références à vérifier · {} avertissements",
+                            report["added"],report["unchanged"],report["changed"],report["unverified"],report["warning_count"])),crate::localization::status_template("%1 %2 · %3 inchangé(s) · %4 modifié(s) détecté(s) · %5 anciennes références à vérifier · %6 avertissements"),&[report["added"].to_string(),crate::localization::status_fragment(label),report["unchanged"].to_string(),report["changed"].to_string(),report["unverified"].to_string(),report["warning_count"].to_string()]);
                     }
-                    Ok(Outcome::PlaylistImportReport(report))=>{self.as_mut().set_playlist_import_report(q(&report.to_string()));self.as_mut().set_status(q("Prévisualisation XML terminée · aucun fichier audio modifié."));}
+                    Ok(Outcome::PlaylistImportReport(report))=>{self.as_mut().set_playlist_import_report(q(&report.to_string()));self.as_mut().set_local_status(q("Prévisualisation XML terminée · aucun fichier audio modifié."));}
                     Ok(Outcome::TriageReport(path,report))=>{
                         let locations=report.summary()["mode"]=="locations";
                         if self.rust().path.as_ref()==Some(&path){let summary=report.summary().to_string();self.as_mut().rust_mut().get_mut().triage_report=Some(Arc::new(report));self.as_mut().set_triage_summary(q(&summary));}
-                        self.as_mut().set_status(q(if locations{"Diagnostic terminé · présence / taille uniquement, aucun fichier audio lu."}else{"Diagnostic terminé · indices de doublons, aucune suppression automatique."}));
+                        self.as_mut().set_local_status(q(if locations{crate::localization::status_template("Diagnostic terminé · présence / taille uniquement, aucun fichier audio lu.")}else{crate::localization::status_template("Diagnostic terminé · indices de doublons, aucune suppression automatique.")}));
                     }
                     Ok(Outcome::RemovalPreview(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().set_removal_preview(q(&report.to_string()));}
-                        self.as_mut().set_status(q("Aperçu du retrait local prêt · aucun fichier modifié."));
+                        self.as_mut().set_local_status(q("Aperçu du retrait local prêt · aucun fichier modifié."));
                     }
                     Ok(Outcome::RemovalChanged(path,count,undo))=>{
                         if self.rust().path.as_ref()==Some(&path){
                             self.as_mut().refresh_after_track_removal(&path);
                             self.as_mut().set_removal_result(q(&serde_json::json!({"count":count,"undo":undo}).to_string()));
                         }
-                        self.as_mut().set_status(q(&format!("{count} morceau(x) {} · fichiers et identités préservés.",if undo{"rétabli(s)"}else{"retiré(s) de la bibliothèque"})));
+                        self.as_mut().set_format_status(q(&format!("{count} morceau(x) {} · fichiers et identités préservés.",if undo{crate::localization::status_template("rétabli(s)")}else{crate::localization::status_template("retiré(s) de la bibliothèque")})),crate::localization::status_template("%1 morceau(x) %2 · fichiers et identités préservés."),&[count.to_string(),crate::localization::status_fragment(if undo{crate::localization::status_template("rétabli(s)")}else{crate::localization::status_template("retiré(s) de la bibliothèque")})]);
                     }
                     Ok(Outcome::RecordingCandidates(path,seed,values))=>{
                         if self.rust().path.as_ref()==Some(&path)&&self.rust().reviewed_recommendation.as_ref().is_some_and(|(_,report)|report.seed_id==seed){
                             self.as_mut().set_recording_candidates(q(&serde_json::to_string(&values).unwrap_or_default()));
                         }
-                        self.as_mut().set_status(q("Résultats MusicBrainz consultés · aucun identifiant associé automatiquement."));
+                        self.as_mut().set_local_status(q("Résultats MusicBrainz consultés · aucun identifiant associé automatiquement."));
                     }
                     Ok(Outcome::RecommendationPlaylistChanged(path,ordinal))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().update_playlist_ui(ordinal,true);}
-                        self.as_mut().set_status(q("Liste de morceaux similaires prête · fichiers intacts."));
+                        self.as_mut().set_local_status(q("Liste de morceaux similaires prête · fichiers intacts."));
                     }
                     Ok(Outcome::RecommendationReport(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
                             self.as_mut().set_recommendation_report(q(&serde_json::to_string(&report).unwrap_or_default()));
                             self.as_mut().rust_mut().get_mut().reviewed_recommendation=Some((path,report));
                         }
-                        self.as_mut().set_status(q("Aperçu des recommandations prêt · aucune lecture lancée."));
+                        self.as_mut().set_local_status(q("Aperçu des recommandations prêt · aucune lecture lancée."));
                     }
                     Ok(Outcome::LocationsPreview(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().set_location_report(q(&report.to_string()));}
-                        self.as_mut().set_status(q("Aperçu des emplacements prêt · présence des fichiers uniquement, aucun audio lu."));
+                        self.as_mut().set_local_status(q("Aperçu des emplacements prêt · présence des fichiers uniquement, aucun audio lu."));
                     }
                     Ok(Outcome::LocationsMapped(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
@@ -4147,7 +4181,7 @@ impl qobject::LibraryController {
                             self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
                             self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().refresh_location_undo();self.as_mut().set_location_result(q(&report.to_string()));
                         }
-                        self.as_mut().set_status(q(&format!("{} référence(s) associée(s) · {} inchangée(s) · médias et source d’origine intacts.",report["updated"],report["untouched"])));
+                        self.as_mut().set_format_status(q(&format!("{} référence(s) associée(s) · {} inchangée(s) · médias et source d’origine intacts.",report["updated"],report["untouched"])),crate::localization::status_template("%1 référence(s) associée(s) · %2 inchangée(s) · médias et source d’origine intacts."),&[report["updated"].to_string(),report["untouched"].to_string()]);
                     }
                     Ok(Outcome::LocationsUndone(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
@@ -4155,55 +4189,55 @@ impl qobject::LibraryController {
                             self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);
                             self.as_mut().request_playlist_summary();self.as_mut().refresh();self.as_mut().refresh_location_undo();self.as_mut().set_location_result(q(&report.to_string()));
                         }
-                        self.as_mut().set_status(q(&format!("{} ancienne(s) référence(s) restaurée(s) · métadonnées et médias conservés.",report["restored"])));
+                        self.as_mut().set_format_status(q(&format!("{} ancienne(s) référence(s) restaurée(s) · métadonnées et médias conservés.",report["restored"])),crate::localization::status_template("%1 ancienne(s) référence(s) restaurée(s) · métadonnées et médias conservés."),&[report["restored"].to_string()]);
                     }
                     Ok(Outcome::SearchOptimized(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().refresh()}
-                        self.as_mut().set_status(q(&format!("Index de recherche optimisé · {} métadonnées · aucun fichier audio lu ou modifié.",report["metadata_records"])))
+                        self.as_mut().set_format_status(q(&format!("Index de recherche optimisé · {} métadonnées · aucun fichier audio lu ou modifié.",report["metadata_records"])),crate::localization::status_template("Index de recherche optimisé · %1 métadonnées · aucun fichier audio lu ou modifié."),&[report["metadata_records"].to_string()])
                     }
-                    Ok(Outcome::ImportedXmlPlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste XML disponible dans le catalogue local, sans recopier les morceaux."));}
-                    Ok(Outcome::ImportedNativePlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_status(q("Liste copiée dans la bibliothèque locale. Aucun appareil ni fichier audio modifié."));}
-                    Ok(Outcome::IosRouteReport(report))=>{self.as_mut().set_ios_route_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu iPad → bibliothèque → iPod · lecture seule, aucune synchronisation matérielle")); }
-                    Ok(Outcome::NativeStaticSmartReview(report))=>{self.as_mut().set_native_static_review(q(&report.to_string()));self.as_mut().set_status(q(&format!("Aperçu : {} morceau(x) · liste figée · aucune écriture",report["member_count"])));}
-                    Ok(Outcome::IosReviewReport(report))=>{self.as_mut().set_ios_review_report(q(&report.to_string()));self.as_mut().set_status(q("Correspondances candidates calculées · vérification indépendante requise"));}
-                    Ok(Outcome::IosSnapshotReport(report))=>{self.as_mut().set_ios_snapshot_report(q(&report.to_string()));self.as_mut().set_status(q("Copie Music examinée · aucune identité ni synchronisation matérielle validée"));}
-                    Ok(Outcome::SelectionReport(report))=>{self.as_mut().set_selection_report(q(&report.to_string()));self.as_mut().set_status(q("Aperçu local calculé · aucun appareil cible ni transfert"));}
+                    Ok(Outcome::ImportedXmlPlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_local_status(q("Liste XML disponible dans le catalogue local, sans recopier les morceaux."));}
+                    Ok(Outcome::ImportedNativePlaylist(id))=>{self.as_mut().update_playlist_ui(id,true);self.as_mut().set_local_status(q("Liste copiée dans la bibliothèque locale. Aucun appareil ni fichier audio modifié."));}
+                    Ok(Outcome::IosRouteReport(report))=>{self.as_mut().set_ios_route_report(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu iPad → bibliothèque → iPod · lecture seule, aucune synchronisation matérielle")); }
+                    Ok(Outcome::NativeStaticSmartReview(report))=>{self.as_mut().set_native_static_review(q(&report.to_string()));self.as_mut().set_format_status(q(&format!("Aperçu : {} morceau(x) · liste figée · aucune écriture",report["member_count"])),crate::localization::status_template("Aperçu : %1 morceau(x) · liste figée · aucune écriture"),&[report["member_count"].to_string()]);}
+                    Ok(Outcome::IosReviewReport(report))=>{self.as_mut().set_ios_review_report(q(&report.to_string()));self.as_mut().set_local_status(q("Correspondances candidates calculées · vérification indépendante requise"));}
+                    Ok(Outcome::IosSnapshotReport(report))=>{self.as_mut().set_ios_snapshot_report(q(&report.to_string()));self.as_mut().set_local_status(q("Copie Music examinée · aucune identité ni synchronisation matérielle validée"));}
+                    Ok(Outcome::SelectionReport(report))=>{self.as_mut().set_selection_report(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu local calculé · aucun appareil cible ni transfert"));}
                     Ok(Outcome::UsbReport(report))=>{
                         self.as_mut().set_usb_report(q(&report.to_string()));
-                        self.as_mut().set_status(q("Recherche USB terminée · aucun appairage ni session"));
+                        self.as_mut().set_local_status(q("Recherche USB terminée · aucun appairage ni session"));
                     }
                     Ok(Outcome::UsbModel(model))=>{
                         self.as_mut().set_usb_model(q(&model.to_string()));
-                        self.as_mut().set_status(q("Informations modèle/OS en lecture seule · synchronisation bloquée"));
+                        self.as_mut().set_local_status(q("Informations modèle/OS en lecture seule · synchronisation bloquée"));
                     }
                     Ok(Outcome::LabReport(report)) => {
                         self.as_mut().set_lab_report(q(&report.to_string()));
-                        self.as_mut().set_status(q("Laboratoire terminé · aucun appareil physique consulté"));
+                        self.as_mut().set_local_status(q("Laboratoire terminé · aucun appareil physique consulté"));
                     }
                     Ok(Outcome::LocalAudioInspected(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){
                             self.as_mut().set_local_audio_details(q(&report.to_string()));
-                            self.as_mut().set_status(q("Inspection locale terminée · aucun média ni ITL modifié"));
+                            self.as_mut().set_local_status(q("Inspection locale terminée · aucun média ni ITL modifié"));
                         }
                     }
                     Ok(Outcome::FileTextPreview(path,report))=>{
-                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_text_review(q(&report.to_string()));self.as_mut().set_status(q("Aperçu des balises vérifié · aucun fichier modifié."));}
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_text_review(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu des balises vérifié · aucun fichier modifié."));}
                     }
                     Ok(Outcome::FileTextApplied(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_text_result(q(&report.to_string()));}
-                        self.as_mut().set_status(q(&if report["changed"]==true{format!("Balises du fichier original modifiées; audio vérifié, catalogue inchangé. Sauvegarde : {}",report["backup"].as_str().unwrap_or(""))}else{"Valeurs identiques; aucun fichier modifié.".into()}));
+                        if report["changed"]==true{let backup=report["backup"].as_str().unwrap_or("");self.as_mut().set_format_status(q(&format!("Balises du fichier original modifiées; audio vérifié, catalogue inchangé. Sauvegarde : {}",backup)),crate::localization::status_template("Balises du fichier original modifiées; audio vérifié, catalogue inchangé. Sauvegarde : %1"),&[backup.to_string()]);}else{self.as_mut().set_local_status(q("Valeurs identiques; aucun fichier modifié."));}
                     }
                     Ok(Outcome::FileTextFailed(path,e))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().file_text_error(&e);}
                     }
                     Ok(Outcome::FileArtworkPreview(path,report))=>{
-                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_status(q("Aperçu du fichier original prêt; aucun média modifié."));}
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu du fichier original prêt; aucun média modifié."));}
                     }
                     Ok(Outcome::FileArtworkApplied(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().reset_thumbnails();self.as_mut().set_file_artwork_result(q(&report.to_string()));}
-                        self.as_mut().set_status(q(&if report["changed"]==true{format!("Pochette du fichier original modifiée et audio vérifié. Sauvegarde : {}",report["backup"].as_str().unwrap_or(""))}else{"Pochette déjà identique; aucun fichier modifié.".into()}));
+                        if report["changed"]==true{let backup=report["backup"].as_str().unwrap_or("");self.as_mut().set_format_status(q(&format!("Pochette du fichier original modifiée et audio vérifié. Sauvegarde : {}",backup)),crate::localization::status_template("Pochette du fichier original modifiée et audio vérifié. Sauvegarde : %1"),&[backup.to_string()]);}else{self.as_mut().set_local_status(q("Pochette déjà identique; aucun fichier modifié."));}
                     }
-                    Ok(Outcome::Done(message)) => self.as_mut().set_status(q(&message)),
+                    Ok(Outcome::Done(message)) => self.as_mut().set_worker_status(message),
                     Ok(Outcome::Report(report, allowed, dest)) => {
                         self.as_mut().set_bridge_report(q(&report.to_string()));
                         self.as_mut().set_can_import_bridge(allowed);
@@ -4217,8 +4251,8 @@ impl qobject::LibraryController {
                         if let Some(request)=self.as_mut().rust_mut().get_mut().remote_tx.take(){if let Some(b)=self.rust().remote_bridge.as_ref(){b.remote_fail(&request)}}
                         if e.starts_with("Native media selection refused:"){
                             self.as_mut().set_native_media_review(q(&serde_json::json!({"blocked":true,"error":e}).to_string()));
-                            self.as_mut().set_status(q("Ajout ITL refusé · sélectionnez manuellement des médias compatibles · originaux intacts."));
-                        }else{self.as_mut().set_status(q(&e))}
+                            self.as_mut().set_local_status(q("Ajout ITL refusé · sélectionnez manuellement des médias compatibles · originaux intacts."));
+                        }else{self.as_mut().set_local_status(q(&e))}
                     }
                 }
             }

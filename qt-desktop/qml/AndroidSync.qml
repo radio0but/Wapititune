@@ -223,7 +223,7 @@ ColumnLayout {
         Button{text:qsTranslate("WapitituneUI", "Actualiser la bibliothèque");enabled:!controller.busy&&page.catalogPath.length>0;onClicked:{page.loadedPath="";page.refreshCatalog()}}
     }
     BusyIndicator{running:controller.busy;visible:running}
-    Label{text:qsTranslate("WapitituneStatus",controller.status);Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    Label{text:controller.statusPresentation;Layout.fillWidth:true;wrapMode:Text.WordWrap}
     GroupBox{
         title:page.preview.export_only?(page.preview.applied?qsTranslate("WapitituneUI", "Export local prêt à copier"):qsTranslate("WapitituneUI", "Aperçu de l’export local")):page.preview.applied?qsTranslate("WapitituneUI", "Synchronisation terminée"):qsTranslate("WapitituneUI", "Aperçu à confirmer")
         visible:!!page.preview.token;Layout.fillWidth:true
