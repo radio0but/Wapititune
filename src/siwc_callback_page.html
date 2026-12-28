@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>{{TITLE}} · Wapititune</title>
+  <style>
+    :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #182138; background: #f1f4fb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100svh; padding: clamp(16px, 5vw, 48px); display: grid; place-items: center;
+      background: radial-gradient(ellipse at 12% 10%, #e1f4f6 0%, transparent 52%), radial-gradient(ellipse at 88% 92%, #e6e2fb 0%, transparent 58%), #f2f5fc; }
+    main { width: min(100%, 530px); padding: clamp(26px, 6vw, 52px); text-align: center; border: 1px solid #d9e1ef; border-radius: 30px;
+      background: #ffffff; box-shadow: 0 22px 70px rgba(44, 66, 110, .12), 0 2px 8px rgba(44, 66, 110, .06); }
+    .brand { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .logo { width: clamp(88px, 20vw, 116px); height: auto; aspect-ratio: 1; filter: drop-shadow(0 7px 11px rgba(45, 81, 174, .18)); }
+    .logo svg { display: block; width: 100%; height: auto; }
+    .wordmark { font-size: 22px; line-height: 1.2; letter-spacing: -.7px; font-weight: 650; margin: 0; }
+    .badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 28px; color: #285ca8; padding: 7px 12px; border-radius: 999px;
+      background: #edf3fd; font-size: 12px; line-height: 1.25; font-weight: 650; letter-spacing: .015em; }
+    .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #467ee4; flex: 0 0 auto; }
+    .incomplete .badge { color: #8a4c0a; background: #fff3de; }
+    .incomplete .badge::before { background: #bf7418; }
+    h1 { font-size: clamp(26px, 5.6vw, 35px); line-height: 1.13; letter-spacing: -1.05px; font-weight: 700; margin: 17px 0 14px; overflow-wrap: anywhere; }
+    p { font-size: 16px; line-height: 1.6; }
+    .lead { color: #48566f; margin: 0 auto; max-width: 38ch; }
+    .next { margin: 26px 0 0; background: #f6f8fc; border: 1px solid #e4e9f3; border-radius: 16px; padding: 15px 17px; display: flex; text-align: left; align-items: center; gap: 13px; }
+    .next svg { flex: 0 0 26px; color: #467ee4; }
+    .next strong { display: block; font-size: 14px; line-height: 1.35; margin: 0 0 3px; }
+    .next p { margin: 0; color: #58657d; font-size: 13px; line-height: 1.45; }
+    footer { margin: 23px 0 0; font-size: 12px; color: #626f84; letter-spacing: .01em; line-height: 1.5; }
+    @media (prefers-color-scheme: dark) {
+      :root { color: #f0f4fc; background: #141a29; }
+      body { background: radial-gradient(ellipse at 12% 10%, #19333d 0%, transparent 52%), radial-gradient(ellipse at 88% 92%, #302447 0%, transparent 58%), #141a29; }
+      main { background: #202738; border-color: #3a4358; box-shadow: 0 20px 70px #0004; }
+      .badge { background: #2a3e60; color: #b9d1ff; }
+      .incomplete .badge { color: #ffce89; background: #483623; }
+      .lead, footer { color: #bac4d8; }
+      .next { background: #293244; border-color: #3b455a; }
+      .next p { color: #b9c4d9; }
+      .next svg { color: #a6c3ff; }
+    }
+    @media (max-width: 340px) {
+      main { border-radius: 22px; padding: 23px 18px; }
+      body { padding: 10px; }
+      .badge { margin-top: 20px; }
+      .next { padding: 12px; }
+    }
+  </style>
+</head>
+<body class="{{STATE}}">
+  <main aria-labelledby="page-title">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">{{LOGO}}</div>
+      <div class="wordmark">Wapititune</div>
+    </div>
+    <div class="badge">{{BADGE}}</div>
+    <h1 id="page-title">{{TITLE}}</h1>
+    <p class="lead">{{MESSAGE}}</p>
+    <div class="next">
+      <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="13" rx="2"/><path d="M8 21h8M12 16v5M12 7v5m-2-2 2 2 2-2"/></svg>
+      <div><strong>{{NEXT}}</strong><p>{{HINT}}</p></div>
+    </div>
+    <footer>{{FOOTER}}</footer>
+  </main>
+</body>
+</html>

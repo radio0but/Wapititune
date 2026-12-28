@@ -22,6 +22,7 @@ pub mod qobject {
         fn enable_window_alpha();
         fn set_wapititune_application_identity();
         fn install_wapititune_translations();
+        fn current_ui_language()->QString;
         fn translate_ui_status(source:&QString)->QString;
         fn ui_language_preference()->QString;
         fn ui_languages_json()->QString;
@@ -3577,7 +3578,7 @@ impl qobject::LibraryController {
     pub fn siwc_start(mut self:Pin<&mut Self>,profile:i32,plan:bool,confirmed:bool)->QString{
         let result=(||{
             if !confirmed||!self.rust().settings.ai_help_opt_in||self.rust().siwc_login.is_some()||self.rust().siwc_session.is_some()||self.rust().siwc_logout.is_some(){return Err("Connexion explicite requise; terminez la session en cours.")}
-            let (login,url)=rockdock::siwc_browser::begin(if profile<0{None}else{Some(profile as usize)},plan)?;
+            let (login,url)=rockdock::siwc_browser::begin_with_language(if profile<0{None}else{Some(profile as usize)},plan,&qobject::current_ui_language().to_string())?;
             let r=self.as_mut().rust_mut().get_mut();r.siwc_login=Some(login);r.siwc_message="En attente de la réponse du navigateur.".into();Ok(serde_json::json!({"url":url}))
         })();match result{Ok(v)=>q(&v.to_string()),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}
     }

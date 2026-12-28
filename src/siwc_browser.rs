@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Linux system-browser authorization. Tokens remain in memory; no inference.
 use crate::siwc_protocol as protocol;
+#[path = "siwc_callback_page.rs"]
+mod callback_page;
+use callback_page::Language;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},net::{TcpListener,TcpStream,Ipv4Addr},os::fd::{AsRawFd,FromRawFd},os::unix::{fs::{MetadataExt,OpenOptionsExt,DirBuilderExt},process::CommandExt},path::{Path,PathBuf},process::{Command,Stdio},sync::{Arc,atomic::{AtomicBool,Ordering},mpsc},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
@@ -130,13 +133,22 @@ pub fn sign_out(session:Session)->mpsc::Receiver<Result<()>>{let(tx,rx)=mpsc::ch
 fn callback_request(stream:&mut TcpStream,port:u16)->Result<String>{stream.set_read_timeout(Some(Duration::from_millis(250))).map_err(|_|"Callback indisponible")?;let deadline=Instant::now()+Duration::from_secs(2);let mut raw=vec![];while !raw.ends_with(b"\r\n\r\n"){if raw.len()>=16*1024||Instant::now()>deadline{return Err("Callback trop long")};let mut b=[0];if stream.read(&mut b).ok()!=Some(1){return Err("Callback incomplet")}raw.push(b[0]);}let text=std::str::from_utf8(&raw).map_err(|_|"Callback invalide")?;let mut lines=text[..text.len()-4].split("\r\n");let mut first=lines.next().ok_or("Callback invalide")?.split(' ');if first.next()!=Some("GET"){return Err("Méthode refusée")};let target=first.next().ok_or("Callback invalide")?;if first.next()!=Some("HTTP/1.1")||first.next().is_some(){return Err("Callback invalide")};let mut host=None;
     for line in lines{let(k,v)=line.split_once(':').ok_or("En-tête invalide")?;if k.eq_ignore_ascii_case("host"){if host.replace(v.trim()).is_some(){return Err("Hôte dupliqué")}}else if k.eq_ignore_ascii_case("content-length")||k.eq_ignore_ascii_case("transfer-encoding"){return Err("Corps non autorisé")}}
     if host!=Some(format!("127.0.0.1:{port}").as_str())||!target.starts_with("/auth/callback?"){return Err("Destination de callback invalide")};Ok(target.to_owned())}
-fn reply(stream:&mut TcpStream,success:bool){let body=if success{"Authorization response received. Return to Wapititune for validation."}else{"Authorization not completed. Return to Wapititune."};let status=if success{"200 OK"}else{"400 Bad Request"};let _=stream.set_write_timeout(Some(Duration::from_secs(1)));let _=write!(stream,"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());}
+fn reply(stream:&mut TcpStream,success:bool,language:Language){
+    let body=callback_page::render(language,success);
+    let status=if success{"200 OK"}else{"400 Bad Request"};
+    let _=stream.set_write_timeout(Some(Duration::from_secs(1)));
+    // A static local page must not initiate any requests or disclose the
+    // callback URL. The application alone validates/exchanges the response.
+    let _=write!(stream,"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Language: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",language.code(),body.len());
+}
+
 pub struct BrowserLogin{cancel:Arc<AtomicBool>,rx:Option<mpsc::Receiver<Result<Session>>>}
 impl Drop for BrowserLogin{fn drop(&mut self){self.cancel.store(true,Ordering::Release);if let Some(rx)=self.rx.take(){thread::spawn(move||{if let Ok(Ok(s))=rx.recv(){let _=revoke(s,&Https);}});}}}
 impl BrowserLogin{pub fn poll(&self)->Option<Result<Session>>{match self.rx.as_ref()?.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Connexion interrompue")),Err(_)=>None}}}
-pub fn begin(profile:Option<usize>,plan:bool)->Result<(BrowserLogin,String)>{for exe in ["/usr/bin/curl","/usr/bin/openssl"]{let m=fs::metadata(exe).map_err(|_|"curl ou OpenSSL manquant")?;if !m.is_file()||m.mode()&0o111==0{return Err("curl ou OpenSSL indisponible")}}let mut store=Store::open()?;let selected=profile.map(|i|store.profiles.registrations.get(i).cloned().ok_or("Compte inconnu")).transpose()?;
+pub fn begin(profile:Option<usize>,plan:bool)->Result<(BrowserLogin,String)>{begin_with_language(profile,plan,"en")}
+pub fn begin_with_language(profile:Option<usize>,plan:bool,locale:&str)->Result<(BrowserLogin,String)>{let language=Language::from_locale(locale);for exe in ["/usr/bin/curl","/usr/bin/openssl"]{let m=fs::metadata(exe).map_err(|_|"curl ou OpenSSL manquant")?;if !m.is_file()||m.mode()&0o111==0{return Err("curl ou OpenSSL indisponible")}}let mut store=Store::open()?;let selected=profile.map(|i|store.profiles.registrations.get(i).cloned().ok_or("Compte inconnu")).transpose()?;
     let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).map_err(|_|"Callback local indisponible")?;listener.set_nonblocking(true).map_err(|_|"Callback local indisponible")?;let port=listener.local_addr().map_err(|_|"Callback local indisponible")?.port();let attempt=protocol::Attempt::begin(&store.profiles.host,selected.as_ref().map(|r|r.client_id.as_str()),port,plan)?.with_login_hint(selected.as_ref().map(|r|r.email.as_str()));let url=attempt.authorization_url();let(cancel,worker_cancel)={let a=Arc::new(AtomicBool::new(false));(a.clone(),a)};let(tx,rx)=mpsc::channel();thread::spawn(move||{
-        let result=(||{let start=Instant::now();let pending=loop{if worker_cancel.load(Ordering::Acquire)||start.elapsed()>TTL{return Err("Connexion annulée ou expirée")};match listener.accept(){Ok((mut stream,peer))=>{if !peer.ip().is_loopback(){reply(&mut stream,false);continue}match callback_request(&mut stream,port){Ok(target)=>{let result=attempt.callback("GET",&target);reply(&mut stream,result.is_ok());break result?},Err(_)=>{reply(&mut stream,false);continue}}},Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(30)),_=>return Err("Callback local indisponible")}};
+        let result=(||{let start=Instant::now();let pending=loop{if worker_cancel.load(Ordering::Acquire)||start.elapsed()>TTL{return Err("Connexion annulée ou expirée")};match listener.accept(){Ok((mut stream,peer))=>{if !peer.ip().is_loopback(){reply(&mut stream,false,language);continue}match callback_request(&mut stream,port){Ok(target)=>{let result=attempt.callback("GET",&target);reply(&mut stream,result.is_ok(),language);break result?},Err(_)=>{reply(&mut stream,false,language);continue}}},Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(30)),_=>return Err("Callback local indisponible")}};
         drop(listener);if worker_cancel.load(Ordering::Acquire){return Err("Connexion annulée")};let session=exchange(pending,&Https,selected.as_ref())?;if worker_cancel.load(Ordering::Acquire){let _=revoke(session,&Https);return Err("Connexion annulée")};if let Err(e)=store.register(session.registration.clone()){let _=revoke(session,&Https);return Err(e)};Ok(session)})();if let Err(mpsc::SendError(Ok(session)))=tx.send(result){let _=revoke(session,&Https);}
     });Ok((BrowserLogin{cancel,rx:Some(rx)},url))}
 
@@ -160,7 +172,69 @@ mod tests{
  fn pending()->protocol::PendingExchange{let a=protocol::Attempt::begin(&protocol::new_host_id().unwrap(),None,1455,true).unwrap();let u=a.authorization_url();let state=u.split('&').find_map(|s|s.strip_prefix("state=")).unwrap().to_owned();a.callback("GET",&format!("/auth/callback?code=fictitious-code&state={state}&client_id={CLIENT}")).unwrap()}
  #[test]fn exchange_scope_revoke_and_failure(){let key=Key::create();let p=pending();let token=key.sign(header(),claims(p.expected_nonce()));let mut m=Mock{response:json!({"id_token":token,"access_token":"fictional-access","refresh_token":"fictional-refresh","token_type":"Bearer","expires_in":3600,"scope":"openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"}).to_string().into_bytes(),jwks:key.jwks.to_string().into_bytes(),revocation:REVOKE.into(),posts:Default::default()};let session=exchange(p,&m,None).unwrap();assert_eq!(session.summary()["plan"],true);assert!(!session.summary().to_string().contains("fictional-access"));assert!(m.posts.borrow()[0].contains("code_verifier="));assert!(m.posts.borrow()[0].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"));revoke(session,&m).unwrap();assert!(m.posts.borrow()[1].contains("token=fictional-refresh"));let p=pending();let token=key.sign(header(),claims(p.expected_nonce()));m.response=json!({"id_token":token,"access_token":"fictional-access","refresh_token":"fictional-refresh","token_type":"Bearer","expires_in":3600,"scope":"openid profile email"}).to_string().into_bytes();let s=exchange(p,&m,None).unwrap();assert_eq!(s.summary()["plan"],false);m.revocation="https://example.invalid/revoke".into();let count=m.posts.borrow().len();assert!(revoke(s,&m).is_err());assert_eq!(m.posts.borrow().len(),count);assert!(exchange(pending(),&m,None).is_err());assert!(Https.get("https://example.invalid").is_err());}
  #[test]fn private_profiles_and_lock(){let root=tmp();let dir=root.join("siwc");let mut s=Store::at(dir.clone()).unwrap();let host=s.profiles.host.clone();assert!(Store::at(dir.clone()).is_err());s.register(Registration{client_id:CLIENT.into(),subject:"synthetic".into(),email:"fictional@example.invalid".into()}).unwrap();assert!(s.register(Registration{client_id:CLIENT.into(),subject:"different".into(),email:"fictional@example.invalid".into()}).is_err());drop(s);let s=Store::at(dir.clone()).unwrap();assert_eq!(host,s.profiles.host);assert_eq!(s.profiles.registrations.len(),1);let b=read_private(&dir.join("profiles.json")).unwrap();assert!(!String::from_utf8(b).unwrap().contains("token"));drop(s);fs::set_permissions(dir.join("profiles.json"),fs::Permissions::from_mode(0o644)).unwrap();assert!(Store::at(dir.clone()).is_err());fs::remove_file(dir.join("profiles.json")).unwrap();fs::remove_file(dir.join("lock")).unwrap();fs::remove_dir(dir).unwrap();fs::remove_dir(root).unwrap();}
- #[test]fn actual_loopback_header_gate(){let run=|req:&str,ok:bool|{let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();let port=listener.local_addr().unwrap().port();let req=req.replace("PORT",&port.to_string());let t=thread::spawn(move||{let mut c=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();c.write_all(req.as_bytes()).unwrap();let mut text=String::new();c.read_to_string(&mut text).unwrap();assert!(text.contains(if ok{"200 OK"}else{"400 Bad Request"}));assert!(!text.contains("secret-test"));});let(mut c,peer)=listener.accept().unwrap();assert!(peer.ip().is_loopback());let r=callback_request(&mut c,port);assert_eq!(r.is_ok(),ok);reply(&mut c,ok);drop(c);t.join().unwrap();};run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",true);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: localhost:PORT\r\n\r\n",false);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);run("POST /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);}
+ #[test]
+ fn actual_callback_html_responses(){
+    // Execute the real HTTP parser, state/client validation and response
+    // writer on loopback. Stop before any token exchange/network request.
+    for locale in ["fr_CA","en_US"]{
+        let language=Language::from_locale(locale);
+        for case in ["valid","declined","wrong-state","duplicate-state","bad-host","bad-method"]{
+            let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+            let port=listener.local_addr().unwrap().port();
+            let attempt=protocol::Attempt::begin(&protocol::new_host_id().unwrap(),None,port,true).unwrap();
+            let url=attempt.authorization_url();
+            let state=url.split('&').find_map(|v|v.strip_prefix("state=")).unwrap().to_owned();
+            let query=match case{
+                "declined"=>format!("state={state}&error=access_denied&error_description=private-synthetic-diagnostic"),
+                "wrong-state"=>format!("state=invalid-synthetic-state&code=synthetic-secret-code&client_id={CLIENT}"),
+                "duplicate-state"=>format!("state={state}&state=invalid-synthetic-state&code=synthetic-secret-code&client_id={CLIENT}"),
+                _=>format!("state={state}&code=synthetic-secret-code&client_id={CLIENT}"),
+            };
+            let host=if case=="bad-host"{format!("localhost:{port}")}else{format!("127.0.0.1:{port}")};
+            let method=if case=="bad-method"{"POST"}else{"GET"};
+            let request=format!("{method} /auth/callback?{query} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            let client=thread::spawn(move||{
+                let mut c=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();
+                c.write_all(request.as_bytes()).unwrap();
+                let mut response=String::new();c.read_to_string(&mut response).unwrap();response
+            });
+            let(mut stream,peer)=listener.accept().unwrap();
+            assert!(peer.ip().is_loopback());
+            let validated=callback_request(&mut stream,port).and_then(|target|attempt.callback("GET",&target)).is_ok();
+            assert_eq!(validated,case=="valid");
+            reply(&mut stream,validated,language);drop(stream);
+            let response=client.join().unwrap();let (header,body)=response.split_once("\r\n\r\n").unwrap();
+            assert!(header.starts_with(if validated{"HTTP/1.1 200 OK"}else{"HTTP/1.1 400 Bad Request"}));
+            assert!(header.contains("Content-Type: text/html; charset=utf-8"));
+            assert!(header.contains(&format!("Content-Language: {}",language.code())));
+            assert!(header.contains("Cache-Control: no-store"));
+            assert!(header.contains("Referrer-Policy: no-referrer"));
+            assert!(header.contains("X-Content-Type-Options: nosniff"));
+            assert!(header.contains("X-Frame-Options: DENY"));
+            assert!(header.contains("Content-Security-Policy: default-src 'none';"));
+            assert!(header.contains(&format!("Content-Length: {}",body.len())));
+            assert!(body.contains(&format!("<html lang=\"{}\">",language.code())));
+            assert!(body.contains("<svg xmlns=")&&body.contains("Wapititune"));
+            assert!(body.contains(if validated{"class=\"received\""}else{"class=\"incomplete\""}));
+            match (language,validated){
+                (Language::French,true)=>assert!(body.contains("La connexion au compte n’est pas encore confirmée.")),
+                (Language::English,true)=>assert!(body.contains("Your account connection has not yet been confirmed.")),
+                (Language::French,false)=>assert!(body.contains("L’autorisation n’a pas abouti")),
+                (Language::English,false)=>assert!(body.contains("Authorization not completed")),
+            }
+            for forbidden in [&state[..],"synthetic-secret-code","private-synthetic-diagnostic","invalid-synthetic-state",CLIENT,"<script","{{","access_denied"]{
+                assert!(!response.contains(forbidden),"unexpected value in callback response");
+            }
+            // Opt-in, test-only export of actual synthetic HTTP bodies for
+            // visual verification. Never accepts real login responses.
+            if (case=="valid"||case=="declined")&&let Some(directory)=std::env::var_os("WAPITITUNE_CALLBACK_TEST_DIR"){
+                let path=PathBuf::from(directory).join(format!("callback-{}-{case}.html",language.code()));
+                OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).unwrap().write_all(body.as_bytes()).unwrap();
+            }
+        }
+    }
+ }
+ #[test]fn actual_loopback_header_gate(){let run=|req:&str,ok:bool|{let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();let port=listener.local_addr().unwrap().port();let req=req.replace("PORT",&port.to_string());let t=thread::spawn(move||{let mut c=TcpStream::connect((Ipv4Addr::LOCALHOST,port)).unwrap();c.write_all(req.as_bytes()).unwrap();let mut text=String::new();c.read_to_string(&mut text).unwrap();assert!(text.contains(if ok{"200 OK"}else{"400 Bad Request"}));assert!(!text.contains("secret-test"));});let(mut c,peer)=listener.accept().unwrap();assert!(peer.ip().is_loopback());let r=callback_request(&mut c,port);assert_eq!(r.is_ok(),ok);reply(&mut c,ok,Language::English);drop(c);t.join().unwrap();};run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",true);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: localhost:PORT\r\n\r\n",false);run("GET /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);run("POST /auth/callback?code=secret-test HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n",false);}
 }
 
 // Separate explicit ChatGPT-plan requests. No other endpoint, tool or fallback.

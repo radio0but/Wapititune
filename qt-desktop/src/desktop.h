@@ -135,8 +135,13 @@ inline QString translate_ui_status(const QString& source){
     const auto bytes=source.toUtf8();
     return QCoreApplication::translate("WapitituneStatus",bytes.constData());
 }
+inline QString current_ui_language(){
+    // Cache the language used by this process, not a pending next-launch preference.
+    static const QString language=pick_ui_language();
+    return language;
+}
 inline void install_wapititune_translations(){
-    const auto language=pick_ui_language();
+    const auto language=current_ui_language();
     static QTranslator appTranslations, qtTranslations;
     if(language!="fr"&&appTranslations.load(":/wapititune/i18n/wapititune_"+language+".qm"))
         QCoreApplication::installTranslator(&appTranslations);
