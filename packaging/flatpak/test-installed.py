@@ -39,8 +39,13 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
           f"--env=HOME={d}",f"--env=XDG_CONFIG_HOME={d/'config'}",f"--env=XDG_CACHE_HOME={d/'cache'}",f"--env=XDG_DATA_HOME={d/'data'}",
           "--env=QT_QPA_PLATFORM=offscreen","--env=QT_QUICK_BACKEND=software","--env=QT_QUICK_CONTROLS_STYLE=Fusion","--env=WAPITITUNE_MPRIS=0"]
     ref=f"{APP}//{a.branch}"
+    # Flatpak deliberately forces its XDG directories after command-line
+    # env options. Set synthetic paths inside the sandbox process instead.
+    wrapper='export HOME="$1" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache" XDG_DATA_HOME="$1/data" TMPDIR=/tmp; shift; exec "$@"'
+    def launch(exe,*args,extra=()):
+        return [*base,*extra,"--command=sh",ref,"-c",wrapper,"sh",str(d),exe,*map(str,args)]
     def cmd(*args):
-        r=subprocess.run([*base,"--command=rockdock",ref,*map(str,args)],env=env,capture_output=True,text=True,timeout=90)
+        r=subprocess.run(launch("/app/bin/rockdock",*args),env=env,capture_output=True,text=True,timeout=90)
         assert r.returncode==0,(r.stdout,r.stderr)
         return r
     def local(op,lease,payload=None,ok=True):
@@ -55,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     extra=["--env=ROCKDOCK_QT_CAPTURE_MODE=remote-assistant",f"--env=ROCKDOCK_QT_CAPTURE={d/'capture.png'}",
            f"--env=ROCKDOCK_QT_TEST_APPEND={target}",'--env=ROCKDOCK_QT_FOLDER_CHOICE={"remote":"queue-live"}']
     with log.open("w") as f:
-        proc=subprocess.Popen([*base,*extra,"--command=rockdock-qt",ref,str(owned)],env=env,stdout=f,stderr=f)
+        proc=subprocess.Popen(launch("/app/bin/rockdock-qt",owned,extra=extra),env=env,stdout=f,stderr=f)
     try:
         def ready():
             if proc.poll() is not None:raise RuntimeError(log.read_text())
