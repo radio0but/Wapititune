@@ -7,7 +7,7 @@ import QtQuick.Window
 Window {
     id: visual
     objectName: "wapitiVisualWindow"
-    title: "WapitiVisual"
+    title: qsTranslate("WapitituneUI", "WapitiVisual")
     width: 1000; height: 680
     minimumWidth: 520; minimumHeight: 320
     color: "#060915"
@@ -99,13 +99,13 @@ Window {
                 spacing:14
                 ColumnLayout{
                     Layout.fillWidth:true
-                    Label{text:"WAPITI / VISUAL";font.bold:true;font.letterSpacing:2.2;color:"#dceaff";font.pixelSize:15}
-                    Label{Layout.fillWidth:true;text:visual.trackTitle||"Aucun morceau";color:"#ffffff";font.pixelSize:19;font.bold:true;elide:Text.ElideRight}
+                    Label{text:qsTranslate("WapitituneUI", "WAPITI / VISUAL");font.bold:true;font.letterSpacing:2.2;color:"#dceaff";font.pixelSize:15}
+                    Label{Layout.fillWidth:true;text:visual.trackTitle||qsTranslate("WapitituneUI", "Aucun morceau");color:"#ffffff";font.pixelSize:19;font.bold:true;elide:Text.ElideRight}
                     Label{Layout.fillWidth:true;text:visual.trackArtist;color:"#a0afc8";elide:Text.ElideRight}
                 }
-                ComboBox{model:visual.styleNames;currentIndex:visual.styleIndex;onActivated:visual.styleIndex=currentIndex;Accessible.name:"Style de visualisation"}
-                Button{text:visual.visibility===Window.FullScreen?(visual.embeddedActive?"Bibliothèque":"Fenêtre"):"Plein écran";onClicked:visual.toggleFullscreen()}
-                Button{text:"Fermer";onClicked:{visual.hide();if(visual.embeddedActive)visual.closeRequested()}}
+                ComboBox{model:visual.styleNames;currentIndex:visual.styleIndex;onActivated:visual.styleIndex=currentIndex;Accessible.name:qsTranslate("WapitituneUI", "Style de visualisation")}
+                Button{text:visual.visibility===Window.FullScreen?(visual.embeddedActive?qsTranslate("WapitituneUI", "Bibliothèque"):qsTranslate("WapitituneUI", "Fenêtre")):qsTranslate("WapitituneUI", "Plein écran");onClicked:visual.toggleFullscreen()}
+                Button{text:qsTranslate("WapitituneUI", "Fermer");onClicked:{visual.hide();if(visual.embeddedActive)visual.closeRequested()}}
             }
         }
         Rectangle{
@@ -116,14 +116,14 @@ Window {
             RowLayout{
                 anchors{fill:parent;margins:16}
                 spacing:10
-                Button{text:"⏮";Accessible.name:"Précédent";onClicked:visual.previousTrack()}
-                Button{text:visual.playing?"Ⅱ":"▶";Accessible.name:visual.playing?"Pause":"Lecture";onClicked:visual.togglePlayback()}
-                Button{text:"⏭";Accessible.name:"Suivant";onClicked:visual.nextTrack()}
-                Label{text:"Volume";color:"#c5d4e9"}
-                Slider{Layout.preferredWidth:114;from:0;to:1;value:visual.volume;onMoved:visual.setVolume(value);Accessible.name:"Volume"}
+                Button{text:"⏮";Accessible.name:qsTranslate("WapitituneUI", "Précédent");onClicked:visual.previousTrack()}
+                Button{text:visual.playing?"Ⅱ":"▶";Accessible.name:visual.playing?"Pause":qsTranslate("WapitituneUI", "Lecture");onClicked:visual.togglePlayback()}
+                Button{text:"⏭";Accessible.name:qsTranslate("WapitituneUI", "Suivant");onClicked:visual.nextTrack()}
+                Label{text:qsTranslate("WapitituneUI", "Volume");color:"#c5d4e9"}
+                Slider{Layout.preferredWidth:114;from:0;to:1;value:visual.volume;onMoved:visual.setVolume(value);Accessible.name:qsTranslate("WapitituneUI", "Volume")}
                 Item{Layout.fillWidth:true}
-                Label{text:!visual.vizTapAvailable?"Signal indisponible":visual.paused?"Pause":visual.playing?(visual.vizEnergy>.015?"Signal audio en direct":"En attente du signal"):"Lecture arrêtée";color:"#b8c9de";font.pixelSize:12}
-                Label{text:visual.software?"Mode logiciel":"Rendu shader";color:"#b8c9de";font.pixelSize:11}
+                Label{text:!visual.vizTapAvailable?qsTranslate("WapitituneUI", "Signal indisponible"):visual.paused?"Pause":visual.playing?(visual.vizEnergy>.015?qsTranslate("WapitituneUI", "Signal audio en direct"):qsTranslate("WapitituneUI", "En attente du signal")):qsTranslate("WapitituneUI", "Lecture arrêtée");color:"#b8c9de";font.pixelSize:12}
+                Label{text:visual.software?qsTranslate("WapitituneUI", "Mode logiciel"):qsTranslate("WapitituneUI", "Rendu shader");color:"#b8c9de";font.pixelSize:11}
             }
         }
     }

@@ -18,7 +18,7 @@ Pane {
     property string folderPid: ""
     property string query: ""
     readonly property bool opened:visible
-    readonly property var groupDefinitions:[{key:"mix",label:"Genius et mix"},{key:"smart",label:"Listes intelligentes"},{key:"ordinary",label:"Listes ordinaires"},{key:"folder",label:"Dossiers"}]
+    readonly property var groupDefinitions:[{key:"mix",label:qsTranslate("WapitituneUI", "Genius et mix")},{key:"smart",label:qsTranslate("WapitituneUI", "Listes intelligentes")},{key:"ordinary",label:qsTranslate("WapitituneUI", "Listes ordinaires")},{key:"folder",label:qsTranslate("WapitituneUI", "Dossiers")}]
     function kind(p){if(p.folder)return "folder";if(p.smart_kind==="genius"||!!p.recommendation)return "mix";if(p.smart)return "smart";return "ordinary"}
     readonly property var folderMatches:folderPid?playlists.filter(p=>p.folder&&p.persistent_id===folderPid&&!p.system&&p.visible!==false):[]
     readonly property var grouped:{
@@ -98,18 +98,18 @@ Pane {
     ColumnLayout{
         anchors.fill:parent;spacing:8
         RowLayout{Layout.fillWidth:true
-            Label{text:mosaic.allLists?"Listes de lecture":"Genius et listes intelligentes";font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-            ToolButton{text:"▣";checkable:true;checked:!mosaic.listMode;Accessible.name:"Mosaïque des listes";onClicked:mosaic.modeRequested(false)}
-            ToolButton{text:"☷";checkable:true;checked:mosaic.listMode;Accessible.name:"Vue en liste";onClicked:mosaic.modeRequested(true)}
+            Label{text:mosaic.allLists?qsTranslate("WapitituneUI", "Listes de lecture"):qsTranslate("WapitituneUI", "Genius et listes intelligentes");font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+            ToolButton{text:"▣";checkable:true;checked:!mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Mosaïque des listes");onClicked:mosaic.modeRequested(false)}
+            ToolButton{text:"☷";checkable:true;checked:mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Vue en liste");onClicked:mosaic.modeRequested(true)}
         }
         RowLayout{Layout.fillWidth:true
-            Button{visible:mosaic.folderPid.length>0;text:"‹ Toutes les listes";onClicked:mosaic.chooseFolder("")}
-            Label{visible:mosaic.folderPid.length>0;text:mosaic.folderMatches.length===1?mosaic.folderMatches[0].name:"Dossier indéterminé";font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText}
-            CheckBox{text:"Toutes les listes";checked:mosaic.allLists;onToggled:mosaic.filterRequested(checked)}
+            Button{visible:mosaic.folderPid.length>0;text:qsTranslate("WapitituneUI", "‹ Toutes les listes");onClicked:mosaic.chooseFolder("")}
+            Label{visible:mosaic.folderPid.length>0;text:mosaic.folderMatches.length===1?mosaic.folderMatches[0].name:qsTranslate("WapitituneUI", "Dossier indéterminé");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText}
+            CheckBox{text:qsTranslate("WapitituneUI", "Toutes les listes");checked:mosaic.allLists;onToggled:mosaic.filterRequested(checked)}
             Item{Layout.fillWidth:true}
-            Label{text:mosaic.cardCount+" élément(s)";color:mosaic.palette.mid}
+            Label{text:mosaic.cardCount+qsTranslate("WapitituneUI", " élément(s)");color:mosaic.palette.mid}
         }
-        Label{visible:mosaic.eligible.length===0;Layout.fillWidth:true;Layout.fillHeight:true;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;wrapMode:Text.WordWrap;text:"Aucune liste dans cette vue."}
+        Label{visible:mosaic.eligible.length===0;Layout.fillWidth:true;Layout.fillHeight:true;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Aucune liste dans cette vue.")}
         ListView{
             id:list;visible:mosaic.eligible.length>0;Layout.fillWidth:true;Layout.fillHeight:true;clip:true
             model:mosaic.visualRows;cacheBuffer:mosaic.listMode?160:240
@@ -160,6 +160,6 @@ Pane {
             }
             ScrollBar.vertical:ScrollBar{}
         }
-        RowLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:mosaic.palette.mid;text:"Types reconnus uniquement : les anciennes listes sans marqueur restent ordinaires."} BusyIndicator{running:mosaic.loading;visible:running;Layout.preferredWidth:28;Layout.preferredHeight:28}}
+        RowLayout{Layout.fillWidth:true;Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:mosaic.palette.mid;text:qsTranslate("WapitituneUI", "Types reconnus uniquement : les anciennes listes sans marqueur restent ordinaires.")} BusyIndicator{running:mosaic.loading;visible:running;Layout.preferredWidth:28;Layout.preferredHeight:28}}
     }
 }

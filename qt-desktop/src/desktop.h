@@ -2,6 +2,14 @@
 #ifndef WAPITITUNE_DESKTOP_H
 #define WAPITITUNE_DESKTOP_H
 #include <QCoreApplication>
+#include <QTranslator>
+#include <QLocale>
+#include <QSettings>
+#include <QLibraryInfo>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonDocument>
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QIcon>
@@ -76,6 +84,59 @@ inline void set_wapititune_application_identity(){
     QGuiApplication::setApplicationDisplayName("Wapititune");
     QGuiApplication::setDesktopFileName("io.github.radio0but.Wapititune");
     QGuiApplication::setWindowIcon(QIcon(":/wapititune/icons/app.svg"));
+}
+// Language selection affects presentation only, never library records or protocol keys.
+inline QStringList available_ui_languages(){
+    QStringList result{"fr"};
+    for(const auto& file:QDir(":/wapititune/i18n").entryList({"wapititune_*.qm"},QDir::Files)){
+        const auto code=file.mid(11,file.size()-14);
+        if(!code.isEmpty()&&!result.contains(code))result.append(code);
+    }
+    return result;
+}
+inline QString ui_languages_json(){
+    QJsonArray list{QJsonObject{{"key","system"},{"label",QCoreApplication::translate("WapitituneUI","Langue du système")}}};
+    for(const auto& code:available_ui_languages()){
+        const QLocale locale(code);
+        auto label=locale.nativeLanguageName();
+        if(label.isEmpty())label=code;
+        // Distinguish regional catalogs where explicitly provided.
+        if(code.contains('_')&&!locale.nativeTerritoryName().isEmpty())
+            label+=" ("+locale.nativeTerritoryName()+")";
+        list.append(QJsonObject{{"key",code},{"label",label}});
+    }
+    return QString::fromUtf8(QJsonDocument(list).toJson(QJsonDocument::Compact));
+}
+inline QString ui_language_preference(){
+    QSettings settings("Wapititune","Wapititune");
+    const auto value=settings.value("interface/language","system").toString();
+    return available_ui_languages().contains(value)?value:QString("system");
+}
+inline bool save_ui_language_preference(const QString& language){
+    if(language!="system"&&!available_ui_languages().contains(language))return false;
+    QSettings settings("Wapititune","Wapititune");
+    settings.setValue("interface/language",language);settings.sync();
+    return settings.status()==QSettings::NoError;
+}
+inline QString pick_ui_language(){
+    QString language=ui_language_preference();
+    if(language!="system")return language;
+    const auto available=available_ui_languages();
+    for(auto code:QLocale::system().uiLanguages()){
+        code.replace('-','_');
+        if(available.contains(code))return code;
+        const auto base=code.section('_',0,0).toLower();
+        if(available.contains(base))return base;
+    }
+    return "en";
+}
+inline void install_wapititune_translations(){
+    const auto language=pick_ui_language();
+    static QTranslator appTranslations, qtTranslations;
+    if(language!="fr"&&appTranslations.load(":/wapititune/i18n/wapititune_"+language+".qm"))
+        QCoreApplication::installTranslator(&appTranslations);
+    if(qtTranslations.load(QLocale(language),"qtbase","_",QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        QCoreApplication::installTranslator(&qtTranslations);
 }
 inline void enable_window_alpha(){QQuickWindow::setDefaultAlphaBuffer(true);}
 

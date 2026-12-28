@@ -172,7 +172,8 @@ ApplicationWindow {
     Timer{interval:80;repeat:true;running:root.startupModifierProbe&&backend.smokeCapture.length===0;onTriggered:root.probeStartupLibraryModifier()}
     minimumWidth: root.miniPlayer?220:Math.min(840,Math.max(640,(Screen.desktopAvailableWidth||840)-24))
     minimumHeight: root.miniPlayer?220:Math.min(540,Math.max(420,(Screen.desktopAvailableHeight||540)-32))
-    title: "Wapititune · "+(backend.libraryName||"Bibliothèque musicale")
+    readonly property string displayStatus:qsTranslate("WapitituneStatus",backend.status)
+    title: qsTranslate("WapitituneUI", "Wapititune · ")+(backend.libraryName||qsTranslate("WapitituneUI", "Bibliothèque musicale"))
     color: "transparent"
     background:Rectangle{
         color:root.palette.window
@@ -229,11 +230,11 @@ ApplicationWindow {
     }
     Dialog{
         id:refreshRecommendationConfirm;anchors.centerIn:parent;modal:true
-        title:"Actualiser cette liste similaire"
+        title:qsTranslate("WapitituneUI", "Actualiser cette liste similaire")
         ColumnLayout{
             width:refreshRecommendationConfirm.availableWidth
-            Label{text:"Remplacer les morceaux de cette liste par les suggestions actuelles ? Les fichiers ne sont pas modifiés, et la modification reste annulable.";wrapMode:Text.WordWrap;Layout.preferredWidth:440}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:refreshRecommendationConfirm.close()} Button{text:"Actualiser";onClicked:{
+            Label{text:qsTranslate("WapitituneUI", "Remplacer les morceaux de cette liste par les suggestions actuelles ? Les fichiers ne sont pas modifiés, et la modification reste annulable.");wrapMode:Text.WordWrap;Layout.preferredWidth:440}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:refreshRecommendationConfirm.close()} Button{text:qsTranslate("WapitituneUI", "Actualiser");onClicked:{
                 if(root.currentRecommendation)backend.refreshRecommendationPlaylist(backend.selectedOrdinal,root.currentRecommendation.seed_id,recommendationSize.currentValue)
                 refreshRecommendationConfirm.close()
             }}}
@@ -241,35 +242,35 @@ ApplicationWindow {
     }
     Dialog{
         id:recommendationDialog;anchors.centerIn:parent;modal:true
-        title:"Créer une liste de morceaux similaires"
+        title:qsTranslate("WapitituneUI", "Créer une liste de morceaux similaires")
         width:Math.min(710,root.width-34);height:Math.min(610,root.height-45)
         property bool committing:false
         onOpened:committing=false
         onClosed:if(backend.busy&&!committing)backend.cancel()
         ColumnLayout{
             anchors.fill:parent;spacing:8
-            Label{font.bold:true;font.pixelSize:17;text:root.recommendations.seed_title||"Morceau sélectionné";elide:Text.ElideRight;Layout.fillWidth:true}
+            Label{font.bold:true;font.pixelSize:17;text:root.recommendations.seed_title||qsTranslate("WapitituneUI", "Morceau sélectionné");elide:Text.ElideRight;Layout.fillWidth:true}
             Label{text:root.recommendations.seed_artist||"";Layout.fillWidth:true;elide:Text.ElideRight}
             Label{
-                text:root.recommendations.source==="listenbrainz"?"ListenBrainz · similitudes de la communauté":
+                text:root.recommendations.source==="listenbrainz"?qsTranslate("WapitituneUI", "ListenBrainz · similitudes de la communauté"):
                     root.recommendations.source==="cache"?"ListenBrainz · cache du "+new Date(root.recommendations.cached_at*1000).toLocaleDateString():
                     "Suggestions par genre, artiste et époque · hors ligne"
                 font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap
             }
             Label{
-                text:root.recommendations.note||(backend.busy?"Aucune donnée envoyée automatiquement.":backend.status)
+                text:root.recommendations.note||(backend.busy?qsTranslate("WapitituneUI", "Aucune donnée envoyée automatiquement."):root.displayStatus)
                 Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.87
             }
             Label{
-                text:(root.recommendations.tagged_tracks!==undefined?root.recommendations.tagged_tracks+" pistes identifiées par MBID. ":"")+
+                text:(root.recommendations.tagged_tracks!==undefined?root.recommendations.tagged_tracks+qsTranslate("WapitituneUI", " pistes identifiées par MBID. "):"")+
                     (root.recommendations.ambiguous?"Versions ambiguës ignorées : "+root.recommendations.ambiguous+". ":"")+
                     (root.recommendations.unmatched?"Pistes non disponibles localement : "+root.recommendations.unmatched+".":"")
                 Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
             }
             RowLayout{
                 Layout.fillWidth:true
-                Button{id:recommendationOnlineButton;text:"Utiliser ListenBrainz…";enabled:!backend.busy&&!!root.recommendations.seed_mbid;onClicked:confirmRecommendationsOnline.open()}
-                Button{id:recommendationAssociateButton;text:"Associer un MBID…";enabled:(!backend.directReadonly||backend.nativeEditable)&&!backend.busy&&root.recommendationSeed.length>0;onClicked:{recordingMbid.text=root.recommendations.seed_mbid||"";verifiedMbid.checked=false;mbidDialog.open()}}
+                Button{id:recommendationOnlineButton;text:qsTranslate("WapitituneUI", "Utiliser ListenBrainz…");enabled:!backend.busy&&!!root.recommendations.seed_mbid;onClicked:confirmRecommendationsOnline.open()}
+                Button{id:recommendationAssociateButton;text:qsTranslate("WapitituneUI", "Associer un MBID…");enabled:(!backend.directReadonly||backend.nativeEditable)&&!backend.busy&&root.recommendationSeed.length>0;onClicked:{recordingMbid.text=root.recommendations.seed_mbid||"";verifiedMbid.checked=false;mbidDialog.open()}}
                 Item{Layout.fillWidth:true}
                 BusyIndicator{running:backend.busy;visible:running;Layout.preferredWidth:30;Layout.preferredHeight:30}
             }
@@ -295,15 +296,15 @@ ApplicationWindow {
                     ScrollBar.vertical:ScrollBar{}
                 }
             }
-            Label{text:"Nom de la nouvelle liste";Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Nom de la nouvelle liste");Layout.fillWidth:true}
             TextField{id:recommendationName;Layout.fillWidth:true;maximumLength:250}
-            Label{visible:!backend.busy&&(root.recommendations.items||[]).length<2;text:"Aucune autre piste locale ne correspond pour l’instant.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{id:recommendationReadonlyNotice;visible:backend.directReadonly&&!backend.nativeEditable;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Bibliothèque ITL en lecture seule : les suggestions sont consultables, mais aucune liste ne peut y être enregistrée. Pour l’essayer, créez une nouvelle copie ITL modifiable ; votre fichier d’origine reste intact."}
-            Button{id:recommendationEditableCopy;visible:recommendationReadonlyNotice.visible;enabled:!backend.busy;Layout.alignment:Qt.AlignLeft;text:"Créer une copie ITL modifiable…";onClicked:{recommendationDialog.close();nativeItlCopyPicker.open()}}
+            Label{visible:!backend.busy&&(root.recommendations.items||[]).length<2;text:qsTranslate("WapitituneUI", "Aucune autre piste locale ne correspond pour l’instant.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{id:recommendationReadonlyNotice;visible:backend.directReadonly&&!backend.nativeEditable;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Bibliothèque ITL en lecture seule : les suggestions sont consultables, mais aucune liste ne peut y être enregistrée. Pour l’essayer, créez une nouvelle copie ITL modifiable ; votre fichier d’origine reste intact.")}
+            Button{id:recommendationEditableCopy;visible:recommendationReadonlyNotice.visible;enabled:!backend.busy;Layout.alignment:Qt.AlignLeft;text:qsTranslate("WapitituneUI", "Créer une copie ITL modifiable…");onClicked:{recommendationDialog.close();nativeItlCopyPicker.open()}}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Fermer";onClicked:recommendationDialog.close()}
-                Button{id:recommendationSaveButton;text:"Créer la liste";enabled:!backend.busy&&(!backend.directReadonly||backend.nativeEditable)&&(root.recommendations.items||[]).length>1&&recommendationName.text.trim().length>0;onClicked:{
+                Button{text:qsTranslate("WapitituneUI", "Fermer");onClicked:recommendationDialog.close()}
+                Button{id:recommendationSaveButton;text:qsTranslate("WapitituneUI", "Créer la liste");enabled:!backend.busy&&(!backend.directReadonly||backend.nativeEditable)&&(root.recommendations.items||[]).length>1&&recommendationName.text.trim().length>0;onClicked:{
                     recommendationDialog.committing=true
                     if(backend.createRecommendationPlaylist(recommendationName.text.trim()))recommendationDialog.close()
                     else recommendationDialog.committing=false
@@ -313,26 +314,26 @@ ApplicationWindow {
     }
     Dialog{
         id:confirmRecommendationsOnline;anchors.centerIn:parent;modal:true
-        title:"Consulter ListenBrainz";width:Math.min(550,root.width-30)
+        title:qsTranslate("WapitituneUI", "Consulter ListenBrainz");width:Math.min(550,root.width-30)
         ColumnLayout{
             width:confirmRecommendationsOnline.availableWidth
-            Label{text:"Wapititune envoie uniquement l’identifiant public de cet enregistrement à ListenBrainz Labs. Aucun fichier audio, historique d’écoute, nom de bibliothèque ou autre morceau ne sera envoyé.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Wapititune envoie uniquement l’identifiant public de cet enregistrement à ListenBrainz Labs. Aucun fichier audio, historique d’écoute, nom de bibliothèque ou autre morceau ne sera envoyé.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
             Label{text:root.recommendations.seed_mbid||"";font.family:"monospace";wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{id:recommendationOnlineCancel;text:"Annuler";onClicked:confirmRecommendationsOnline.close()} Button{id:recommendationOnlineConfirm;text:"Consulter";onClicked:{confirmRecommendationsOnline.close();backend.previewRecommendations(root.recommendationSeed,true)}}}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{id:recommendationOnlineCancel;text:qsTranslate("WapitituneUI", "Annuler");onClicked:confirmRecommendationsOnline.close()} Button{id:recommendationOnlineConfirm;text:qsTranslate("WapitituneUI", "Consulter");onClicked:{confirmRecommendationsOnline.close();backend.previewRecommendations(root.recommendationSeed,true)}}}
         }
     }
     Dialog{
         id:mbidDialog;anchors.centerIn:parent;modal:true
-        title:"Associer un enregistrement MusicBrainz";width:Math.min(620,root.width-30);height:Math.min(535,root.height-55)
+        title:qsTranslate("WapitituneUI", "Associer un enregistrement MusicBrainz");width:Math.min(620,root.width-30);height:Math.min(535,root.height-55)
         ColumnLayout{
             anchors.fill:parent
-            Label{text:"Identifiant de l’enregistrement exact (pas celui de l’album ni de la piste d’une édition). Vérifiez la version dans MusicBrainz ou Picard. Cette association reste dans Wapititune. Sur une copie ITL éditable, elle est conservée dans un registre privé distinct, sans modifier le fichier ITL ni le média.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Identifiant de l’enregistrement exact (pas celui de l’album ni de la piste d’une édition). Vérifiez la version dans MusicBrainz ou Picard. Cette association reste dans Wapititune. Sur une copie ITL éditable, elle est conservée dans un registre privé distinct, sans modifier le fichier ITL ni le média.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             Button{
-                text:"Rechercher cet enregistrement sur MusicBrainz…"
+                text:qsTranslate("WapitituneUI", "Rechercher cet enregistrement sur MusicBrainz…")
                 enabled:!backend.busy&&!!root.recommendations.seed_title&&!!root.recommendations.seed_artist
                 onClicked:confirmMbSearch.open()
             }
-            Label{text:backend.busy?"Recherche en cours…":(backend.recordingCandidates.length?root.recordingCandidates.length+" candidat(s) à vérifier":backend.status);Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11}
+            Label{text:backend.busy?qsTranslate("WapitituneUI", "Recherche en cours…"):(backend.recordingCandidates.length?root.recordingCandidates.length+qsTranslate("WapitituneUI", " candidat(s) à vérifier"):root.displayStatus);Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11}
             Frame{
                 Layout.fillWidth:true;Layout.fillHeight:true;padding:0
                 ListView{
@@ -345,33 +346,33 @@ ApplicationWindow {
                         contentItem:ColumnLayout{
                             spacing:2
                             Label{text:modelData.title+" · "+modelData.artist;Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight}
-                            Label{text:(modelData.duration_ms?Math.round(modelData.duration_ms/1000)+" s · ":"")+(modelData.disambiguation||"");Layout.fillWidth:true;elide:Text.ElideRight}
+                            Label{text:(modelData.duration_ms?Math.round(modelData.duration_ms/1000)+qsTranslate("WapitituneUI", " s · "):"")+(modelData.disambiguation||"");Layout.fillWidth:true;elide:Text.ElideRight}
                             Label{text:modelData.releases.join(" / ");Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:10}
                         }
                     }
                     ScrollBar.vertical:ScrollBar{}
                 }
             }
-            TextField{id:recordingMbid;placeholderText:"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";Layout.fillWidth:true;maximumLength:36}
-            CheckBox{id:verifiedMbid;text:"J’ai vérifié l’identité de cet enregistrement.";Layout.fillWidth:true}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:"Annuler";onClicked:mbidDialog.close()} Button{id:recommendationMbidApply;text:"Associer";enabled:!backend.busy&&verifiedMbid.checked&&recordingMbid.text.length===36;onClicked:{
+            TextField{id:recordingMbid;placeholderText:qsTranslate("WapitituneUI", "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx");Layout.fillWidth:true;maximumLength:36}
+            CheckBox{id:verifiedMbid;text:qsTranslate("WapitituneUI", "J’ai vérifié l’identité de cet enregistrement.");Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true} Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:mbidDialog.close()} Button{id:recommendationMbidApply;text:qsTranslate("WapitituneUI", "Associer");enabled:!backend.busy&&verifiedMbid.checked&&recordingMbid.text.length===36;onClicked:{
                 if(backend.associateRecordingMbid(root.recommendationSeed,recordingMbid.text)){mbidDialog.close();backend.previewRecommendations(root.recommendationSeed,false)}
             }}}
         }
     }
     Dialog{
         id:confirmMbSearch;anchors.centerIn:parent;modal:true;width:Math.min(550,root.width-30)
-        title:"Rechercher dans MusicBrainz"
+        title:qsTranslate("WapitituneUI", "Rechercher dans MusicBrainz")
         ColumnLayout{
             width:confirmMbSearch.availableWidth
-            Label{text:"Une seule recherche envoie les trois champs ci-dessous. Aucun fichier, historique, chemin ni autre morceau n’est envoyé. Il faudra confirmer manuellement la bonne version.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Titre : "+(root.recommendations.seed_title||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
-            Label{text:"Artiste : "+(root.recommendations.seed_artist||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
-            Label{text:"Album : "+(root.recommendations.seed_album||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Une seule recherche envoie les trois champs ci-dessous. Aucun fichier, historique, chemin ni autre morceau n’est envoyé. Il faudra confirmer manuellement la bonne version.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Titre : ")+(root.recommendations.seed_title||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Artiste : ")+(root.recommendations.seed_artist||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Album : ")+(root.recommendations.seed_album||"");wrapMode:Text.WrapAnywhere;Layout.fillWidth:true}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:confirmMbSearch.close()}
-                Button{text:"Rechercher";onClicked:{confirmMbSearch.close();backend.searchRecordingCandidates(root.recommendationSeed)}}
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:confirmMbSearch.close()}
+                Button{text:qsTranslate("WapitituneUI", "Rechercher");onClicked:{confirmMbSearch.close();backend.searchRecordingCandidates(root.recommendationSeed)}}
             }
         }
     }
@@ -402,16 +403,16 @@ ApplicationWindow {
     onIosTargetWalPathChanged: iosRouteCurrent=false
 
     Dialog{
-        id:confirmIosImport;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-30);title:root.iosReview.host_owned_itl?"Créer la liste dans la copie ITL":"Créer une copie locale de la liste"
+        id:confirmIosImport;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-30);title:root.iosReview.host_owned_itl?qsTranslate("WapitituneUI", "Créer la liste dans la copie ITL"):qsTranslate("WapitituneUI", "Créer une copie locale de la liste")
         ColumnLayout{
             width:confirmIosImport.availableWidth
-            Label{text:root.iosReview.host_owned_itl?"Je compare chaque identité et l’ordre avec les appareils et la bibliothèque d’origine. La copie ITL éditable recevra seulement la nouvelle liste ; sa révision précédente sera sauvegardée. Aucun appareil synchronisé.":"Je compare la liste originale dans l’application Music de l’iPad à la bibliothèque iTunes d’origine. Ceci ne synchronise aucun appareil.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:root.iosReview.host_owned_itl?qsTranslate("WapitituneUI", "Je compare chaque identité et l’ordre avec les appareils et la bibliothèque d’origine. La copie ITL éditable recevra seulement la nouvelle liste ; sa révision précédente sera sauvegardée. Aucun appareil synchronisé."):qsTranslate("WapitituneUI", "Je compare la liste originale dans l’application Music de l’iPad à la bibliothèque iTunes d’origine. Ceci ne synchronise aucun appareil.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
             TextField{id:importIosName;Layout.fillWidth:true;readOnly:root.iosReview.host_owned_itl===true}
-            CheckBox{id:confirmIosChecked;text:"J’ai vérifié indépendamment les identités et l’ordre.";Layout.fillWidth:true}
+            CheckBox{id:confirmIosChecked;text:qsTranslate("WapitituneUI", "J’ai vérifié indépendamment les identités et l’ordre.");Layout.fillWidth:true}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:confirmIosImport.close()}
-                Button{text:root.iosReview.host_owned_itl?"Enregistrer dans la copie ITL":"Créer la copie locale";enabled:confirmIosChecked.checked&&importIosName.text.length>0&&!backend.busy&&(root.iosReview.host_owned_itl?backend.nativeEditable:!backend.directReadonly)&&root.iosReviewCurrent;onClicked:{
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:confirmIosImport.close()}
+                Button{text:root.iosReview.host_owned_itl?qsTranslate("WapitituneUI", "Enregistrer dans la copie ITL"):qsTranslate("WapitituneUI", "Créer la copie locale");enabled:confirmIosChecked.checked&&importIosName.text.length>0&&!backend.busy&&(root.iosReview.host_owned_itl?backend.nativeEditable:!backend.directReadonly)&&root.iosReviewCurrent;onClicked:{
                     if(root.iosReview.host_owned_itl)
                         backend.importReviewedOwnedIos(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReview.native_playlist.native_container_pid,root.iosReview.review_token,importIosName.text,true)
                     else
@@ -422,10 +423,10 @@ ApplicationWindow {
         }
         onOpened:{confirmIosChecked.checked=false;importIosName.text=root.iosReview.host_owned_itl?root.iosReview.requested_name:(root.iosReview.native_playlist||{}).name||""}
     }
-    FileDialog {id:iosDbPicker;title:"Choisir une copie de MediaLibrary.sqlitedb";onAccepted:{root.iosDbPath=selectedFile.toString();root.iosWalPath="";iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
-    FileDialog {id:iosWalPicker;title:"Choisir la copie WAL correspondante";onAccepted:{root.iosWalPath=selectedFile.toString();iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
-    FileDialog {id:iosTargetDbPicker;title:"Choisir une copie Music du deuxième appareil";onAccepted:{root.iosTargetDbPath=selectedFile.toString();root.iosTargetWalPath="";iosTargetCheckpoint.checked=false}}
-    FileDialog {id:iosTargetWalPicker;title:"Choisir la copie WAL correspondante du deuxième appareil";onAccepted:{root.iosTargetWalPath=selectedFile.toString();iosTargetCheckpoint.checked=false}}
+    FileDialog {id:iosDbPicker;title:qsTranslate("WapitituneUI", "Choisir une copie de MediaLibrary.sqlitedb");onAccepted:{root.iosDbPath=selectedFile.toString();root.iosWalPath="";iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
+    FileDialog {id:iosWalPicker;title:qsTranslate("WapitituneUI", "Choisir la copie WAL correspondante");onAccepted:{root.iosWalPath=selectedFile.toString();iosCheckpoint.checked=false;root.iosReviewCurrent=false}}
+    FileDialog {id:iosTargetDbPicker;title:qsTranslate("WapitituneUI", "Choisir une copie Music du deuxième appareil");onAccepted:{root.iosTargetDbPath=selectedFile.toString();root.iosTargetWalPath="";iosTargetCheckpoint.checked=false}}
+    FileDialog {id:iosTargetWalPicker;title:qsTranslate("WapitituneUI", "Choisir la copie WAL correspondante du deuxième appareil");onAccepted:{root.iosTargetWalPath=selectedFile.toString();iosTargetCheckpoint.checked=false}}
     property bool deviceView: false
     property string deviceSection: "summary"
     property var labReport: backend.labReport.length ? JSON.parse(backend.labReport) : ({})
@@ -508,7 +509,7 @@ ApplicationWindow {
         }
     }
     FolderDialog{
-        id:locationDestinationPicker;title:"Choisir le dossier Linux correspondant"
+        id:locationDestinationPicker;title:qsTranslate("WapitituneUI", "Choisir le dossier Linux correspondant")
         onAccepted:{
             if(root.locationRuleIndex>=0&&root.locationRuleIndex<locationRulesModel.count){
                 locationRulesModel.setProperty(root.locationRuleIndex,"destinationPath",selectedFolder.toString());root.locationRulesVersion++;root.locationDirty=true
@@ -516,31 +517,31 @@ ApplicationWindow {
         }
     }
     FileDialog{
-        id:locationReportPicker;title:"Enregistrer un nouveau rapport local des emplacements"
+        id:locationReportPicker;title:qsTranslate("WapitituneUI", "Enregistrer un nouveau rapport local des emplacements")
         fileMode:FileDialog.SaveFile;defaultSuffix:"json";nameFilters:["Rapport JSON (*.json)"]
         onAccepted:backend.exportLocationReport(root.locationRulesJson(),root.locationPreview.token,selectedFile.toString())
     }
     Dialog{
-        id:undoLocationDialog;title:"Annuler la dernière association";anchors.centerIn:parent;modal:true;popupType:Popup.Item
+        id:undoLocationDialog;title:qsTranslate("WapitituneUI", "Annuler la dernière association");anchors.centerIn:parent;modal:true;popupType:Popup.Item
         width:Math.min(535,root.width-30);standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{standardButton(Dialog.Ok).text="Restaurer les références";standardButton(Dialog.Cancel).text="Annuler"}
-        Label{width:undoLocationDialog.availableWidth;wrapMode:Text.WordWrap;text:"Restaurer les "+(root.locationUndo.count||0)+" anciens emplacements de la dernière association, même s’ils sont absents. Les titres, notes, listes et médias ne seront pas modifiés. Toute référence modifiée après cette association bloque l’annulation."}
+        Label{width:undoLocationDialog.availableWidth;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Restaurer les ")+(root.locationUndo.count||0)+qsTranslate("WapitituneUI", " anciens emplacements de la dernière association, même s’ils sont absents. Les titres, notes, listes et médias ne seront pas modifiés. Toute référence modifiée après cette association bloque l’annulation.")}
         onAccepted:{root.rememberCurrentPosition();root.resetPlayback();root.locationDirty=true;backend.undoLocations(root.locationUndoBatch)}
     }
     Dialog{
         id:locationDialog;anchors.centerIn:parent;popupType:Popup.Item
         modal:true;closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape;width:Math.min(root.width-30,900);height:Math.min(root.height-85,650)
-        title:backend.directReadonly&&!backend.nativeEditable?"Migration ITL historique — lecture seule":"Associer les emplacements des morceaux"
+        title:backend.directReadonly&&!backend.nativeEditable?qsTranslate("WapitituneUI", "Migration ITL historique — lecture seule"):qsTranslate("WapitituneUI", "Associer les emplacements des morceaux")
         ColumnLayout{
             anchors.fill:parent;spacing:6
-            Label{text:"Indiquez les anciens préfixes (C:/…, D:/…, //serveur/partage) et les dossiers Linux correspondants. Pour des chemins relatifs, utilisez « . » et choisissez le dossier iTunes original comme racine (pas le nouveau dossier Wapititune). Aucune recherche récursive ni lecture audio.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:backend.directReadonly;text:"La source reste intacte. Seul un nouvel index de consultation peut être ouvert. Si une règle contient un fichier manquant ou dangereux, précisez un préfixe plus étroit ou fermez pour continuer sans association.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:backend.directReadonly&&(root.locationPreview.historical_blocked||0)>0;text:(root.locationPreview.historical_blocked||0)+" correspondance(s) bloquent ces règles. Les chemins non associés restent inchangés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:"#b24040"}
-            Label{text:"Origines détectées : "+Object.keys(root.locationPreview.groups||{}).map(k=>k+" ("+root.locationPreview.groups[k]+")").join(" · ")+((root.locationPreview.group_count||0)>64?" · autres dans le rapport":"");visible:Object.keys(root.locationPreview.groups||{}).length>0;Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true}
+            Label{text:qsTranslate("WapitituneUI", "Indiquez les anciens préfixes (C:/…, D:/…, //serveur/partage) et les dossiers Linux correspondants. Pour des chemins relatifs, utilisez « . » et choisissez le dossier iTunes original comme racine (pas le nouveau dossier Wapititune). Aucune recherche récursive ni lecture audio.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:backend.directReadonly;text:qsTranslate("WapitituneUI", "La source reste intacte. Seul un nouvel index de consultation peut être ouvert. Si une règle contient un fichier manquant ou dangereux, précisez un préfixe plus étroit ou fermez pour continuer sans association.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:backend.directReadonly&&(root.locationPreview.historical_blocked||0)>0;text:(root.locationPreview.historical_blocked||0)+qsTranslate("WapitituneUI", " correspondance(s) bloquent ces règles. Les chemins non associés restent inchangés.");Layout.fillWidth:true;wrapMode:Text.WordWrap;color:"#b24040"}
+            Label{text:qsTranslate("WapitituneUI", "Origines détectées : ")+Object.keys(root.locationPreview.groups||{}).map(k=>k+" ("+root.locationPreview.groups[k]+")").join(" · ")+((root.locationPreview.group_count||0)>64?qsTranslate("WapitituneUI", " · autres dans le rapport"):"");visible:Object.keys(root.locationPreview.groups||{}).length>0;Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true}
             RowLayout{Layout.fillWidth:true
-                Label{text:"Ancien préfixe";font.bold:true;Layout.preferredWidth:235}
-                Label{text:"Dossier Linux";font.bold:true;Layout.fillWidth:true}
-                Button{text:"+ Ajouter une règle";enabled:!backend.busy&&locationRulesModel.count<32;onClicked:{
+                Label{text:qsTranslate("WapitituneUI", "Ancien préfixe");font.bold:true;Layout.preferredWidth:235}
+                Label{text:qsTranslate("WapitituneUI", "Dossier Linux");font.bold:true;Layout.fillWidth:true}
+                Button{text:qsTranslate("WapitituneUI", "+ Ajouter une règle");enabled:!backend.busy&&locationRulesModel.count<32;onClicked:{
                     const known=Object.keys(root.locationPreview.groups||{}),used=[];for(let i=0;i<locationRulesModel.count;i++)used.push(locationRulesModel.get(i).sourcePrefix)
                     locationRulesModel.append({sourcePrefix:known.find(g=>!used.includes(g))||"",destinationPath:""});root.locationRulesVersion++;root.locationDirty=true
                 }}
@@ -551,59 +552,59 @@ ApplicationWindow {
                     required property int index;required property string sourcePrefix;required property string destinationPath
                     property alias sourceInput:sourcePrefixField;property alias destinationInput:destinationPathField
                     width:ListView.view.width;height:34;enabled:!backend.busy
-                    TextField{id:sourcePrefixField;Accessible.name:"Ancien préfixe, règle "+(index+1);Layout.preferredWidth:235;text:sourcePrefix;placeholderText:"C:/Users/…/Music ou .";onTextEdited:{locationRulesModel.setProperty(index,"sourcePrefix",text);root.locationRulesVersion++;root.locationDirty=true}}
-                    TextField{id:destinationPathField;Accessible.name:"Dossier ou fichier Linux, règle "+(index+1);Layout.fillWidth:true;text:destinationPath;placeholderText:"/home/…/Musique";onTextEdited:{locationRulesModel.setProperty(index,"destinationPath",text);root.locationRulesVersion++;root.locationDirty=true}}
-                    Button{text:"Choisir…";Accessible.name:"Choisir le dossier Linux pour la règle "+(index+1);onClicked:{root.locationRuleIndex=index;locationDestinationPicker.open()}}
-                    ToolButton{text:"×";Accessible.name:"Supprimer la règle "+(index+1);ToolTip.text:Accessible.name;onClicked:{locationRulesModel.remove(index);root.locationRulesVersion++;root.locationDirty=true}}
+                    TextField{id:sourcePrefixField;Accessible.name:qsTranslate("WapitituneUI", "Ancien préfixe, règle ")+(index+1);Layout.preferredWidth:235;text:sourcePrefix;placeholderText:qsTranslate("WapitituneUI", "C:/Users/…/Music ou .");onTextEdited:{locationRulesModel.setProperty(index,"sourcePrefix",text);root.locationRulesVersion++;root.locationDirty=true}}
+                    TextField{id:destinationPathField;Accessible.name:qsTranslate("WapitituneUI", "Dossier ou fichier Linux, règle ")+(index+1);Layout.fillWidth:true;text:destinationPath;placeholderText:qsTranslate("WapitituneUI", "/home/…/Musique");onTextEdited:{locationRulesModel.setProperty(index,"destinationPath",text);root.locationRulesVersion++;root.locationDirty=true}}
+                    Button{text:qsTranslate("WapitituneUI", "Choisir…");Accessible.name:qsTranslate("WapitituneUI", "Choisir le dossier Linux pour la règle ")+(index+1);onClicked:{root.locationRuleIndex=index;locationDestinationPicker.open()}}
+                    ToolButton{text:"×";Accessible.name:qsTranslate("WapitituneUI", "Supprimer la règle ")+(index+1);ToolTip.text:Accessible.name;onClicked:{locationRulesModel.remove(index);root.locationRulesVersion++;root.locationDirty=true}}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
             RowLayout{
                 Layout.fillWidth:true
-                Button{id:previewLocationButton;text:"Prévisualiser";enabled:!backend.busy&&root.locationRulesValid();onClicked:root.previewLocations()}
-                Label{id:locationStatusLabel;text:backend.busy?backend.status:root.locationDirty?("Aperçu à actualiser · "+backend.status):(root.locationPreview.track_count||0)+" références examinées · "+backend.status;Layout.fillWidth:true;elide:Text.ElideRight;ToolTip.visible:locationStatusHover.hovered;ToolTip.text:text
+                Button{id:previewLocationButton;text:qsTranslate("WapitituneUI", "Prévisualiser");enabled:!backend.busy&&root.locationRulesValid();onClicked:root.previewLocations()}
+                Label{id:locationStatusLabel;text:backend.busy?root.displayStatus:root.locationDirty?("Aperçu à actualiser · "+root.displayStatus):(root.locationPreview.track_count||0)+qsTranslate("WapitituneUI", " références examinées · ")+root.displayStatus;Layout.fillWidth:true;elide:Text.ElideRight;ToolTip.visible:locationStatusHover.hovered;ToolTip.text:text
                     HoverHandler{id:locationStatusHover}}
-                Button{text:"Annuler le travail";visible:backend.busy;onClicked:backend.cancel()}
+                Button{text:qsTranslate("WapitituneUI", "Annuler le travail");visible:backend.busy;onClicked:backend.cancel()}
             }
-            Label{visible:root.locationResult.updated!==undefined||root.locationResult.restored!==undefined;text:root.locationResult.restored!==undefined?(root.locationResult.restored+" ancienne(s) référence(s) restaurée(s)."):(root.locationResult.updated||0)+" référence(s) associée(s), "+(root.locationResult.untouched||0)+" inchangée(s).";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:root.locationResult.updated!==undefined||root.locationResult.restored!==undefined;text:root.locationResult.restored!==undefined?(root.locationResult.restored+qsTranslate("WapitituneUI", " ancienne(s) référence(s) restaurée(s).")):(root.locationResult.updated||0)+qsTranslate("WapitituneUI", " référence(s) associée(s), ")+(root.locationResult.untouched||0)+qsTranslate("WapitituneUI", " inchangée(s).");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             GridLayout{
                 columns:2;Layout.fillWidth:true;visible:!!root.locationPreview.token
-                Label{text:(root.locationPreview.eligible||0)+" association(s) prête(s)";font.bold:true;Layout.fillWidth:true}
-                Label{text:(root.locationPreview.blocked||0)+" ambiguïté(s)/collision(s) bloquante(s)";font.bold:true;color:(root.locationPreview.blocked||0)>0?"#b24040":root.palette.text;Layout.fillWidth:true}
-                Label{text:((root.locationPreview.counts||{}).mapped_missing||0)+" fichier(s) proposé(s) absent(s)";Layout.fillWidth:true}
-                Label{text:((root.locationPreview.counts||{}).unmapped_legacy||0)+" ancien(s) chemin(s) non associé(s)";Layout.fillWidth:true}
-                Label{text:((root.locationPreview.counts||{}).already_associated||0)+" déjà associé(s)";Layout.fillWidth:true}
-                Label{text:((root.locationPreview.counts||{}).local_exists||0)+" référence(s) locale(s) valide(s)";Layout.fillWidth:true}
+                Label{text:(root.locationPreview.eligible||0)+qsTranslate("WapitituneUI", " association(s) prête(s)");font.bold:true;Layout.fillWidth:true}
+                Label{text:(root.locationPreview.blocked||0)+qsTranslate("WapitituneUI", " ambiguïté(s)/collision(s) bloquante(s)");font.bold:true;color:(root.locationPreview.blocked||0)>0?"#b24040":root.palette.text;Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).mapped_missing||0)+qsTranslate("WapitituneUI", " fichier(s) proposé(s) absent(s)");Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).unmapped_legacy||0)+qsTranslate("WapitituneUI", " ancien(s) chemin(s) non associé(s)");Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).already_associated||0)+qsTranslate("WapitituneUI", " déjà associé(s)");Layout.fillWidth:true}
+                Label{text:((root.locationPreview.counts||{}).local_exists||0)+qsTranslate("WapitituneUI", " référence(s) locale(s) valide(s)");Layout.fillWidth:true}
             }
-            Label{visible:!!root.locationPreview.token;text:((root.locationPreview.counts||{}).mapped_size_mismatch||0)+" taille(s) divergente(s) · "+((root.locationPreview.counts||{}).protected_managed_copy||0)+" copie(s) organisée(s) protégée(s)";Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.85}
+            Label{visible:!!root.locationPreview.token;text:((root.locationPreview.counts||{}).mapped_size_mismatch||0)+qsTranslate("WapitituneUI", " taille(s) divergente(s) · ")+((root.locationPreview.counts||{}).protected_managed_copy||0)+qsTranslate("WapitituneUI", " copie(s) organisée(s) protégée(s)");Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.85}
             ListView{
-                id:locationRowsView;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:root.height<620?45:85;clip:true;activeFocusOnTab:true;keyNavigationEnabled:true;Accessible.name:"Résultats de l’association";opacity:root.locationDirty?0.6:1;model:root.locationPreview.samples||[]
+                id:locationRowsView;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:root.height<620?45:85;clip:true;activeFocusOnTab:true;keyNavigationEnabled:true;Accessible.name:qsTranslate("WapitituneUI", "Résultats de l’association");opacity:root.locationDirty?0.6:1;model:root.locationPreview.samples||[]
                 delegate:ColumnLayout{
                     required property var modelData;required property int index;width:ListView.view.width;spacing:1
                     property alias sourceCopy:copySourceButton
                     Accessible.role:Accessible.ListItem;Accessible.name:root.locationStatus(modelData.status)+" "+(modelData.source_display||modelData.source||"")
                     RowLayout{Layout.fillWidth:true;spacing:2
-                        Label{text:root.locationStatus(modelData.status)+" · ID "+modelData.id+(modelData.current_exists?" · référence actuelle présente":"");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-                        ToolButton{id:copySourceButton;text:"Copier source";font.pixelSize:11;Accessible.name:"Copier le chemin d’origine du morceau "+modelData.id;enabled:!!modelData.source;onClicked:backend.copyLocationText(modelData.source_display||modelData.source)}
-                        ToolButton{text:"Copier cible";font.pixelSize:11;Accessible.name:"Copier le chemin proposé du morceau "+modelData.id;visible:!!modelData.target_display;enabled:!!modelData.target_display;onClicked:backend.copyLocationText(modelData.target_display)}
+                        Label{text:root.locationStatus(modelData.status)+qsTranslate("WapitituneUI", " · ID ")+modelData.id+(modelData.current_exists?qsTranslate("WapitituneUI", " · référence actuelle présente"):"");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        ToolButton{id:copySourceButton;text:qsTranslate("WapitituneUI", "Copier source");font.pixelSize:11;Accessible.name:qsTranslate("WapitituneUI", "Copier le chemin d’origine du morceau ")+modelData.id;enabled:!!modelData.source;onClicked:backend.copyLocationText(modelData.source_display||modelData.source)}
+                        ToolButton{text:qsTranslate("WapitituneUI", "Copier cible");font.pixelSize:11;Accessible.name:qsTranslate("WapitituneUI", "Copier le chemin proposé du morceau ")+modelData.id;visible:!!modelData.target_display;enabled:!!modelData.target_display;onClicked:backend.copyLocationText(modelData.target_display)}
                     }
                     Label{text:modelData.source_display||modelData.source||"—";Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.85}
                     Label{visible:!!modelData.proposed||modelData.candidates.length>0;text:modelData.proposed?("→ "+(modelData.target_display||modelData.proposed)):modelData.candidates.join("  /  ");Layout.fillWidth:true;elide:Text.ElideMiddle}
-                    Label{visible:modelData.status.includes("size_mismatch");text:"Taille catalogue : "+modelData.expected_size+" octets · fichier : "+modelData.candidate_size+" octets";Layout.fillWidth:true;elide:Text.ElideRight}
+                    Label{visible:modelData.status.includes("size_mismatch");text:qsTranslate("WapitituneUI", "Taille catalogue : ")+modelData.expected_size+qsTranslate("WapitituneUI", " octets · fichier : ")+modelData.candidate_size+qsTranslate("WapitituneUI", " octets");Layout.fillWidth:true;elide:Text.ElideRight}
                     Rectangle{Layout.fillWidth:true;Layout.preferredHeight:1;color:root.palette.mid;opacity:0.35}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{visible:(root.locationPreview.track_count||0)>200;text:"Aperçu limité à 200 lignes (problèmes en premier) · le rapport JSON contient toutes les références.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.75}
-            CheckBox{id:locationConfirmed;text:"J’ai vérifié les dossiers proposés. La présence ne garantit pas le contenu.";checked:false;enabled:!backend.busy&&!root.locationDirty&&root.locationPreview.can_apply===true;Layout.fillWidth:true}
-            CheckBox{id:replaceLocationConfirmed;visible:(root.locationPreview.replacing_existing||0)>0;text:"Autoriser le changement de "+(root.locationPreview.replacing_existing||0)+" référence(s) déjà accessible(s).";checked:false;enabled:locationConfirmed.enabled;Layout.fillWidth:true}
+            Label{visible:(root.locationPreview.track_count||0)>200;text:qsTranslate("WapitituneUI", "Aperçu limité à 200 lignes (problèmes en premier) · le rapport JSON contient toutes les références.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.75}
+            CheckBox{id:locationConfirmed;text:qsTranslate("WapitituneUI", "J’ai vérifié les dossiers proposés. La présence ne garantit pas le contenu.");checked:false;enabled:!backend.busy&&!root.locationDirty&&root.locationPreview.can_apply===true;Layout.fillWidth:true}
+            CheckBox{id:replaceLocationConfirmed;visible:(root.locationPreview.replacing_existing||0)>0;text:qsTranslate("WapitituneUI", "Autoriser le changement de ")+(root.locationPreview.replacing_existing||0)+qsTranslate("WapitituneUI", " référence(s) déjà accessible(s).");checked:false;enabled:locationConfirmed.enabled;Layout.fillWidth:true}
             RowLayout{
                 Layout.fillWidth:true
-                Button{id:exportLocationsButton;text:"Exporter le rapport…";enabled:!backend.busy&&!root.locationDirty&&!!root.locationPreview.token;onClicked:locationReportPicker.open()}
-                Button{id:undoLocationsButton;text:"Annuler dernière association…";visible:!backend.directReadonly;enabled:!backend.busy&&!!root.locationUndo.batch;onClicked:{root.locationUndoBatch=root.locationUndo.batch;undoLocationDialog.open()}}
+                Button{id:exportLocationsButton;text:qsTranslate("WapitituneUI", "Exporter le rapport…");enabled:!backend.busy&&!root.locationDirty&&!!root.locationPreview.token;onClicked:locationReportPicker.open()}
+                Button{id:undoLocationsButton;text:qsTranslate("WapitituneUI", "Annuler dernière association…");visible:!backend.directReadonly;enabled:!backend.busy&&!!root.locationUndo.batch;onClicked:{root.locationUndoBatch=root.locationUndo.batch;undoLocationDialog.open()}}
                 Item{Layout.fillWidth:true}
-                Button{text:backend.directReadonly?"Continuer sans association":"Fermer";enabled:!backend.busy;onClicked:locationDialog.close()}
-                Button{id:applyLocationsButton;text:backend.directReadonly?"Ouvrir l’index associé":"Associer les fichiers présents";enabled:locationConfirmed.enabled&&locationConfirmed.checked&&(!replaceLocationConfirmed.visible||replaceLocationConfirmed.checked);onClicked:{
+                Button{text:backend.directReadonly?qsTranslate("WapitituneUI", "Continuer sans association"):qsTranslate("WapitituneUI", "Fermer");enabled:!backend.busy;onClicked:locationDialog.close()}
+                Button{id:applyLocationsButton;text:backend.directReadonly?qsTranslate("WapitituneUI", "Ouvrir l’index associé"):qsTranslate("WapitituneUI", "Associer les fichiers présents");enabled:locationConfirmed.enabled&&locationConfirmed.checked&&(!replaceLocationConfirmed.visible||replaceLocationConfirmed.checked);onClicked:{
                     root.rememberCurrentPosition();root.resetPlayback()
                     const rules=root.locationRulesJson(),token=root.locationPreview.token,replace=replaceLocationConfirmed.checked
                     root.locationDirty=true;if(backend.directReadonly)locationDialog.close();backend.applyLocations(rules,token,replace)
@@ -615,7 +616,7 @@ ApplicationWindow {
     property var nativeUndoResult:backend.nativeUndoResult.length?JSON.parse(backend.nativeUndoResult):({})
     Dialog{
         id:nativeUndoDialog;anchors.centerIn:parent;modal:true;popupType:Popup.Item
-        title:"Annuler la dernière modification ITL";width:Math.min(650,root.width-30)
+        title:qsTranslate("WapitituneUI", "Annuler la dernière modification ITL");width:Math.min(650,root.width-30)
         height:Math.min(500,root.height-34)
         closePolicy:Popup.NoAutoClose
         onOpened:{nativeUndoConfirm.checked=false;backend.previewNativeUndo()}
@@ -626,31 +627,31 @@ ApplicationWindow {
                 contentWidth:availableWidth
                 ColumnLayout{
                     width:nativeUndoScroll.availableWidth;spacing:8
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Une seule modification récente de liste ou de métadonnées peut être annulée, si Wapititune possède et vérifie les deux révisions exactes. Aucun appareil ni fichier média n’est supprimé, déplacé ou restauré."}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.busy;text:"Vérification en cours…";font.bold:true}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Une seule modification récente de liste ou de métadonnées peut être annulée, si Wapititune possède et vérifie les deux révisions exactes. Aucun appareil ni fichier média n’est supprimé, déplacé ou restauré.")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.busy;text:qsTranslate("WapitituneUI", "Vérification en cours…");font.bold:true}
                     Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoResult.error;text:root.nativeUndoResult.error||"";color:root.palette.text;font.bold:true}
                     Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoReview.review_token;text:root.nativeUndoReview.detail||"";font.bold:true}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:"Bibliothèque : "+(root.nativeUndoReview.library_path||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:"Révision actuelle (SHA-256) : "+(root.nativeUndoReview.sha256||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:"Sauvegarde précédente vérifiée (SHA-256) : "+(root.nativeUndoReview.previous_sha256||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.previous_backup;text:"Sauvegarde : "+(root.nativeUndoReview.previous_backup||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.previous_marker_backup;text:"Marqueur de la sauvegarde : "+(root.nativeUndoReview.previous_marker_backup||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoReview.review_token;text:(root.nativeUndoReview.tracks||0)+" morceaux · listes actuelles : "+(root.nativeUndoReview.current_playlists||0)+" · listes après restauration : "+(root.nativeUndoReview.previous_playlists||0)}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoReview.review_token;text:"La révision remplacée restera également sauvegardée. Pas d’annulation en chaîne ni de rétablissement automatique.";font.bold:true}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:root.nativeUndoResult.media_unchanged===true;text:"Révision restaurée. Les médias restent intacts. La révision remplacée est conservée, sans rétablissement automatique.";font.bold:true}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoResult.redo_backup;text:"Révision remplacée : "+(root.nativeUndoResult.redo_backup||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoResult.redo_marker_backup;text:"Marqueur remplacé : "+(root.nativeUndoResult.redo_marker_backup||"")}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoResult.index_warning;text:"Index indisponible : rouvrez la bibliothèque. "+(root.nativeUndoResult.index_warning||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:qsTranslate("WapitituneUI", "Bibliothèque : ")+(root.nativeUndoReview.library_path||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:qsTranslate("WapitituneUI", "Révision actuelle (SHA-256) : ")+(root.nativeUndoReview.sha256||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.review_token;text:qsTranslate("WapitituneUI", "Sauvegarde précédente vérifiée (SHA-256) : ")+(root.nativeUndoReview.previous_sha256||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.previous_backup;text:qsTranslate("WapitituneUI", "Sauvegarde : ")+(root.nativeUndoReview.previous_backup||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoReview.previous_marker_backup;text:qsTranslate("WapitituneUI", "Marqueur de la sauvegarde : ")+(root.nativeUndoReview.previous_marker_backup||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoReview.review_token;text:(root.nativeUndoReview.tracks||0)+qsTranslate("WapitituneUI", " morceaux · listes actuelles : ")+(root.nativeUndoReview.current_playlists||0)+qsTranslate("WapitituneUI", " · listes après restauration : ")+(root.nativeUndoReview.previous_playlists||0)}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoReview.review_token;text:qsTranslate("WapitituneUI", "La révision remplacée restera également sauvegardée. Pas d’annulation en chaîne ni de rétablissement automatique.");font.bold:true}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:root.nativeUndoResult.media_unchanged===true;text:qsTranslate("WapitituneUI", "Révision restaurée. Les médias restent intacts. La révision remplacée est conservée, sans rétablissement automatique.");font.bold:true}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoResult.redo_backup;text:qsTranslate("WapitituneUI", "Révision remplacée : ")+(root.nativeUndoResult.redo_backup||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;visible:!!root.nativeUndoResult.redo_marker_backup;text:qsTranslate("WapitituneUI", "Marqueur remplacé : ")+(root.nativeUndoResult.redo_marker_backup||"")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoResult.index_warning;text:qsTranslate("WapitituneUI", "Index indisponible : rouvrez la bibliothèque. ")+(root.nativeUndoResult.index_warning||"")}
                     Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!root.nativeUndoResult.durability_warning;text:root.nativeUndoResult.durability_warning||""}
                 }
             }
-            CheckBox{id:nativeUndoConfirm;visible:!!root.nativeUndoReview.review_token;text:"Je confirme la restauration de cette révision exacte";enabled:!backend.busy}
+            CheckBox{id:nativeUndoConfirm;visible:!!root.nativeUndoReview.review_token;text:qsTranslate("WapitituneUI", "Je confirme la restauration de cette révision exacte");enabled:!backend.busy}
             RowLayout{
                 Layout.fillWidth:true
-                Button{id:nativeUndoCancel;text:backend.busy?"Interrompre":root.nativeUndoResult.media_unchanged?"Fermer":"Annuler";onClicked:if(backend.busy)backend.cancel();else nativeUndoDialog.close()}
-                Button{text:"Recalculer l’aperçu";visible:!!root.nativeUndoResult.error;enabled:!backend.busy;onClicked:{nativeUndoConfirm.checked=false;backend.previewNativeUndo()}}
+                Button{id:nativeUndoCancel;text:backend.busy?"Interrompre":root.nativeUndoResult.media_unchanged?qsTranslate("WapitituneUI", "Fermer"):qsTranslate("WapitituneUI", "Annuler");onClicked:if(backend.busy)backend.cancel();else nativeUndoDialog.close()}
+                Button{text:qsTranslate("WapitituneUI", "Recalculer l’aperçu");visible:!!root.nativeUndoResult.error;enabled:!backend.busy;onClicked:{nativeUndoConfirm.checked=false;backend.previewNativeUndo()}}
                 Item{Layout.fillWidth:true}
-                Button{id:nativeUndoApply;text:"Restaurer la révision";highlighted:true;enabled:!backend.busy&&nativeUndoConfirm.checked&&!!root.nativeUndoReview.review_token;onClicked:{nativeUndoConfirm.checked=false;backend.applyNativeUndo(root.nativeUndoReview.review_token,true)}}
+                Button{id:nativeUndoApply;text:qsTranslate("WapitituneUI", "Restaurer la révision");highlighted:true;enabled:!backend.busy&&nativeUndoConfirm.checked&&!!root.nativeUndoReview.review_token;onClicked:{nativeUndoConfirm.checked=false;backend.applyNativeUndo(root.nativeUndoReview.review_token,true)}}
             }
         }
     }
@@ -665,22 +666,22 @@ ApplicationWindow {
     }
     Dialog{
         id:appendReportDialog;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(490,root.height-35)
-        title:root.appendSummary.initial_import?"Résultat de l’importation initiale":"Résultat de l’ajout à la bibliothèque"
+        title:root.appendSummary.initial_import?qsTranslate("WapitituneUI", "Résultat de l’importation initiale"):qsTranslate("WapitituneUI", "Résultat de l’ajout à la bibliothèque")
         standardButtons:Dialog.Ok
         ColumnLayout{
             anchors.fill:parent
-            Label{text:(root.appendSummary.added||0)+((root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized")?" copie(s) vérifiée(s)":" nouvelle(s) référence(s)");font.bold:true;font.pixelSize:20}
-            Label{visible:!!root.appendSummary.batch;text:"Lot : "+(root.appendSummary.batch||"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
-            Label{visible:(root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized");text:(root.appendSummary.copied_bytes||0).toLocaleString(Qt.locale("fr_CA"),"f",0)+" octets copiés · originaux conservés";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:(root.appendSummary.unchanged||0)+" fichier(s) déjà référencé(s) dont taille, identité et dates concordent";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:(root.appendSummary.changed||0)+" fichier(s) référencé(s) modifié(s) · métadonnées locales conservées";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendSummary.changed>0}
-            Label{text:(root.appendSummary.unverified||0)+" ancienne(s) référence(s) sans empreinte suffisante · non certifiées inchangées";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:root.appendSummary.mode==="native-copy-organized";text:(root.appendSummary.managed_duplicates_verified||0)+" copie(s) identique(s) vérifiée(s) · ignorées. "+(root.appendSummary.no_op?"Aucun changement ITL.":"ITL enregistré · révision précédente sauvegardée.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{visible:root.appendSummary.mode==="native-reference";text:root.appendSummary.no_op?"Aucun changement ITL (déjà référencé ou aucun fichier pris en charge).":root.appendSummary.initial_import?"ITL initial créé · fichiers audio à leur place.":"ITL éditable enregistré · révision précédente sauvegardée · fichiers audio à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{visible:(root.appendSummary.mode==="native-reference"||root.appendSummary.mode==="native-copy-organized")&&Object.keys(root.appendSummary.omitted_metadata_fields||{}).length>0;text:"Métadonnées non représentées dans cet ITL expérimental : "+Object.keys(root.appendSummary.omitted_metadata_fields||{}).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:"L’ajout ne réécrit jamais les tags ni les fichiers audio existants. Il ne remplace pas une référence déjà présente.";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.8}
-            Label{visible:root.appendSummary.ignored_entries!==undefined;text:(root.appendSummary.ignored_entries||0)+" élément(s) ignoré(s), dont "+(root.appendSummary.other_unscanned_files||0)+" fichier(s) d’autres types non examinés.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:(root.appendSummary.warning_count||0)+" avertissement(s) · fichiers non ajoutés ou à vérifier · jusqu’à 100 affichés";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.added||0)+((root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized")?qsTranslate("WapitituneUI", " copie(s) vérifiée(s)"):qsTranslate("WapitituneUI", " nouvelle(s) référence(s)"));font.bold:true;font.pixelSize:20}
+            Label{visible:!!root.appendSummary.batch;text:qsTranslate("WapitituneUI", "Lot : ")+(root.appendSummary.batch||"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
+            Label{visible:(root.appendSummary.mode==="copy-organized"||root.appendSummary.mode==="native-copy-organized");text:(root.appendSummary.copied_bytes||0).toLocaleString(Qt.locale(),"f",0)+qsTranslate("WapitituneUI", " octets copiés · originaux conservés");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.unchanged||0)+qsTranslate("WapitituneUI", " fichier(s) déjà référencé(s) dont taille, identité et dates concordent");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.changed||0)+qsTranslate("WapitituneUI", " fichier(s) référencé(s) modifié(s) · métadonnées locales conservées");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:root.appendSummary.changed>0}
+            Label{text:(root.appendSummary.unverified||0)+qsTranslate("WapitituneUI", " ancienne(s) référence(s) sans empreinte suffisante · non certifiées inchangées");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:root.appendSummary.mode==="native-copy-organized";text:(root.appendSummary.managed_duplicates_verified||0)+qsTranslate("WapitituneUI", " copie(s) identique(s) vérifiée(s) · ignorées. ")+(root.appendSummary.no_op?qsTranslate("WapitituneUI", "Aucun changement ITL."):qsTranslate("WapitituneUI", "ITL enregistré · révision précédente sauvegardée."));Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            Label{visible:root.appendSummary.mode==="native-reference";text:root.appendSummary.no_op?qsTranslate("WapitituneUI", "Aucun changement ITL (déjà référencé ou aucun fichier pris en charge)."):root.appendSummary.initial_import?qsTranslate("WapitituneUI", "ITL initial créé · fichiers audio à leur place."):qsTranslate("WapitituneUI", "ITL éditable enregistré · révision précédente sauvegardée · fichiers audio à leur place.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            Label{visible:(root.appendSummary.mode==="native-reference"||root.appendSummary.mode==="native-copy-organized")&&Object.keys(root.appendSummary.omitted_metadata_fields||{}).length>0;text:qsTranslate("WapitituneUI", "Métadonnées non représentées dans cet ITL expérimental : ")+Object.keys(root.appendSummary.omitted_metadata_fields||{}).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "L’ajout ne réécrit jamais les tags ni les fichiers audio existants. Il ne remplace pas une référence déjà présente.");Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text;opacity:0.8}
+            Label{visible:root.appendSummary.ignored_entries!==undefined;text:(root.appendSummary.ignored_entries||0)+qsTranslate("WapitituneUI", " élément(s) ignoré(s), dont ")+(root.appendSummary.other_unscanned_files||0)+qsTranslate("WapitituneUI", " fichier(s) d’autres types non examinés.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.appendSummary.warning_count||0)+qsTranslate("WapitituneUI", " avertissement(s) · fichiers non ajoutés ou à vérifier · jusqu’à 100 affichés");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ListView{
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.appendSummary.warnings||[]
                 delegate:ColumnLayout{required property var modelData;width:ListView.view.width
@@ -827,7 +828,7 @@ ApplicationWindow {
     }
     property var sidebarPlaylistRows:playlistTree(root.playlistRows,root.collapsedPlaylistFolders,root.showSystemLists)
     property bool canOrganizePlaylists:backend.catalog.length>0&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable)
-    property var folderTargets:[{pid:"",label:"Racine de la bibliothèque"}].concat(playlistTree(root.playlistRows,{},false).filter(p=>p.folder&&!p.system&&(!p.smart||backend.nativeEditable)).map(p=>({pid:p.persistent_id,label:"    ".repeat(Math.min(5,p.depth))+"📁 "+p.name})))
+    property var folderTargets:[{pid:"",label:qsTranslate("WapitituneUI", "Racine de la bibliothèque")}].concat(playlistTree(root.playlistRows,{},false).filter(p=>p.folder&&!p.system&&(!p.smart||backend.nativeEditable)).map(p=>({pid:p.persistent_id,label:"    ".repeat(Math.min(5,p.depth))+"📁 "+p.name})))
     property var playlistContextRow:null
     property var folderEntry:null
     property string folderOperation:"createFolder"
@@ -851,30 +852,30 @@ ApplicationWindow {
     }
     Menu{
         id:newEntryMenu
-        Action{text:"Nouvelle liste de lecture…";enabled:root.canOrganizePlaylists;onTriggered:root.playlistName("new")}
-        Action{text:"Nouvelle liste à partir de la sélection…";enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
-        Action{text:"Nouvelle liste intelligente…";enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
-        Action{text:"Nouvelle liste intelligente figée (ITL)…";enabled:root.canOrganizePlaylists&&backend.nativeEditable;onTriggered:root.openNativeStaticDialog()}
-        Action{text:"Nouveau dossier de listes…";enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste de lecture…");enabled:root.canOrganizePlaylists;onTriggered:root.playlistName("new")}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste à partir de la sélection…");enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste intelligente…");enabled:root.canOrganizePlaylists&&!backend.directReadonly;onTriggered:root.openSmartDialog(null,"")}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste intelligente figée (ITL)…");enabled:root.canOrganizePlaylists&&backend.nativeEditable;onTriggered:root.openNativeStaticDialog()}
+        Action{text:qsTranslate("WapitituneUI", "Nouveau dossier de listes…");enabled:root.canOrganizePlaylists;onTriggered:root.openFolderDialog("createFolder",null,"")}
     }
     Menu{
         id:playlistContextMenu
-        Action{text:"Nouvelle liste dans ce dossier…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createPlaylist",null,root.playlistContextRow.persistent_id)}
-        Action{text:"Nouveau sous-dossier…";enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.folder;onTriggered:root.openFolderDialog("createFolder",null,root.playlistContextRow.persistent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste dans ce dossier…");enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openFolderDialog("createPlaylist",null,root.playlistContextRow.persistent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Nouveau sous-dossier…");enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.folder;onTriggered:root.openFolderDialog("createFolder",null,root.playlistContextRow.persistent_id)}
         MenuSeparator{}
-        Action{text:"Modifier les règles…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.local&&root.playlistContextRow.smart;onTriggered:root.openSmartDialog(root.playlistContextRow,root.playlistContextRow.parent_id)}
-        Action{text:"Nouvelle liste intelligente dans ce dossier…";enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openSmartDialog(null,root.playlistContextRow.persistent_id)}
-        Action{text:"Renommer…";enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("rename",root.playlistContextRow,root.playlistContextRow.parent_id)}
-        Action{text:"Déplacer vers…";enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("move",root.playlistContextRow,root.playlistContextRow.parent_id)}
-        Action{text:"Exporter la liste XML…";enabled:!!root.playlistContextRow&&!root.playlistContextRow.folder&&!root.playlistContextRow.system&&!backend.busy;onTriggered:root.exportPlaylist(Number(root.playlistContextRow.ordinal))}
-        Action{text:"Retirer du catalogue…";enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.editable&&!(backend.nativeEditable&&root.playlistContextRow.folder);onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
+        Action{text:qsTranslate("WapitituneUI", "Modifier les règles…");enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.local&&root.playlistContextRow.smart;onTriggered:root.openSmartDialog(root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste intelligente dans ce dossier…");enabled:root.canOrganizePlaylists&&!backend.directReadonly&&!!root.playlistContextRow&&root.playlistContextRow.folder&&!root.playlistContextRow.system;onTriggered:root.openSmartDialog(null,root.playlistContextRow.persistent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Renommer…");enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("rename",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Déplacer vers…");enabled:root.canOrganizeRow(root.playlistContextRow);onTriggered:root.openFolderDialog("move",root.playlistContextRow,root.playlistContextRow.parent_id)}
+        Action{text:qsTranslate("WapitituneUI", "Exporter la liste XML…");enabled:!!root.playlistContextRow&&!root.playlistContextRow.folder&&!root.playlistContextRow.system&&!backend.busy;onTriggered:root.exportPlaylist(Number(root.playlistContextRow.ordinal))}
+        Action{text:qsTranslate("WapitituneUI", "Retirer du catalogue…");enabled:root.canOrganizeRow(root.playlistContextRow)&&root.playlistContextRow.editable&&!(backend.nativeEditable&&root.playlistContextRow.folder);onTriggered:{root.folderEntry=root.playlistContextRow;folderDeleteDialog.open()}}
         MenuSeparator{}
-        Action{text:"Annuler la dernière modification";enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
+        Action{text:qsTranslate("WapitituneUI", "Annuler la dernière modification");enabled:backend.canUndoPlaylist;onTriggered:backend.undoPlaylistEdit()}
     }
     function openNativeStaticDialog(){if(root.canOrganizePlaylists&&backend.nativeEditable)nativeStaticDialog.open()}
     Dialog{
         id:nativeStaticDialog;popupType:Popup.Item;anchors.centerIn:parent;modal:true;width:Math.min(540,root.width-30)
-        title:"Liste intelligente figée"
+        title:qsTranslate("WapitituneUI", "Liste intelligente figée")
         property bool requested:false
         property var review:requested&&backend.nativeStaticReview.length?JSON.parse(backend.nativeStaticReview):({})
         property string field:nativeStaticField.currentIndex===0?"genre_is":"year_greater_than"
@@ -884,30 +885,30 @@ ApplicationWindow {
         onOpened:{nativeStaticName.text="Nouvelle liste intelligente figée";nativeStaticField.currentIndex=0;nativeStaticValue.text="";invalidate()}
         ColumnLayout{
             width:nativeStaticDialog.availableWidth;spacing:10
-            Label{text:"Liste intelligente figée : ne s’actualise pas automatiquement. Aucun appareil ni fichier audio n’est modifié.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{text:"Nom"}TextField{id:nativeStaticName;Layout.fillWidth:true;maximumLength:512;onTextEdited:nativeStaticDialog.invalidate()}
-            Label{text:"Une règle vérifiée (musique uniquement)"}
+            Label{text:qsTranslate("WapitituneUI", "Liste intelligente figée : ne s’actualise pas automatiquement. Aucun appareil ni fichier audio n’est modifié.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            Label{text:qsTranslate("WapitituneUI", "Nom")}TextField{id:nativeStaticName;Layout.fillWidth:true;maximumLength:512;onTextEdited:nativeStaticDialog.invalidate()}
+            Label{text:qsTranslate("WapitituneUI", "Une règle vérifiée (musique uniquement)")}
             RowLayout{Layout.fillWidth:true
                 ComboBox{id:nativeStaticField;model:["Genre est","Année supérieure à"];Layout.preferredWidth:215;onActivated:nativeStaticDialog.invalidate()}
                 TextField{id:nativeStaticValue;Layout.fillWidth:true;maximumLength:128;placeholderText:nativeStaticDialog.field==="genre_is"?"Rock":"1990";onTextEdited:nativeStaticDialog.invalidate()}
             }
-            Label{text:nativeStaticDialog.field==="genre_is"?"Genre ASCII, égalité sans tenir compte de la casse; les genres Unicode ne sont pas encore vérifiés.":"Année strictement supérieure à la valeur saisie.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
-            Button{id:nativeStaticPreview;text:"Vérifier le nombre de morceaux";enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.validInput
+            Label{text:nativeStaticDialog.field==="genre_is"?qsTranslate("WapitituneUI", "Genre ASCII, égalité sans tenir compte de la casse; les genres Unicode ne sont pas encore vérifiés."):qsTranslate("WapitituneUI", "Année strictement supérieure à la valeur saisie.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            Button{id:nativeStaticPreview;text:qsTranslate("WapitituneUI", "Vérifier le nombre de morceaux");enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.validInput
                 onClicked:{nativeStaticDialog.invalidate();nativeStaticDialog.requested=true;if(!backend.previewNativeStaticSmart(nativeStaticName.text.trim(),nativeStaticDialog.field,nativeStaticValue.text.trim()))nativeStaticDialog.requested=false}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:nativeStaticDialog.verified?nativeStaticDialog.review.member_count+" morceau(x) correspondant(s). Aperçu sans écriture.":nativeStaticDialog.requested?(backend.busy?"Calcul en cours…":backend.status):"Faites d’abord un aperçu avant de créer la liste."}
-            CheckBox{id:nativeStaticConfirm;text:"Je comprends : la liste ne s’actualise pas automatiquement.";enabled:nativeStaticDialog.verified&&!backend.busy;Layout.fillWidth:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:nativeStaticDialog.verified?nativeStaticDialog.review.member_count+qsTranslate("WapitituneUI", " morceau(x) correspondant(s). Aperçu sans écriture."):nativeStaticDialog.requested?(backend.busy?qsTranslate("WapitituneUI", "Calcul en cours…"):root.displayStatus):qsTranslate("WapitituneUI", "Faites d’abord un aperçu avant de créer la liste.")}
+            CheckBox{id:nativeStaticConfirm;text:qsTranslate("WapitituneUI", "Je comprends : la liste ne s’actualise pas automatiquement.");enabled:nativeStaticDialog.verified&&!backend.busy;Layout.fillWidth:true}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:nativeStaticDialog.close()}
-                Button{id:nativeStaticCreate;text:"Créer la liste figée";enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.verified&&nativeStaticConfirm.checked
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:nativeStaticDialog.close()}
+                Button{id:nativeStaticCreate;text:qsTranslate("WapitituneUI", "Créer la liste figée");enabled:root.canOrganizePlaylists&&backend.nativeEditable&&nativeStaticDialog.verified&&nativeStaticConfirm.checked
                     onClicked:{if(backend.applyNativeStaticSmart(nativeStaticName.text.trim(),nativeStaticDialog.field,nativeStaticValue.text.trim(),nativeStaticDialog.review.review_token,true))nativeStaticDialog.close()}}
             }
         }
     }
     property var smartEntry:null
     property string smartParent:""
-    property var smartFields:[{id:"title",label:"Titre"},{id:"artist",label:"Artiste"},{id:"album",label:"Album"},{id:"genre",label:"Genre"},{id:"composer",label:"Compositeur"},{id:"year",label:"Année"},{id:"rating",label:"Note (0–100)"},{id:"plays",label:"Lectures"}]
+    property var smartFields:[{id:"title",label:qsTranslate("WapitituneUI", "Titre")},{id:"artist",label:qsTranslate("WapitituneUI", "Artiste")},{id:"album",label:qsTranslate("WapitituneUI", "Album")},{id:"genre",label:qsTranslate("WapitituneUI", "Genre")},{id:"composer",label:qsTranslate("WapitituneUI", "Compositeur")},{id:"year",label:qsTranslate("WapitituneUI", "Année")},{id:"rating",label:qsTranslate("WapitituneUI", "Note (0–100)")},{id:"plays",label:qsTranslate("WapitituneUI", "Lectures")}]
     function numericRule(field){return ["year","rating","plays"].indexOf(field)>=0}
-    function ruleOps(field){return numericRule(field)?[{id:"equals",label:"est"},{id:"at_least",label:"au moins"},{id:"at_most",label:"au plus"}]:[{id:"contains",label:"contient"},{id:"equals",label:"est"}]}
+    function ruleOps(field){return numericRule(field)?[{id:"equals",label:qsTranslate("WapitituneUI", "est")},{id:"at_least",label:qsTranslate("WapitituneUI", "au moins")},{id:"at_most",label:qsTranslate("WapitituneUI", "au plus")}]:[{id:"contains",label:qsTranslate("WapitituneUI", "contient")},{id:"equals",label:qsTranslate("WapitituneUI", "est")}]}
     function openSmartDialog(entry,parentPid){
         root.smartEntry=entry;root.smartParent=parentPid||""
         smartRuleModel.clear()
@@ -919,7 +920,7 @@ ApplicationWindow {
     ListModel{id:smartRuleModel}
     Dialog{
         id:smartDialog;anchors.centerIn:parent;modal:true;width:Math.min(680,root.width-30)
-        title:root.smartEntry?"Modifier la liste intelligente":"Nouvelle liste intelligente"
+        title:root.smartEntry?qsTranslate("WapitituneUI", "Modifier la liste intelligente"):qsTranslate("WapitituneUI", "Nouvelle liste intelligente")
         onOpened:{
             smartName.text=root.smartEntry?root.smartEntry.name:"Nouvelle liste intelligente"
             smartMode.currentIndex=root.smartEntry&&root.smartEntry.rules&&!root.smartEntry.rules.match_all?1:0
@@ -928,17 +929,17 @@ ApplicationWindow {
         ColumnLayout{
             width:smartDialog.availableWidth;spacing:10
             RowLayout{Layout.fillWidth:true
-                Label{text:"Nom"}
+                Label{text:qsTranslate("WapitituneUI", "Nom")}
                 TextField{id:smartName;Layout.fillWidth:true;enabled:!root.smartEntry;maximumLength:512}
             }
             RowLayout{Layout.fillWidth:true;visible:!root.smartEntry
-                Label{text:"Dossier"}
+                Label{text:qsTranslate("WapitituneUI", "Dossier")}
                 ComboBox{id:smartFolder;Layout.fillWidth:true;model:root.folderTargets;textRole:"label";valueRole:"pid"}
             }
             RowLayout{
-                Label{text:"Satisfaire"}
-                ComboBox{id:smartMode;model:["toutes les règles","au moins une règle"]}
-                Label{text:"suivantes :"}
+                Label{text:qsTranslate("WapitituneUI", "Satisfaire")}
+                ComboBox{id:smartMode;model:[qsTranslate("WapitituneUI", "toutes les règles"),qsTranslate("WapitituneUI", "au moins une règle")]}
+                Label{text:qsTranslate("WapitituneUI", "suivantes :")}
             }
             ListView{
                 id:smartRuleList;Layout.fillWidth:true;Layout.preferredHeight:Math.min(contentHeight,250);clip:true;model:smartRuleModel;spacing:4
@@ -954,18 +955,18 @@ ApplicationWindow {
                     ComboBox{id:ruleOpBox;Layout.preferredWidth:118;textRole:"label";valueRole:"id";model:root.ruleOps(ruleField);currentIndex:Math.max(0,model.findIndex(o=>o.id===ruleOp))
                         onActivated:smartRuleModel.setProperty(index,"ruleOp",currentValue)
                     }
-                    TextField{Layout.fillWidth:true;text:ruleValue;maximumLength:256;placeholderText:root.numericRule(ruleField)?"Nombre entier":"Texte";onTextEdited:smartRuleModel.setProperty(index,"ruleValue",text)}
+                    TextField{Layout.fillWidth:true;text:ruleValue;maximumLength:256;placeholderText:root.numericRule(ruleField)?qsTranslate("WapitituneUI", "Nombre entier"):qsTranslate("WapitituneUI", "Texte");onTextEdited:smartRuleModel.setProperty(index,"ruleValue",text)}
                     ToolButton{text:"−";enabled:smartRuleModel.count>1;onClicked:smartRuleModel.remove(index)}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
-            Button{text:"+ Ajouter une règle";enabled:smartRuleModel.count<20;onClicked:smartRuleModel.append({ruleField:"artist",ruleOp:"contains",ruleValue:""})}
-            Label{text:"Les morceaux correspondent automatiquement aux métadonnées locales. L’export XML contient une liste calculée et des règles Wapititune, pas des critères iTunes natifs.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            Button{text:qsTranslate("WapitituneUI", "+ Ajouter une règle");enabled:smartRuleModel.count<20;onClicked:smartRuleModel.append({ruleField:"artist",ruleOp:"contains",ruleValue:""})}
+            Label{text:qsTranslate("WapitituneUI", "Les morceaux correspondent automatiquement aux métadonnées locales. L’export XML contient une liste calculée et des règles Wapititune, pas des critères iTunes natifs.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
             Label{id:smartError;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:"#bb5544";visible:text.length>0}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:smartDialog.close()}
-                Button{id:smartSave;text:"OK";enabled:smartName.text.trim().length>0
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:smartDialog.close()}
+                Button{id:smartSave;text:qsTranslate("WapitituneUI", "OK");enabled:smartName.text.trim().length>0
                     onClicked:{
                         let rules=[]
                         for(let i=0;i<smartRuleModel.count;i++){
@@ -982,7 +983,7 @@ ApplicationWindow {
 
     Dialog{
         id:folderEditDialog;popupType:Popup.Item;anchors.centerIn:parent;modal:true;focus:true;width:Math.min(495,root.width-30)
-        title:root.folderOperation==="createFolder"?"Nouveau dossier de listes":root.folderOperation==="createPlaylist"?"Nouvelle liste dans un dossier":root.folderOperation==="rename"?"Renommer":"Déplacer vers un dossier"
+        title:root.folderOperation==="createFolder"?qsTranslate("WapitituneUI", "Nouveau dossier de listes"):root.folderOperation==="createPlaylist"?qsTranslate("WapitituneUI", "Nouvelle liste dans un dossier"):root.folderOperation==="rename"?"Renommer":qsTranslate("WapitituneUI", "Déplacer vers un dossier")
         onOpened:{
             folderEditName.text=root.folderEntry?root.folderEntry.name:(root.folderOperation==="createFolder"?"Nouveau dossier":"Nouvelle liste")
             folderEditName.selectAll()
@@ -991,16 +992,16 @@ ApplicationWindow {
         ColumnLayout{
             width:folderEditDialog.availableWidth;spacing:9
             Label{visible:root.folderOperation==="move";text:root.folderEntry?root.folderEntry.name:"";font.bold:true;Layout.fillWidth:true}
-            Label{visible:root.folderOperation!=="move";text:"Nom"}
+            Label{visible:root.folderOperation!=="move";text:qsTranslate("WapitituneUI", "Nom")}
             TextField{id:folderEditName;visible:root.folderOperation!=="move";Layout.fillWidth:true;maximumLength:512;selectByMouse:true}
-            Label{visible:root.folderOperation!=="rename";text:"Dossier parent"}
+            Label{visible:root.folderOperation!=="rename";text:qsTranslate("WapitituneUI", "Dossier parent")}
             ComboBox{id:folderDestination;visible:root.folderOperation!=="rename";Layout.fillWidth:true;textRole:"label";valueRole:"pid"
                 model:root.folderTargets.filter(p=>root.allowedFolderTarget(p))}
-            Label{text:backend.nativeEditable?"Le dossier est enregistré dans la copie ITL d’essai, avec sauvegarde de la révision précédente. Aucun média ou appareil modifié.":"L’organisation change uniquement dans le catalogue Wapititune. Aucun fichier audio n’est déplacé. Les cycles de dossiers sont refusés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+            Label{text:backend.nativeEditable?qsTranslate("WapitituneUI", "Le dossier est enregistré dans la copie ITL d’essai, avec sauvegarde de la révision précédente. Aucun média ou appareil modifié."):qsTranslate("WapitituneUI", "L’organisation change uniquement dans le catalogue Wapititune. Aucun fichier audio n’est déplacé. Les cycles de dossiers sont refusés.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:folderEditDialog.close()}
-                Button{id:folderEditOk;text:root.folderOperation==="move"?"Déplacer":"OK";enabled:root.canOrganizePlaylists&&(root.folderOperation==="move"?folderDestination.currentIndex>=0&&folderDestination.currentValue!==root.folderParent:folderEditName.text.trim().length>0)
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:folderEditDialog.close()}
+                Button{id:folderEditOk;text:root.folderOperation==="move"?qsTranslate("WapitituneUI", "Déplacer"):qsTranslate("WapitituneUI", "OK");enabled:root.canOrganizePlaylists&&(root.folderOperation==="move"?folderDestination.currentIndex>=0&&folderDestination.currentValue!==root.folderParent:folderEditName.text.trim().length>0)
                     onClicked:{
                         const name=folderEditName.text.trim(),parent=folderDestination.currentValue||""
                         if(root.folderOperation==="createFolder")backend.createPlaylistFolder(name,parent)
@@ -1014,8 +1015,8 @@ ApplicationWindow {
         }
     }
     Dialog{
-        id:folderDeleteDialog;anchors.centerIn:parent;modal:true;title:"Retirer du catalogue";standardButtons:Dialog.Yes|Dialog.No
-        Label{width:360;wrapMode:Text.WordWrap;text:root.folderEntry?(root.folderEntry.folder?"Le dossier doit être vide. ":"")+"Retirer « "+root.folderEntry.name+" » du catalogue local ? Les fichiers audio ne seront pas supprimés.":""}
+        id:folderDeleteDialog;anchors.centerIn:parent;modal:true;title:qsTranslate("WapitituneUI", "Retirer du catalogue");standardButtons:Dialog.Yes|Dialog.No
+        Label{width:360;wrapMode:Text.WordWrap;text:root.folderEntry?(root.folderEntry.folder?qsTranslate("WapitituneUI", "Le dossier doit être vide. "):"")+qsTranslate("WapitituneUI", "Retirer « ")+root.folderEntry.name+qsTranslate("WapitituneUI", " » du catalogue local ? Les fichiers audio ne seront pas supprimés."):""}
         onAccepted:if(root.folderEntry)backend.editPlaylistEntry(Number(root.folderEntry.ordinal),"delete","")
     }
 
@@ -1319,7 +1320,7 @@ ApplicationWindow {
     property int activeIndex:root.largeArtist?artistVirtualList.currentIndex:root.artistView?root.artistSelectedIndex:songTable.currentIndex
 
     property bool columnBrowser:false
-    property var columnDimensions:[{key:"genre",name:"Genres"},{key:"grouping",name:"Groupements"},{key:"composer",name:"Compositeurs"},{key:"artist",name:"Artistes"},{key:"album",name:"Albums"}]
+    property var columnDimensions:[{key:"genre",name:qsTranslate("WapitituneUI", "Genres")},{key:"grouping",name:qsTranslate("WapitituneUI", "Groupements")},{key:"composer",name:qsTranslate("WapitituneUI", "Compositeurs")},{key:"artist",name:qsTranslate("WapitituneUI", "Artistes")},{key:"album",name:qsTranslate("WapitituneUI", "Albums")}]
     property var columnFilters:({})
     property int columnRefresh:0
     function earlierColumns(dimension){
@@ -1346,11 +1347,11 @@ ApplicationWindow {
         }
     }
     property var baseTableColumns:[
-        {key:"title",label:"Titre"},{key:"duration",label:"Durée"},{key:"artist",label:"Artiste"},{key:"album",label:"Album"},
-        {key:"genre",label:"Genre"},{key:"year",label:"Année"},{key:"rating",label:"Note"},{key:"plays",label:"Écoutes"},
-        {key:"track",label:"Piste"},{key:"disc",label:"Disque"},{key:"album_artist",label:"Artiste de l’album"},{key:"composer",label:"Compositeur"},
-        {key:"grouping",label:"Groupement"},{key:"comments",label:"Commentaire"},{key:"bpm",label:"BPM"},{key:"date_added",label:"Date d’ajout"},
-        {key:"last_played",label:"Dernière écoute"},{key:"kind",label:"Type"},{key:"size",label:"Taille"},{key:"bit_rate",label:"Débit"},{key:"sample_rate",label:"Fréquence"}
+        {key:"title",label:qsTranslate("WapitituneUI", "Titre")},{key:"duration",label:qsTranslate("WapitituneUI", "Durée")},{key:"artist",label:qsTranslate("WapitituneUI", "Artiste")},{key:"album",label:qsTranslate("WapitituneUI", "Album")},
+        {key:"genre",label:qsTranslate("WapitituneUI", "Genre")},{key:"year",label:qsTranslate("WapitituneUI", "Année")},{key:"rating",label:qsTranslate("WapitituneUI", "Note")},{key:"plays",label:qsTranslate("WapitituneUI", "Écoutes")},
+        {key:"track",label:qsTranslate("WapitituneUI", "Piste")},{key:"disc",label:qsTranslate("WapitituneUI", "Disque")},{key:"album_artist",label:qsTranslate("WapitituneUI", "Artiste de l’album")},{key:"composer",label:qsTranslate("WapitituneUI", "Compositeur")},
+        {key:"grouping",label:qsTranslate("WapitituneUI", "Groupement")},{key:"comments",label:qsTranslate("WapitituneUI", "Commentaire")},{key:"bpm",label:qsTranslate("WapitituneUI", "BPM")},{key:"date_added",label:qsTranslate("WapitituneUI", "Date d’ajout")},
+        {key:"last_played",label:qsTranslate("WapitituneUI", "Dernière écoute")},{key:"kind",label:qsTranslate("WapitituneUI", "Type")},{key:"size",label:qsTranslate("WapitituneUI", "Taille")},{key:"bit_rate",label:qsTranslate("WapitituneUI", "Débit")},{key:"sample_rate",label:qsTranslate("WapitituneUI", "Fréquence")}
     ]
     function orderedColumns(layout){
         const order=layout.order||root.baseTableColumns.map(c=>c.key)
@@ -1382,33 +1383,33 @@ ApplicationWindow {
         const value=p.order[i];p.order[i]=p.order[other];p.order[other]=value;root.proposedTableLayout=p
     }
     Dialog{
-        id:sectionDisplayOptions;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30);title:"Présentation de la section";standardButtons:Dialog.Ok|Dialog.Cancel
+        id:sectionDisplayOptions;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30);title:qsTranslate("WapitituneUI", "Présentation de la section");standardButtons:Dialog.Ok|Dialog.Cancel
         property string section:"albums"
         property var draft:({})
         onOpened:{section=root.centralView==="playlists"?"playlists":backend.mediaCategory;draft=root.sectionView(section);standardButton(Dialog.Cancel).text="Annuler"}
         onAccepted:root.setSectionView(section,draft)
         function update(patch){draft=Object.assign({},draft,patch)}
         ColumnLayout{width:sectionDisplayOptions.availableWidth;spacing:10
-            Label{text:"Ces préférences sont mémorisées pour cette section uniquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            RowLayout{Layout.fillWidth:true;Label{text:"Présentation";Layout.preferredWidth:150}
-                ComboBox{Layout.fillWidth:true;id:sectionModeCombo;model:sectionDisplayOptions.section==="albums"?[{key:"standard",label:"Mosaïque"},{key:"flow",label:"WapitiFlow"}]:sectionDisplayOptions.section==="playlists"?[{key:"standard",label:"Mosaïque des listes"},{key:"artwork-list",label:"Liste avec pochettes"}]:[{key:"standard",label:"Morceaux"},{key:"artwork-list",label:"Liste groupée avec pochettes"}];textRole:"label";currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.mode));onActivated:sectionDisplayOptions.update({mode:model[currentIndex].key})}}
-            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Taille de la pochette";Layout.preferredWidth:150} Slider{id:coverSizeSlider;Layout.fillWidth:true;from:80;to:320;stepSize:2;value:Number(sectionDisplayOptions.draft.cover_size||186);onMoved:sectionDisplayOptions.update({cover_size:Math.round(value)})} Label{text:Math.round(coverSizeSlider.value)+" px"}}
-            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Espacement";Layout.preferredWidth:150} Slider{id:coverSpacingSlider;Layout.fillWidth:true;from:8;to:48;stepSize:2;value:Number(sectionDisplayOptions.draft.spacing||24);onMoved:sectionDisplayOptions.update({spacing:Math.round(value)})} Label{text:Math.round(coverSpacingSlider.value)+" px"}}
-            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Trier par";Layout.preferredWidth:150} ComboBox{id:albumSortCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"title",label:"Titre"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"},{key:"count",label:"Nombre de morceaux"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.sort));onActivated:sectionDisplayOptions.update({sort:model[currentIndex].key})}}
-            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:"Regrouper par";Layout.preferredWidth:150} ComboBox{id:albumGroupCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"none",label:"Aucun"},{key:"artist",label:"Artiste de l’album"},{key:"year",label:"Année"}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.group));onActivated:sectionDisplayOptions.update({group:model[currentIndex].key})}}
-            CheckBox{visible:sectionDisplayOptions.section==="albums";text:"Ordre décroissant";checked:!!sectionDisplayOptions.draft.descending;onClicked:sectionDisplayOptions.update({descending:checked})}
-            Label{visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode==="artwork-list";text:"Les morceaux sont regroupés par artiste de l’album et album. Les listes de lecture conservent leur ordre.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Button{text:"Options des colonnes…";visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode!=="artwork-list";onClicked:{sectionDisplayOptions.close();viewOptions.open()}}
-            Button{text:"Réinitialiser cette présentation";onClicked:sectionDisplayOptions.draft={mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false}}
+            Label{text:qsTranslate("WapitituneUI", "Ces préférences sont mémorisées pour cette section uniquement.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Présentation");Layout.preferredWidth:150}
+                ComboBox{Layout.fillWidth:true;id:sectionModeCombo;model:sectionDisplayOptions.section==="albums"?[{key:"standard",label:qsTranslate("WapitituneUI", "Mosaïque")},{key:"flow",label:qsTranslate("WapitituneUI", "WapitiFlow")}]:sectionDisplayOptions.section==="playlists"?[{key:"standard",label:qsTranslate("WapitituneUI", "Mosaïque des listes")},{key:"artwork-list",label:qsTranslate("WapitituneUI", "Liste avec pochettes")}]:[{key:"standard",label:qsTranslate("WapitituneUI", "Morceaux")},{key:"artwork-list",label:qsTranslate("WapitituneUI", "Liste groupée avec pochettes")}];textRole:"label";currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.mode));onActivated:sectionDisplayOptions.update({mode:model[currentIndex].key})}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Taille de la pochette");Layout.preferredWidth:150} Slider{id:coverSizeSlider;Layout.fillWidth:true;from:80;to:320;stepSize:2;value:Number(sectionDisplayOptions.draft.cover_size||186);onMoved:sectionDisplayOptions.update({cover_size:Math.round(value)})} Label{text:Math.round(coverSizeSlider.value)+qsTranslate("WapitituneUI", " px")}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Espacement");Layout.preferredWidth:150} Slider{id:coverSpacingSlider;Layout.fillWidth:true;from:8;to:48;stepSize:2;value:Number(sectionDisplayOptions.draft.spacing||24);onMoved:sectionDisplayOptions.update({spacing:Math.round(value)})} Label{text:Math.round(coverSpacingSlider.value)+qsTranslate("WapitituneUI", " px")}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Trier par");Layout.preferredWidth:150} ComboBox{id:albumSortCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"title",label:qsTranslate("WapitituneUI", "Titre")},{key:"artist",label:qsTranslate("WapitituneUI", "Artiste de l’album")},{key:"year",label:qsTranslate("WapitituneUI", "Année")},{key:"count",label:qsTranslate("WapitituneUI", "Nombre de morceaux")}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.sort));onActivated:sectionDisplayOptions.update({sort:model[currentIndex].key})}}
+            RowLayout{visible:sectionDisplayOptions.section==="albums";Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Regrouper par");Layout.preferredWidth:150} ComboBox{id:albumGroupCombo;Layout.fillWidth:true;textRole:"label";model:[{key:"none",label:qsTranslate("WapitituneUI", "Aucun")},{key:"artist",label:qsTranslate("WapitituneUI", "Artiste de l’album")},{key:"year",label:qsTranslate("WapitituneUI", "Année")}];currentIndex:Math.max(0,model.findIndex(v=>v.key===sectionDisplayOptions.draft.group));onActivated:sectionDisplayOptions.update({group:model[currentIndex].key})}}
+            CheckBox{visible:sectionDisplayOptions.section==="albums";text:qsTranslate("WapitituneUI", "Ordre décroissant");checked:!!sectionDisplayOptions.draft.descending;onClicked:sectionDisplayOptions.update({descending:checked})}
+            Label{visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode==="artwork-list";text:qsTranslate("WapitituneUI", "Les morceaux sont regroupés par artiste de l’album et album. Les listes de lecture conservent leur ordre.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Button{text:qsTranslate("WapitituneUI", "Options des colonnes…");visible:sectionDisplayOptions.section!=="albums"&&sectionDisplayOptions.section!=="playlists"&&sectionDisplayOptions.draft.mode!=="artwork-list";onClicked:{sectionDisplayOptions.close();viewOptions.open()}}
+            Button{text:qsTranslate("WapitituneUI", "Réinitialiser cette présentation");onClicked:sectionDisplayOptions.draft={mode:"standard",cover_size:186,spacing:24,sort:"title",group:"none",descending:false}}
         }
     }
     Dialog{
-        id:viewOptions;anchors.centerIn:parent;modal:true;width:Math.min(630,root.width-35);height:Math.min(540,root.height-35);title:"Options d’affichage des morceaux"
+        id:viewOptions;anchors.centerIn:parent;modal:true;width:Math.min(630,root.width-35);height:Math.min(540,root.height-35);title:qsTranslate("WapitituneUI", "Options d’affichage des morceaux")
         standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{root.proposedTableLayout=JSON.parse(JSON.stringify(root.tableLayout));standardButton(Dialog.Cancel).text="Annuler"}
         ColumnLayout{
             anchors.fill:parent
-            Label{text:"Choisir les colonnes, leur ordre et leur largeur. Vous pouvez aussi tirer les séparateurs à la souris.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Choisir les colonnes, leur ordre et leur largeur. Vous pouvez aussi tirer les séparateurs à la souris.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ScrollView{
                 id:columnOptionScroll
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
@@ -1424,18 +1425,18 @@ ApplicationWindow {
                                 onClicked:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.hidden=p.hidden.filter(k=>k!==modelData.key);if(!checked)p.hidden.push(modelData.key);root.proposedTableLayout=p}}
                             SpinBox{from:40;to:600;editable:true;value:Number((root.proposedTableLayout.widths||{})[modelData.key]||100)
                                 onValueModified:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.widths[modelData.key]=value;root.proposedTableLayout=p}}
-                            Label{text:"px";color:root.palette.mid}
-                            ToolButton{id:columnOptionUp;text:"↑";enabled:index>0;ToolTip.text:"Déplacer la colonne à gauche";onClicked:root.moveProposedColumn(modelData.key,-1)}
-                            ToolButton{text:"↓";enabled:index<root.baseTableColumns.length-1;ToolTip.text:"Déplacer la colonne à droite";onClicked:root.moveProposedColumn(modelData.key,1)}
+                            Label{text:qsTranslate("WapitituneUI", "px");color:root.palette.mid}
+                            ToolButton{id:columnOptionUp;text:"↑";enabled:index>0;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à gauche");onClicked:root.moveProposedColumn(modelData.key,-1)}
+                            ToolButton{text:"↓";enabled:index<root.baseTableColumns.length-1;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à droite");onClicked:root.moveProposedColumn(modelData.key,1)}
                         }
                     }
                 }
             }
-            RowLayout{Label{text:"Hauteur des lignes";Layout.preferredWidth:190}
+            RowLayout{Label{text:qsTranslate("WapitituneUI", "Hauteur des lignes");Layout.preferredWidth:190}
                 SpinBox{from:18;to:38;editable:true;value:Number(root.proposedTableLayout.row_height||22);onValueModified:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.row_height=value;root.proposedTableLayout=p}}
                 Item{Layout.fillWidth:true}
             }
-            Button{text:"Rétablir les valeurs par défaut";onClicked:root.proposedTableLayout=root.defaultTableLayout()}
+            Button{text:qsTranslate("WapitituneUI", "Rétablir les valeurs par défaut");onClicked:root.proposedTableLayout=root.defaultTableLayout()}
         }
         onAccepted:{root.tableLayout=root.proposedTableLayout;root.saveTable()}
     }
@@ -1578,8 +1579,8 @@ ApplicationWindow {
         root.selectedTrackIds=Array.from(new Set(rows.map(r=>r.track_id)))
         root.synchronizingSelection=false
     }
-    Dialog{id:virtualSelectionNotice;anchors.centerIn:parent;modal:true;title:"Sélection";standardButtons:Dialog.Ok
-        Label{width:Math.min(460,root.width-100);wrapMode:Text.WordWrap;text:"La sélection explicite est limitée à 1 000 occurrences. Utilisez des filtres ou une sélection plus courte ; la sélection précédente est conservée."}
+    Dialog{id:virtualSelectionNotice;anchors.centerIn:parent;modal:true;title:qsTranslate("WapitituneUI", "Sélection");standardButtons:Dialog.Ok
+        Label{width:Math.min(460,root.width-100);wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "La sélection explicite est limitée à 1 000 occurrences. Utilisez des filtres ou une sélection plus courte ; la sélection précédente est conservée.")}
     }
     function selectTracks(index,mode){
         if(root.virtualTrackScope){
@@ -1718,9 +1719,9 @@ ApplicationWindow {
         if(members.length&&backend.localEditable&&backend.playlistRevision.length)backend.movePlaylistMembers(JSON.stringify(members),backend.playlistRevision,direction)
     }
     Dialog{
-        id:removeMembersDialog;anchors.centerIn:parent;modal:true;title:"Retirer les entrées sélectionnées"
+        id:removeMembersDialog;anchors.centerIn:parent;modal:true;title:qsTranslate("WapitituneUI", "Retirer les entrées sélectionnées")
         standardButtons:Dialog.Yes|Dialog.No
-        Label{text:(root.stagedRemoval.members||[]).length+" entrées seront retirées de cette liste uniquement. Les fichiers audio restent intacts; les autres occurrences sont conservées.";width:370;wrapMode:Text.WordWrap}
+        Label{text:(root.stagedRemoval.members||[]).length+qsTranslate("WapitituneUI", " entrées seront retirées de cette liste uniquement. Les fichiers audio restent intacts; les autres occurrences sont conservées.");width:370;wrapMode:Text.WordWrap}
         onAccepted:if(root.stagedRemoval.ordinal===backend.selectedOrdinal)backend.removePlaylistMembers(JSON.stringify(root.stagedRemoval.members),root.stagedRemoval.revision)
     }
     property var infoIds: []
@@ -1741,7 +1742,7 @@ ApplicationWindow {
         readOnly:backend.directReadonly&&(!backend.nativeEditable||!root.nativeMetadataFieldEditable(fieldKey))
         selectByMouse:true
         text:String(root.infoValue(fieldKey)??"")
-        placeholderText:root.isMixed(fieldKey)?"Valeurs différentes":(root.infoIds.length>1?"Non défini":"")
+        placeholderText:root.isMixed(fieldKey)?qsTranslate("WapitituneUI", "Valeurs différentes"):(root.infoIds.length>1?qsTranslate("WapitituneUI", "Non défini"):"")
         onTextEdited:root.setInfoValue(fieldKey,text===""?null:(numeric&&/^\d+$/.test(text)?Number(text):text))
     }
     component InfoLine:RowLayout {
@@ -1752,7 +1753,7 @@ ApplicationWindow {
         Label{text:parent.label+(root.infoPatch.hasOwnProperty(parent.fieldKey)?" *":"");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight;font.bold:root.infoPatch.hasOwnProperty(parent.fieldKey)}
         InfoInput{fieldKey:parent.fieldKey;numeric:parent.numeric;Layout.fillWidth:true}
         property alias clearButton:clearFieldButton
-        ToolButton{id:clearFieldButton;visible:root.canClearBatchField(parent.fieldKey);enabled:visible;text:"×";Accessible.name:"Effacer "+parent.label;ToolTip.text:"Effacer ce champ pour les morceaux sélectionnés";ToolTip.visible:hovered
+        ToolButton{id:clearFieldButton;visible:root.canClearBatchField(parent.fieldKey);enabled:visible;text:"×";Accessible.name:qsTranslate("WapitituneUI", "Effacer ")+parent.label;ToolTip.text:qsTranslate("WapitituneUI", "Effacer ce champ pour les morceaux sélectionnés");ToolTip.visible:hovered
             onClicked:if(root.canClearBatchField(parent.fieldKey))root.setInfoValue(parent.fieldKey,null)}
 
     }
@@ -1782,15 +1783,15 @@ ApplicationWindow {
     }
     Dialog{
         id:fileTextDialog;anchors.centerIn:parent;modal:true;popupType:Popup.Item
-        title:"Balises du fichier original (expérimental)"
+        title:qsTranslate("WapitituneUI", "Balises du fichier original (expérimental)")
         width:Math.min(670,root.width-30);height:Math.min(600,root.height-32)
         closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
         property string sourceCatalog:""
         property string trackId:""
         property var definitions:[
-            {key:"Name",label:"Titre"},{key:"Artist",label:"Artiste"},{key:"Album",label:"Album"},
-            {key:"Album Artist",label:"Artiste de l’album"},{key:"Genre",label:"Genre"},
-            {key:"Track Number",label:"N° de piste",numeric:true},{key:"Year",label:"Année",numeric:true}
+            {key:"Name",label:qsTranslate("WapitituneUI", "Titre")},{key:"Artist",label:qsTranslate("WapitituneUI", "Artiste")},{key:"Album",label:qsTranslate("WapitituneUI", "Album")},
+            {key:"Album Artist",label:qsTranslate("WapitituneUI", "Artiste de l’album")},{key:"Genre",label:qsTranslate("WapitituneUI", "Genre")},
+            {key:"Track Number",label:qsTranslate("WapitituneUI", "N° de piste"),numeric:true},{key:"Year",label:qsTranslate("WapitituneUI", "Année"),numeric:true}
         ]
         property var draft:({})
         property var chosen:({})
@@ -1827,8 +1828,8 @@ ApplicationWindow {
                 id:fileTextScroll;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
                 ColumnLayout{
                     width:fileTextScroll.availableWidth;spacing:6
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"Cette commande modifie le fichier original uniquement, pas les informations de la bibliothèque. FLAC ou MP3 local ordinaire uniquement ; MP3 ID3v2.3/2.4 simple, sans ambiguïté. ITL et copies organisées exclus."}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les valeurs proposées ci-dessous viennent du catalogue. Cochez explicitement chaque balise à écrire et modifiez sa valeur au besoin. L’aperçu lira les vraies valeurs du fichier et expliquera un profil refusé."}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:qsTranslate("WapitituneUI", "Cette commande modifie le fichier original uniquement, pas les informations de la bibliothèque. FLAC ou MP3 local ordinaire uniquement ; MP3 ID3v2.3/2.4 simple, sans ambiguïté. ITL et copies organisées exclus.")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les valeurs proposées ci-dessous viennent du catalogue. Cochez explicitement chaque balise à écrire et modifiez sa valeur au besoin. L’aperçu lira les vraies valeurs du fichier et expliquera un profil refusé.")}
                     Repeater{
                         id:fileTextFields;model:fileTextDialog.definitions
                         delegate:RowLayout{
@@ -1840,29 +1841,29 @@ ApplicationWindow {
                             TextField{id:fieldValue;Layout.fillWidth:true;enabled:fieldOptIn.checked&&!backend.busy;text:String(fileTextDialog.draft[modelData.key]??"");maximumLength:modelData.numeric?5:4096;selectByMouse:true;inputMethodHints:modelData.numeric?Qt.ImhDigitsOnly:Qt.ImhNone;onTextEdited:fileTextDialog.setDraft(modelData.key,text)}
                         }
                     }
-                    Label{visible:!fileTextDialog.scopeCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"La sélection, la bibliothèque ou les informations du catalogue ont changé, ou ce morceau est en lecture. Fermez et recommencez."}
-                    Label{visible:backend.busy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Vérification ou préparation du fichier en cours…"}
+                    Label{visible:!fileTextDialog.scopeCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:qsTranslate("WapitituneUI", "La sélection, la bibliothèque ou les informations du catalogue ont changé, ou ce morceau est en lecture. Fermez et recommencez.")}
+                    Label{visible:backend.busy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Vérification ou préparation du fichier en cours…")}
                     Label{visible:!!root.fileTextResult.error;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.fileTextResult.error||"";font.bold:true}
-                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Fichier original : "+(root.fileTextPlan.source||"")+" · "+(root.fileTextPlan.format||"")}
-                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Sauvegarde vérifiée prévue : "+(root.fileTextPlan.backup||"")}
-                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"SHA-256 du fichier original : "+(root.fileTextPlan.source_sha256||"")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "Fichier original : ")+(root.fileTextPlan.source||"")+" · "+(root.fileTextPlan.format||"")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "Sauvegarde vérifiée prévue : ")+(root.fileTextPlan.backup||"")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "SHA-256 du fichier original : ")+(root.fileTextPlan.source_sha256||"")}
                     Repeater{
                         model:fileTextDialog.reviewCurrent?Object.keys(root.fileTextPlan.fields||{}):[]
                         delegate:Label{required property string modelData;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:modelData+" : "+String(root.fileTextPlan.fields[modelData].previous??"(absente)")+" → "+String(root.fileTextPlan.fields[modelData].proposed??"")}
                     }
-                    Label{visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===false;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Ces valeurs sont déjà présentes. Aucune modification nécessaire."}
-                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les autres balises, les pochettes et la totalité des données audio seront conservées. Une date complète, un numéro avec total ou des valeurs multiples ambiguës sont refusés.";font.bold:true}
-                    Label{visible:root.fileTextResult.changed===true;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:"Balises du fichier modifiées et audio vérifié. La bibliothèque n’a pas changé. Les autres applications pourront relire les balises du fichier."}
-                    Label{visible:!!root.fileTextResult.backup;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Sauvegarde originale conservée : "+(root.fileTextResult.backup||"")}
+                    Label{visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===false;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Ces valeurs sont déjà présentes. Aucune modification nécessaire.")}
+                    Label{visible:fileTextDialog.reviewCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les autres balises, les pochettes et la totalité des données audio seront conservées. Une date complète, un numéro avec total ou des valeurs multiples ambiguës sont refusés.");font.bold:true}
+                    Label{visible:root.fileTextResult.changed===true;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:qsTranslate("WapitituneUI", "Balises du fichier modifiées et audio vérifié. La bibliothèque n’a pas changé. Les autres applications pourront relire les balises du fichier.")}
+                    Label{visible:!!root.fileTextResult.backup;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "Sauvegarde originale conservée : ")+(root.fileTextResult.backup||"")}
                 }
             }
-            CheckBox{id:fileTextConfirm;visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===true;enabled:visible&&!backend.busy;text:"Je confirme l’écriture des balises dans ce fichier original"}
+            CheckBox{id:fileTextConfirm;visible:fileTextDialog.reviewCurrent&&root.fileTextPlan.changes_required===true;enabled:visible&&!backend.busy;text:qsTranslate("WapitituneUI", "Je confirme l’écriture des balises dans ce fichier original")}
             RowLayout{
                 Layout.fillWidth:true
-                Button{id:fileTextCancel;text:backend.busy?"Interrompre":root.fileTextResult.changed===true?"Fermer":"Annuler";onClicked:if(backend.busy)backend.cancel();else fileTextDialog.close()}
+                Button{id:fileTextCancel;text:backend.busy?"Interrompre":root.fileTextResult.changed===true?qsTranslate("WapitituneUI", "Fermer"):qsTranslate("WapitituneUI", "Annuler");onClicked:if(backend.busy)backend.cancel();else fileTextDialog.close()}
                 Item{Layout.fillWidth:true}
-                Button{id:fileTextPreview;text:"Vérifier le fichier";enabled:fileTextDialog.scopeCurrent&&!!fileTextDialog.proposal&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.previewFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog)}}
-                Button{id:fileTextApply;text:"Modifier le fichier";highlighted:true;enabled:fileTextDialog.reviewCurrent&&fileTextConfirm.checked&&root.fileTextPlan.changes_required===true&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.applyFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog,root.fileTextPlan.token,true)}}
+                Button{id:fileTextPreview;text:qsTranslate("WapitituneUI", "Vérifier le fichier");enabled:fileTextDialog.scopeCurrent&&!!fileTextDialog.proposal&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.previewFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog)}}
+                Button{id:fileTextApply;text:qsTranslate("WapitituneUI", "Modifier le fichier");highlighted:true;enabled:fileTextDialog.reviewCurrent&&fileTextConfirm.checked&&root.fileTextPlan.changes_required===true&&!backend.busy;onClicked:{fileTextConfirm.checked=false;backend.applyFileText(fileTextDialog.trackId,JSON.stringify(fileTextDialog.proposal),fileTextDialog.sourceCatalog,root.fileTextPlan.token,true)}}
             }
         }
     }
@@ -1879,38 +1880,38 @@ ApplicationWindow {
     }
     Dialog {
         id:tagPreviewDialog;anchors.centerIn:parent;modal:true;width:Math.min(590,root.width-40)
-        title:"Créer une copie avec métadonnées"
+        title:qsTranslate("WapitituneUI", "Créer une copie avec métadonnées")
         ColumnLayout {
             width:tagPreviewDialog.availableWidth
-            Label{text:"Wapititune va créer un nouveau fichier. L’original n’est jamais modifié.";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:"Format : "+(root.tagProposal.format||"");Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Wapititune va créer un nouveau fichier. L’original n’est jamais modifié.");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Format : ")+(root.tagProposal.format||"");Layout.fillWidth:true}
             Repeater {
                 model:Object.keys(root.tagProposal.fields||{})
                 delegate:Label {required property string modelData;Layout.fillWidth:true;elide:Text.ElideRight;text:modelData+" : "+String(root.tagProposal.fields[modelData])}
             }
-            CheckBox{id:tagWithCover;text:"Inclure la pochette sélectionnée";enabled:root.coverData.length>0}
-            Label{text:"Les notes restent dans la bibliothèque. Vérification des tags et données audio avant publication.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            CheckBox{id:tagWithCover;text:qsTranslate("WapitituneUI", "Inclure la pochette sélectionnée");enabled:root.coverData.length>0}
+            Label{text:qsTranslate("WapitituneUI", "Les notes restent dans la bibliothèque. Vérification des tags et données audio avant publication.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             RowLayout{
                 Layout.fillWidth:true
                 Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:tagPreviewDialog.close()}
-                Button{text:"Choisir le nouveau fichier…";onClicked:{tagPreviewDialog.close();tagCopyExport.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:tagPreviewDialog.close()}
+                Button{text:qsTranslate("WapitituneUI", "Choisir le nouveau fichier…");onClicked:{tagPreviewDialog.close();tagCopyExport.open()}}
             }
         }
     }
     FileDialog {
-        id:tagCopyExport;title:"Créer la copie audio étiquetée";fileMode:FileDialog.SaveFile
+        id:tagCopyExport;title:qsTranslate("WapitituneUI", "Créer la copie audio étiquetée");fileMode:FileDialog.SaveFile
         nameFilters:["Audio (*."+root.tagExtension+")"];defaultSuffix:root.tagExtension
         onAccepted:backend.exportTaggedCopy(root.infoIds[0],selectedFile.toString(),tagWithCover.checked)
     }
     FileDialog {
-        id:coverPicker;title:"Choisir une pochette locale";nameFilters:["Images (*.png *.jpg *.jpeg)"]
+        id:coverPicker;title:qsTranslate("WapitituneUI", "Choisir une pochette locale");nameFilters:["Images (*.png *.jpg *.jpeg)"]
         onAccepted:if(root.infoIds.length===1 && backend.setCover(root.infoIds[0],selectedFile.toString()))root.coverData=backend.coverUri(root.infoIds[0])
     }
     // Explicit, separate operation: normal artwork controls above remain
     // library-only. Never apply across an album or while this track plays.
     FileDialog {
-        id:fileArtworkPicker;title:"Choisir la pochette à incorporer au fichier original";nameFilters:["Images (*.png *.jpg *.jpeg)"]
+        id:fileArtworkPicker;title:qsTranslate("WapitituneUI", "Choisir la pochette à incorporer au fichier original");nameFilters:["Images (*.png *.jpg *.jpeg)"]
         onAccepted:{
             if(!root.fileArtworkSupported||!root.fileArtworkNotPlaying||backend.busy||root.infoIds[0]!==root.fileArtworkId)return
             root.fileArtworkImage=selectedFile.toString();root.fileArtworkWaiting=true;root.infoError="";root.fileArtworkPlan={}
@@ -1938,39 +1939,39 @@ ApplicationWindow {
     }
     Dialog {
         id:fileArtworkConfirm;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,620)
-        title:"Modifier la pochette du fichier original"
+        title:qsTranslate("WapitituneUI", "Modifier la pochette du fichier original")
         onRejected:backend.discardFileArtworkReview()
         ColumnLayout{
             width:fileArtworkConfirm.availableWidth;spacing:8
-            Label{text:"Attention : cette action modifie le véritable fichier audio utilisé aussi par Elisa, Picard et les autres lecteurs. Elle est différente d’un changement de pochette dans la bibliothèque Wapititune.";font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Morceau réel : "+(root.fileArtworkPlan.source_tag_title||root.fileArtworkPlan.name||"")+(root.fileArtworkPlan.source_tag_artist?" · "+root.fileArtworkPlan.source_tag_artist:"");wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Fichier original";font.bold:true}
+            Label{text:qsTranslate("WapitituneUI", "Attention : cette action modifie le véritable fichier audio utilisé aussi par Elisa, Picard et les autres lecteurs. Elle est différente d’un changement de pochette dans la bibliothèque Wapititune.");font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Morceau réel : ")+(root.fileArtworkPlan.source_tag_title||root.fileArtworkPlan.name||"")+(root.fileArtworkPlan.source_tag_artist?" · "+root.fileArtworkPlan.source_tag_artist:"");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Fichier original");font.bold:true}
             TextArea{text:root.fileArtworkPlan.source||"";readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(75,contentHeight+15)}
-            Label{text:"Sauvegarde intégrale avant modification (aucun écrasement)";font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Sauvegarde intégrale avant modification (aucun écrasement)");font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
             TextArea{text:root.fileArtworkPlan.backup||"";readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(85,contentHeight+15)}
-            Label{text:"Nouvelle image : "+(root.fileArtworkPlan.new_cover?.mime||"")+" · "+(root.fileArtworkPlan.new_cover?.width||0)+" × "+(root.fileArtworkPlan.new_cover?.height||0)+" · "+(root.fileArtworkPlan.new_cover?.size||0)+" octets · décodage vérifié";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Seule la pochette avant est remplacée. L’audio, les autres métadonnées et la bibliothèque ITL restent intacts. Les modifications externes détectées bloquent ou annulent l’opération.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{visible:root.fileArtworkPlan.changes_required===false;text:"Cette image est déjà incorporée. Aucun fichier ne sera modifié.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            CheckBox{id:fileArtworkConfirmed;enabled:root.fileArtworkPlan.changes_required===true;Layout.fillWidth:true;text:"Je confirme la modification de ce fichier original uniquement"}
+            Label{text:qsTranslate("WapitituneUI", "Nouvelle image : ")+(root.fileArtworkPlan.new_cover?.mime||"")+" · "+(root.fileArtworkPlan.new_cover?.width||0)+" × "+(root.fileArtworkPlan.new_cover?.height||0)+" · "+(root.fileArtworkPlan.new_cover?.size||0)+qsTranslate("WapitituneUI", " octets · décodage vérifié");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Seule la pochette avant est remplacée. L’audio, les autres métadonnées et la bibliothèque ITL restent intacts. Les modifications externes détectées bloquent ou annulent l’opération.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:root.fileArtworkPlan.changes_required===false;text:qsTranslate("WapitituneUI", "Cette image est déjà incorporée. Aucun fichier ne sera modifié.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            CheckBox{id:fileArtworkConfirmed;enabled:root.fileArtworkPlan.changes_required===true;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Je confirme la modification de ce fichier original uniquement")}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:fileArtworkConfirm.reject()}
-                Button{id:fileArtworkApplyButton;text:"Modifier l’original";highlighted:true;enabled:fileArtworkConfirmed.checked&&root.fileArtworkPlan.changes_required===true&&root.fileArtworkNotPlaying&&!backend.busy
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:fileArtworkConfirm.reject()}
+                Button{id:fileArtworkApplyButton;text:qsTranslate("WapitituneUI", "Modifier l’original");highlighted:true;enabled:fileArtworkConfirmed.checked&&root.fileArtworkPlan.changes_required===true&&root.fileArtworkNotPlaying&&!backend.busy
                     onClicked:{root.fileArtworkApplying=true;root.infoError="";backend.applyFileArtwork(root.fileArtworkId,root.fileArtworkImage,root.fileArtworkPlan.token,true);fileArtworkConfirm.close()}}
             }
         }
     }
     Dialog {
-        id:fileArtworkResult;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,580);title:"Pochette du fichier original";standardButtons:Dialog.Ok
+        id:fileArtworkResult;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,580);title:qsTranslate("WapitituneUI", "Pochette du fichier original");standardButtons:Dialog.Ok
         ColumnLayout{
             width:fileArtworkResult.availableWidth
-            Label{text:root.fileArtworkAnswer.changed?"Pochette incorporée et données audio vérifiées. Le fichier original a été remplacé après sauvegarde.":"Aucune modification nécessaire.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            TextArea{visible:!!root.fileArtworkAnswer.backup;text:"Sauvegarde : "+(root.fileArtworkAnswer.backup||"");readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(90,contentHeight+15)}
-            Label{text:"Une pochette personnalisée dans Wapititune peut rester prioritaire. Utilisez « Rétablir automatique » pour voir la pochette incorporée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:root.fileArtworkAnswer.changed?qsTranslate("WapitituneUI", "Pochette incorporée et données audio vérifiées. Le fichier original a été remplacé après sauvegarde."):qsTranslate("WapitituneUI", "Aucune modification nécessaire.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextArea{visible:!!root.fileArtworkAnswer.backup;text:qsTranslate("WapitituneUI", "Sauvegarde : ")+(root.fileArtworkAnswer.backup||"");readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere;Layout.fillWidth:true;Layout.preferredHeight:Math.min(90,contentHeight+15)}
+            Label{text:qsTranslate("WapitituneUI", "Une pochette personnalisée dans Wapititune peut rester prioritaire. Utilisez « Rétablir automatique » pour voir la pochette incorporée.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
         }
     }
     FileDialog {
-        id:coverExport;title:"Exporter la pochette";fileMode:FileDialog.SaveFile
+        id:coverExport;title:qsTranslate("WapitituneUI", "Exporter la pochette");fileMode:FileDialog.SaveFile
         nameFilters:root.coverData.startsWith("data:image/png")?["PNG (*.png)"]:["JPEG (*.jpg *.jpeg)"]
         defaultSuffix:root.coverData.startsWith("data:image/png")?"png":"jpg"
         onAccepted:if(root.infoIds.length===1)backend.exportCover(root.infoIds[0],selectedFile.toString())
@@ -2017,21 +2018,21 @@ ApplicationWindow {
     }
     Dialog{
         id:siwcReviewDialog;objectName:"aiPlaylistConfirmation";anchors.centerIn:parent;modal:true;focus:true;popupType:Popup.Item
-        width:Math.min(600,root.width-32);title:"Confirmer la liste de lecture"
+        width:Math.min(600,root.width-32);title:qsTranslate("WapitituneUI", "Confirmer la liste de lecture")
         closePolicy:Popup.CloseOnEscape
         onClosed:if(siwcPlaylist.proposed){siwcPlaylist.clearProposal();siwcPlaylist.message="Proposition annulée. Aucune liste créée."}
         ColumnLayout{
             width:siwcReviewDialog.availableWidth;spacing:10
             Label{Layout.fillWidth:true;font.pixelSize:19;font.bold:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
-            Label{Layout.fillWidth:true;text:(siwcPlaylist.review.tracks||[]).length+" morceaux · dans l’ordre proposé";font.bold:true}
+            Label{Layout.fillWidth:true;text:(siwcPlaylist.review.tracks||[]).length+qsTranslate("WapitituneUI", " morceaux · dans l’ordre proposé");font.bold:true}
             ListView{Layout.fillWidth:true;Layout.preferredHeight:Math.min(300,Math.max(65,model.length*30),Math.max(65,root.height-260));clip:true;model:siwcPlaylist.review.tracks||[]
                 delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:30;verticalAlignment:Text.AlignVCenter;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Seuls ces morceaux de votre collection seront ajoutés à une nouvelle liste. La musique et les listes existantes restent intactes."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Seuls ces morceaux de votre collection seront ajoutés à une nouvelle liste. La musique et les listes existantes restent intactes.")}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:siwcReviewDialog.close()}
-                Button{id:siwcCreate;objectName:"aiPlaylistCreate";text:"Ajouter la playlist";highlighted:true;enabled:siwcPlaylist.opened&&siwcPlaylist.authorized&&siwcPlaylist.proposed&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:siwcReviewDialog.close()}
+                Button{id:siwcCreate;objectName:"aiPlaylistCreate";text:qsTranslate("WapitituneUI", "Ajouter la playlist");highlighted:true;enabled:siwcPlaylist.opened&&siwcPlaylist.authorized&&siwcPlaylist.proposed&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
                     const ok=backend.aiHelpApply(true);siwcPlaylist.review=({});siwcReviewDialog.close()
                     siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
                 }}
@@ -2040,7 +2041,7 @@ ApplicationWindow {
     }
     Dialog{
         id:selectionPlaylistDialog;anchors.centerIn:parent;modal:true;popupType:Popup.Item;width:Math.min(550,root.width-30)
-        title:"Liste de lecture à partir de la sélection"
+        title:qsTranslate("WapitituneUI", "Liste de lecture à partir de la sélection")
         property string sourceCatalog:""
         property int sourceOrdinal:-1
         property string sourceRevision:""
@@ -2053,18 +2054,18 @@ ApplicationWindow {
         onOpened:selectionPlaylistName.forceActiveFocus()
         ColumnLayout{
             width:selectionPlaylistDialog.availableWidth;spacing:8
-            Label{text:selectionPlaylistDialog.ids.length+" occurrence(s) sélectionnée(s) · ordre affiché conservé, répétitions incluses";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:selectionPlaylistDialog.titles.join("\n")+(selectionPlaylistDialog.ids.length>selectionPlaylistDialog.titles.length?"\n…":"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
-            Label{text:"Nom de la liste";Layout.fillWidth:true}
-            TextField{id:selectionPlaylistName;Layout.fillWidth:true;maximumLength:512;placeholderText:"Nouvelle liste de lecture";selectByMouse:true
+            Label{text:selectionPlaylistDialog.ids.length+qsTranslate("WapitituneUI", " occurrence(s) sélectionnée(s) · ordre affiché conservé, répétitions incluses");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:selectionPlaylistDialog.titles.join("\n")+(selectionPlaylistDialog.ids.length>selectionPlaylistDialog.titles.length?qsTranslate("WapitituneUI", "\n…"):"");Layout.fillWidth:true;wrapMode:Text.WrapAnywhere}
+            Label{text:qsTranslate("WapitituneUI", "Nom de la liste");Layout.fillWidth:true}
+            TextField{id:selectionPlaylistName;Layout.fillWidth:true;maximumLength:512;placeholderText:qsTranslate("WapitituneUI", "Nouvelle liste de lecture");selectByMouse:true
                 onAccepted:if(selectionPlaylistCreate.enabled)selectionPlaylistCreate.clicked()}
-            Label{text:"Une seule liste sera créée dans la bibliothèque actuelle. Aucun fichier média ni appareil n’est modifié.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:!selectionPlaylistDialog.selectionCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"La sélection ou la bibliothèque a changé. Fermez et recommencez pour confirmer la nouvelle sélection.";font.bold:true}
+            Label{text:qsTranslate("WapitituneUI", "Une seule liste sera créée dans la bibliothèque actuelle. Aucun fichier média ni appareil n’est modifié.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:!selectionPlaylistDialog.selectionCurrent;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "La sélection ou la bibliothèque a changé. Fermez et recommencez pour confirmer la nouvelle sélection.");font.bold:true}
             Label{visible:selectionPlaylistDialog.error.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:selectionPlaylistDialog.error}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{id:selectionPlaylistCancel;text:"Annuler";onClicked:selectionPlaylistDialog.close()}
-                Button{id:selectionPlaylistCreate;text:"Créer la liste";highlighted:true;enabled:selectionPlaylistDialog.selectionCurrent&&selectionPlaylistDialog.nameValid&&!backend.busy;onClicked:{
+                Button{id:selectionPlaylistCancel;text:qsTranslate("WapitituneUI", "Annuler");onClicked:selectionPlaylistDialog.close()}
+                Button{id:selectionPlaylistCreate;text:qsTranslate("WapitituneUI", "Créer la liste");highlighted:true;enabled:selectionPlaylistDialog.selectionCurrent&&selectionPlaylistDialog.nameValid&&!backend.busy;onClicked:{
                     if(backend.createSelectionPlaylist(selectionPlaylistName.text,JSON.stringify(selectionPlaylistDialog.ids),selectionPlaylistDialog.sourceCatalog,selectionPlaylistDialog.sourceOrdinal,selectionPlaylistDialog.sourceRevision))selectionPlaylistDialog.close()
                     else selectionPlaylistDialog.error=backend.status
                 }}
@@ -2073,9 +2074,9 @@ ApplicationWindow {
     }
     Dialog {
         id: playlistNameDialog; anchors.centerIn:parent; modal:true
-        title: root.playlistOperation==="rename" ? "Renommer la liste" : root.playlistOperation==="copy" ? "Copier en liste locale" : "Nouvelle liste de lecture"
+        title: root.playlistOperation==="rename" ? qsTranslate("WapitituneUI", "Renommer la liste") : root.playlistOperation==="copy" ? qsTranslate("WapitituneUI", "Copier en liste locale") : qsTranslate("WapitituneUI", "Nouvelle liste de lecture")
         standardButtons: Dialog.Ok | Dialog.Cancel
-        TextField { id:nameField; width:320; placeholderText:"Nom de la liste"; selectByMouse:true }
+        TextField { id:nameField; width:320; placeholderText:qsTranslate("WapitituneUI", "Nom de la liste"); selectByMouse:true }
         onAccepted: {
             if (root.playlistOperation==="new") backend.createLocalPlaylist(nameField.text)
             else if (root.playlistOperation==="copy") backend.copyCurrentPlaylist(nameField.text)
@@ -2084,15 +2085,15 @@ ApplicationWindow {
         }
     }
     Dialog {
-        id: addTrackDialog; anchors.centerIn:parent; modal:true; title:"Ajouter à une liste de lecture"
+        id: addTrackDialog; anchors.centerIn:parent; modal:true; title:qsTranslate("WapitituneUI", "Ajouter à une liste de lecture")
         standardButtons:Dialog.Ok | Dialog.Cancel
         ComboBox { id:targetPlaylist; width:320; model:root.editablePlaylists; textRole:"name"; valueRole:"ordinal" }
         onAccepted: if (root.currentRow && targetPlaylist.currentValue) backend.appendTracks(Number(targetPlaylist.currentValue),JSON.stringify(root.selectedRows().map(r=>r.track_id)))
     }
     Dialog {
-        id: deletePlaylistDialog; anchors.centerIn:parent; modal:true; title:"Retirer cette liste du catalogue?"
+        id: deletePlaylistDialog; anchors.centerIn:parent; modal:true; title:qsTranslate("WapitituneUI", "Retirer cette liste du catalogue?")
         standardButtons:Dialog.Yes | Dialog.No
-        Label { text:"La liste de lecture sera masquée. Aucun fichier audio ni bibliothèque iTunes d’origine ne sera modifié. Cette action est réversible dans Wapititune."; width:350; wrapMode:Text.WordWrap }
+        Label { text:qsTranslate("WapitituneUI", "La liste de lecture sera masquée. Aucun fichier audio ni bibliothèque iTunes d’origine ne sera modifié. Cette action est réversible dans Wapititune."); width:350; wrapMode:Text.WordWrap }
         onAccepted:backend.deleteLocalPlaylist()
     }
     property string triageMode:"duplicates"
@@ -2125,103 +2126,103 @@ ApplicationWindow {
     }
     Timer{id:triageDebounce;interval:120;onTriggered:{root.triageReload()}}
     Connections{target:backend;function onTriageSummaryChanged(){root.triageReload()}}
-    FileDialog{id:triageSave;title:"Exporter un rapport privé de diagnostic";fileMode:FileDialog.SaveFile;nameFilters:["Rapport JSON (*.json)"];onAccepted:backend.exportTriage(selectedFile.toString())}
+    FileDialog{id:triageSave;title:qsTranslate("WapitituneUI", "Exporter un rapport privé de diagnostic");fileMode:FileDialog.SaveFile;nameFilters:["Rapport JSON (*.json)"];onAccepted:backend.exportTriage(selectedFile.toString())}
     Dialog{
-        id:triageDialog;anchors.centerIn:parent;modal:true;title:root.triageMode==="duplicates"?"Afficher les doublons":"Références introuvables / à examiner"
+        id:triageDialog;anchors.centerIn:parent;modal:true;title:root.triageMode==="duplicates"?qsTranslate("WapitituneUI", "Afficher les doublons"):qsTranslate("WapitituneUI", "Références introuvables / à examiner")
         width:Math.min(root.width-32,1000);height:Math.min(root.height-100,Math.min(650,250+Math.min(7,Math.max(2,Number(root.triageData.count||0)))*58));closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
         onClosed:if(!backend.busy){backend.clearTriage();root.triageSelected={}}
         ColumnLayout{
             anchors.fill:parent;spacing:6
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.triageMode==="duplicates"?"Indices basés sur les métadonnées seulement. Un même titre ou une même durée ne prouve pas que les enregistrements sont identiques. Aucun fichier audio lu.":"Présence et taille vérifiées par les références existantes uniquement. Aucun dossier parcouru, aucun fichier audio ouvert; les anciens chemins et URI distantes ne sont pas suivis."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.triageMode==="duplicates"?qsTranslate("WapitituneUI", "Indices basés sur les métadonnées seulement. Un même titre ou une même durée ne prouve pas que les enregistrements sont identiques. Aucun fichier audio lu."):qsTranslate("WapitituneUI", "Présence et taille vérifiées par les références existantes uniquement. Aucun dossier parcouru, aucun fichier audio ouvert; les anciens chemins et URI distantes ne sont pas suivis.")}
             RowLayout{
                 Layout.fillWidth:true;visible:root.triageMode==="duplicates"
                 TabBar{id:triageTabs;Layout.fillWidth:true;currentIndex:root.triageCategory==="same_pid"?0:root.triageCategory==="same_path"?1:2
-                    TabButton{text:"Même ID ("+Number(((root.triageSummary.categories||{}).same_pid||{}).rows||0)+")";onClicked:root.triageChoose("same_pid")}
-                    TabButton{text:"Même chemin ("+Number(((root.triageSummary.categories||{}).same_path||{}).rows||0)+")";onClicked:root.triageChoose("same_path")}
-                    TabButton{text:"Possibles ("+Number(((root.triageSummary.categories||{}).possible||{}).rows||0)+")";onClicked:root.triageChoose("possible")}
+                    TabButton{text:qsTranslate("WapitituneUI", "Même ID (")+Number(((root.triageSummary.categories||{}).same_pid||{}).rows||0)+")";onClicked:root.triageChoose("same_pid")}
+                    TabButton{text:qsTranslate("WapitituneUI", "Même chemin (")+Number(((root.triageSummary.categories||{}).same_path||{}).rows||0)+")";onClicked:root.triageChoose("same_path")}
+                    TabButton{text:qsTranslate("WapitituneUI", "Possibles (")+Number(((root.triageSummary.categories||{}).possible||{}).rows||0)+")";onClicked:root.triageChoose("possible")}
                 }
             }
             RowLayout{Layout.fillWidth:true;visible:backend.triageSummary.length>0
-                Label{Layout.fillWidth:true;font.bold:true;text:Number(root.triageSummary.checked_tracks||0)+" morceau(x) · "+Number(root.triageData.count||0)+" / "+Number(root.triageData.total_count||0)+" résultat(s)";elide:Text.ElideRight}
-                TextField{id:triageSearch;Layout.preferredWidth:root.width<1000?175:250;placeholderText:"Filtrer le diagnostic…";Accessible.name:"Filtrer les résultats du diagnostic";maximumLength:512;onTextChanged:triageDebounce.restart();onAccepted:{triageDebounce.stop();root.triageReload()}}
-                Button{text:"Actualiser";enabled:!backend.busy;onClicked:{root.triageSelected={};backend.reviewTriage(root.triageMode)}}
+                Label{Layout.fillWidth:true;font.bold:true;text:Number(root.triageSummary.checked_tracks||0)+qsTranslate("WapitituneUI", " morceau(x) · ")+Number(root.triageData.count||0)+" / "+Number(root.triageData.total_count||0)+qsTranslate("WapitituneUI", " résultat(s)");elide:Text.ElideRight}
+                TextField{id:triageSearch;Layout.preferredWidth:root.width<1000?175:250;placeholderText:qsTranslate("WapitituneUI", "Filtrer le diagnostic…");Accessible.name:qsTranslate("WapitituneUI", "Filtrer les résultats du diagnostic");maximumLength:512;onTextChanged:triageDebounce.restart();onAccepted:{triageDebounce.stop();root.triageReload()}}
+                Button{text:qsTranslate("WapitituneUI", "Actualiser");enabled:!backend.busy;onClicked:{root.triageSelected={};backend.reviewTriage(root.triageMode)}}
             }
-            Label{Layout.fillWidth:true;visible:root.triageMode==="duplicates"&&root.triageCategory==="possible";wrapMode:Text.WordWrap;text:"Titre et artiste normalisés, durées connues dans une fenêtre de 2 secondes. Différents albums ou versions peuvent être légitimes."}
-            Label{Layout.fillWidth:true;visible:root.triageMode==="locations"&&backend.triageSummary.length>0;wrapMode:Text.WordWrap;text:Object.entries(root.triageSummary.counts||{}).map(([k,n])=>(k==="exists"?"Présents":root.triageReason(k))+": "+n).join(" · ")}
+            Label{Layout.fillWidth:true;visible:root.triageMode==="duplicates"&&root.triageCategory==="possible";wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Titre et artiste normalisés, durées connues dans une fenêtre de 2 secondes. Différents albums ou versions peuvent être légitimes.")}
+            Label{Layout.fillWidth:true;visible:root.triageMode==="locations"&&backend.triageSummary.length>0;wrapMode:Text.WordWrap;text:Object.entries(root.triageSummary.counts||{}).map(([k,n])=>(k==="exists"?qsTranslate("WapitituneUI", "Présents"):root.triageReason(k))+": "+n).join(" · ")}
             Rectangle{Layout.fillWidth:true;Layout.fillHeight:true;color:root.palette.base;border.color:root.palette.mid;clip:true
                 ListView{id:triageList;anchors.fill:parent;anchors.margins:1;clip:true;model:Number(root.triageData.count||0);cacheBuffer:116;onContentYChanged:triageWindowTimer.restart();onHeightChanged:triageWindowTimer.restart();boundsBehavior:Flickable.StopAtBounds
                     delegate:Rectangle{
                         id:triageEntry;property alias checkButton:triageRowCheck;required property var modelData;required property int index;readonly property var row:root.triageRow(index)||({});width:ListView.view.width;height:58;color:index%2?root.palette.alternateBase:root.palette.base
                         RowLayout{anchors.fill:parent;anchors.margins:4;spacing:7
-                            CheckBox{id:triageRowCheck;checked:!!root.triageSelected[row.id];enabled:row.id!==undefined&&(checked||Object.keys(root.triageSelected).length<1000);Accessible.name:"Sélectionner "+(row.title||"Titre inconnu");onToggled:{if(row.id===undefined)return;let selected=Object.assign({},root.triageSelected);if(checked&&Object.keys(selected).length<1000)selected[row.id]=true;else delete selected[row.id];root.triageSelected=selected}}
+                            CheckBox{id:triageRowCheck;checked:!!root.triageSelected[row.id];enabled:row.id!==undefined&&(checked||Object.keys(root.triageSelected).length<1000);Accessible.name:qsTranslate("WapitituneUI", "Sélectionner ")+(row.title||qsTranslate("WapitituneUI", "Titre inconnu"));onToggled:{if(row.id===undefined)return;let selected=Object.assign({},root.triageSelected);if(checked&&Object.keys(selected).length<1000)selected[row.id]=true;else delete selected[row.id];root.triageSelected=selected}}
                             ColumnLayout{Layout.fillWidth:true;spacing:1
-                                Label{Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight;text:(row.group?"Groupe "+row.group+" · ":"")+(row.title||"Titre inconnu")+" · "+(row.artist||"Artiste inconnu")+" · "+(row.album||"Album inconnu")}
-                                Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.triageReason(row.reason)+(row.duration_ms?" · "+root.timeText(row.duration_ms):"")+" · ID "+row.id+" / "+(row.pid||"sans PID")}
-                                Label{Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.75;text:row.location||"Aucun chemin";ToolTip.visible:triagePathHover.hovered;ToolTip.text:text;HoverHandler{id:triagePathHover}}
+                                Label{Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight;text:(row.group?qsTranslate("WapitituneUI", "Groupe ")+row.group+" · ":"")+(row.title||qsTranslate("WapitituneUI", "Titre inconnu"))+" · "+(row.artist||qsTranslate("WapitituneUI", "Artiste inconnu"))+" · "+(row.album||qsTranslate("WapitituneUI", "Album inconnu"))}
+                                Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.triageReason(row.reason)+(row.duration_ms?" · "+root.timeText(row.duration_ms):"")+qsTranslate("WapitituneUI", " · ID ")+row.id+" / "+(row.pid||qsTranslate("WapitituneUI", "sans PID"))}
+                                Label{Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.75;text:row.location||qsTranslate("WapitituneUI", "Aucun chemin");ToolTip.visible:triagePathHover.hovered;ToolTip.text:text;HoverHandler{id:triagePathHover}}
                             }
                         }
                     }
                     ScrollBar.vertical:ScrollBar{}
-                    Label{anchors.centerIn:parent;visible:!backend.busy&&backend.triageSummary.length>0&&triageList.count===0;text:"Aucun résultat pour ce critère."}
+                    Label{anchors.centerIn:parent;visible:!backend.busy&&backend.triageSummary.length>0&&triageList.count===0;text:qsTranslate("WapitituneUI", "Aucun résultat pour ce critère.")}
                 }
             }
             RowLayout{Layout.fillWidth:true
                 Item{Layout.fillWidth:true}
-                Label{text:Object.keys(root.triageSelected).length+" sélectionné(s)"}
-                Button{text:"Désélectionner";enabled:Object.keys(root.triageSelected).length>0;onClicked:root.triageSelected={}}
+                Label{text:Object.keys(root.triageSelected).length+qsTranslate("WapitituneUI", " sélectionné(s)")}
+                Button{text:qsTranslate("WapitituneUI", "Désélectionner");enabled:Object.keys(root.triageSelected).length>0;onClicked:root.triageSelected={}}
             }
-            Label{Layout.fillWidth:true;text:backend.status;elide:Text.ElideRight;opacity:0.8}
+            Label{Layout.fillWidth:true;text:root.displayStatus;elide:Text.ElideRight;opacity:0.8}
             RowLayout{Layout.fillWidth:true
                 BusyIndicator{running:backend.busy;visible:running;Layout.preferredHeight:24;Layout.preferredWidth:24}
-                Button{id:triageExportButton;text:"Exporter le rapport…";enabled:backend.triageSummary.length>0&&!backend.busy;ToolTip.visible:hovered;ToolTip.text:"Le rapport privé contient les références et chemins locaux.";onClicked:triageSave.open()}
-                Button{text:"Associer les emplacements…";visible:root.triageMode==="locations";enabled:!backend.busy;onClicked:{triageDialog.close();root.openLocationReview([])}}
+                Button{id:triageExportButton;text:qsTranslate("WapitituneUI", "Exporter le rapport…");enabled:backend.triageSummary.length>0&&!backend.busy;ToolTip.visible:hovered;ToolTip.text:qsTranslate("WapitituneUI", "Le rapport privé contient les références et chemins locaux.");onClicked:triageSave.open()}
+                Button{text:qsTranslate("WapitituneUI", "Associer les emplacements…");visible:root.triageMode==="locations";enabled:!backend.busy;onClicked:{triageDialog.close();root.openLocationReview([])}}
                 Item{Layout.fillWidth:true}
-                Button{id:triageRemoveButton;text:"Retirer la sélection…";enabled:!backend.directReadonly&&Object.keys(root.triageSelected).length>0&&!backend.busy;onClicked:{let ids=Object.keys(root.triageSelected);triageDialog.close();root.openTrackRemovalIds(ids)}}
-                Button{id:triageCloseButton;text:backend.busy?"Interrompre":"Fermer";onClicked:if(backend.busy)backend.cancel();else triageDialog.close()}
+                Button{id:triageRemoveButton;text:qsTranslate("WapitituneUI", "Retirer la sélection…");enabled:!backend.directReadonly&&Object.keys(root.triageSelected).length>0&&!backend.busy;onClicked:{let ids=Object.keys(root.triageSelected);triageDialog.close();root.openTrackRemovalIds(ids)}}
+                Button{id:triageCloseButton;text:backend.busy?"Interrompre":qsTranslate("WapitituneUI", "Fermer");onClicked:if(backend.busy)backend.cancel();else triageDialog.close()}
             }
         }
     }
     Dialog{
-        id:trackRemovalDialog;anchors.centerIn:parent;modal:true;title:"Supprimer de la bibliothèque ?"
+        id:trackRemovalDialog;anchors.centerIn:parent;modal:true;title:qsTranslate("WapitituneUI", "Supprimer de la bibliothèque ?")
         width:Math.min(root.width-28,540);height:Math.min(root.height-24,Math.min(510,340+Math.min(Number(root.removalPreview.count||root.removalIds.length),20)*22))
         closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
         ColumnLayout{
             anchors.fill:parent;spacing:10
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Retirer de Wapititune seulement. Les fichiers originaux et les copies organisées restent sur le disque. La bibliothèque iTunes d’origine et les appareils ne sont jamais modifiés."}
-            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:root.removalPreview.token?(root.removalPreview.count+(root.removalPreview.count===1?" morceau":" morceaux")+" · "+root.removalPreview.affected_occurrences+(root.removalPreview.affected_occurrences===1?" occurrence dans ":" occurrences dans ")+root.removalPreview.affected_lists+(root.removalPreview.affected_lists===1?" liste":" listes")+" (système et intelligentes incluses le cas échéant)."):root.removalIds.length+" morceau(x) sélectionné(s)"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Retirer de Wapititune seulement. Les fichiers originaux et les copies organisées restent sur le disque. La bibliothèque iTunes d’origine et les appareils ne sont jamais modifiés.")}
+            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:root.removalPreview.token?(root.removalPreview.count+(root.removalPreview.count===1?qsTranslate("WapitituneUI", " morceau"):qsTranslate("WapitituneUI", " morceaux"))+" · "+root.removalPreview.affected_occurrences+(root.removalPreview.affected_occurrences===1?qsTranslate("WapitituneUI", " occurrence dans "):qsTranslate("WapitituneUI", " occurrences dans "))+root.removalPreview.affected_lists+(root.removalPreview.affected_lists===1?qsTranslate("WapitituneUI", " liste"):qsTranslate("WapitituneUI", " listes"))+qsTranslate("WapitituneUI", " (système et intelligentes incluses le cas échéant).")):root.removalIds.length+qsTranslate("WapitituneUI", " morceau(x) sélectionné(s)")}
             ListView{
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.removalPreview.tracks||[];boundsBehavior:Flickable.StopAtBounds
-                delegate:Label{required property var modelData;width:ListView.view.width;text:(modelData.title||"Titre inconnu")+(modelData.artist?" · "+modelData.artist:"");elide:Text.ElideRight;padding:4}
+                delegate:Label{required property var modelData;width:ListView.view.width;text:(modelData.title||qsTranslate("WapitituneUI", "Titre inconnu"))+(modelData.artist?" · "+modelData.artist:"");elide:Text.ElideRight;padding:4}
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{Layout.fillWidth:true;visible:Number(root.removalPreview.count||0)>20;text:"Les 20 premiers titres sont affichés.";font.italic:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Retrait réversible par Édition → Annuler le dernier retrait. Toutes les occurrences des titres sont temporairement masquées. La lecture en cours et la file d’attente seront réinitialisées."}
-            CheckBox{id:trackRemovalConfirmed;Layout.fillWidth:true;text:"Je confirme le retrait local de ces titres.";enabled:!!root.removalPreview.token&&!backend.busy}
+            Label{Layout.fillWidth:true;visible:Number(root.removalPreview.count||0)>20;text:qsTranslate("WapitituneUI", "Les 20 premiers titres sont affichés.");font.italic:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Retrait réversible par Édition → Annuler le dernier retrait. Toutes les occurrences des titres sont temporairement masquées. La lecture en cours et la file d’attente seront réinitialisées.")}
+            CheckBox{id:trackRemovalConfirmed;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Je confirme le retrait local de ces titres.");enabled:!!root.removalPreview.token&&!backend.busy}
             BusyIndicator{Layout.alignment:Qt.AlignHCenter;running:backend.busy;visible:running;Layout.preferredHeight:24}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.8;maximumLineCount:2;elide:Text.ElideRight}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.displayStatus;opacity:0.8;maximumLineCount:2;elide:Text.ElideRight}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{id:trackRemovalCancel;text:backend.busy?"Interrompre":"Annuler";onClicked:if(backend.busy)backend.cancel();else trackRemovalDialog.close()}
-                Button{id:trackRemovalApply;text:"Retirer du catalogue";enabled:!backend.directReadonly&&!!root.removalPreview.token&&trackRemovalConfirmed.checked&&!backend.busy;onClicked:backend.applyTrackRemoval(JSON.stringify(root.removalIds),root.removalPreview.token)}
+                Button{id:trackRemovalCancel;text:backend.busy?"Interrompre":qsTranslate("WapitituneUI", "Annuler");onClicked:if(backend.busy)backend.cancel();else trackRemovalDialog.close()}
+                Button{id:trackRemovalApply;text:qsTranslate("WapitituneUI", "Retirer du catalogue");enabled:!backend.directReadonly&&!!root.removalPreview.token&&trackRemovalConfirmed.checked&&!backend.busy;onClicked:backend.applyTrackRemoval(JSON.stringify(root.removalIds),root.removalPreview.token)}
             }
         }
     }
     Dialog{
-        id:trackRemovalUndoDialog;anchors.centerIn:parent;modal:true;title:"Annuler le dernier retrait ?";width:Math.min(root.width-28,430)
+        id:trackRemovalUndoDialog;anchors.centerIn:parent;modal:true;title:qsTranslate("WapitituneUI", "Annuler le dernier retrait ?");width:Math.min(root.width-28,430)
         closePolicy:backend.busy?Popup.NoAutoClose:Popup.CloseOnEscape
         ColumnLayout{
             width:parent.width;spacing:9
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Rétablir "+(root.removalUndo.count||0)+" morceau(x) et leurs occurrences conservées dans les listes. Les modifications de métadonnées et de listes effectuées depuis sont préservées. La lecture et la file seront réinitialisées."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.8}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Rétablir ")+(root.removalUndo.count||0)+qsTranslate("WapitituneUI", " morceau(x) et leurs occurrences conservées dans les listes. Les modifications de métadonnées et de listes effectuées depuis sont préservées. La lecture et la file seront réinitialisées.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.displayStatus;opacity:0.8}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:backend.busy?"Interrompre":"Annuler";onClicked:if(backend.busy)backend.cancel();else trackRemovalUndoDialog.close()}
-                Button{id:trackRemovalUndoApply;text:"Rétablir";enabled:!backend.busy&&root.stagedUndoRemoval===root.removalUndo.batch;onClicked:backend.undoTrackRemoval(root.stagedUndoRemoval)}
+                Button{text:backend.busy?"Interrompre":qsTranslate("WapitituneUI", "Annuler");onClicked:if(backend.busy)backend.cancel();else trackRemovalUndoDialog.close()}
+                Button{id:trackRemovalUndoApply;text:qsTranslate("WapitituneUI", "Rétablir");enabled:!backend.busy&&root.stagedUndoRemoval===root.removalUndo.batch;onClicked:backend.undoTrackRemoval(root.stagedUndoRemoval)}
             }
         }
     }
     Dialog {
         id:infoDialog; anchors.centerIn:parent; modal:true; width:Math.min(root.width-36,580);height:Math.min(root.height-34,700)
-        title:root.infoIds.length>1?"Informations · "+root.infoIds.length+" morceaux":"Informations sur le morceau"
+        title:root.infoIds.length>1?qsTranslate("WapitituneUI", "Informations · ")+root.infoIds.length+qsTranslate("WapitituneUI", " morceaux"):qsTranslate("WapitituneUI", "Informations sur le morceau")
         ColumnLayout {
             anchors.fill:parent;spacing:6
             RowLayout {
@@ -2233,14 +2234,14 @@ ApplicationWindow {
                 }
                 ColumnLayout{
                     Layout.fillWidth:true
-                    Label{text:root.infoIds.length>1?root.infoIds.length+" morceaux":root.infoData.Name||"Titre inconnu";font.bold:true;font.pixelSize:18;Layout.fillWidth:true;elide:Text.ElideRight}
-                    Label{text:root.infoIds.length>1?"Modification par lot":root.infoData.Artist||"";Layout.fillWidth:true;elide:Text.ElideRight}
-                    Label{text:root.infoIds.length>1?"Seuls les champs modifiés changent":root.infoData.Album||"";Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.75}
+                    Label{text:root.infoIds.length>1?root.infoIds.length+qsTranslate("WapitituneUI", " morceaux"):root.infoData.Name||qsTranslate("WapitituneUI", "Titre inconnu");font.bold:true;font.pixelSize:18;Layout.fillWidth:true;elide:Text.ElideRight}
+                    Label{text:root.infoIds.length>1?qsTranslate("WapitituneUI", "Modification par lot"):root.infoData.Artist||"";Layout.fillWidth:true;elide:Text.ElideRight}
+                    Label{text:root.infoIds.length>1?qsTranslate("WapitituneUI", "Seuls les champs modifiés changent"):root.infoData.Album||"";Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.75}
                 }
             }
             TabBar {id:infoTabs;Layout.fillWidth:true
-                TabButton{text:"Détails"} TabButton{text:"Pochette"} TabButton{text:"Paroles"}
-                TabButton{text:"Options"} TabButton{text:"Tri"} TabButton{text:"Fichier"}
+                TabButton{text:qsTranslate("WapitituneUI", "Détails")} TabButton{text:qsTranslate("WapitituneUI", "Pochette")} TabButton{text:qsTranslate("WapitituneUI", "Paroles")}
+                TabButton{text:qsTranslate("WapitituneUI", "Options")} TabButton{text:qsTranslate("WapitituneUI", "Tri")} TabButton{text:qsTranslate("WapitituneUI", "Fichier")}
                 onCurrentIndexChanged:if(currentIndex===1&&root.infoIds.length===1)root.coverData=backend.coverUri(root.infoIds[0])
             }
             StackLayout {
@@ -2249,127 +2250,127 @@ ApplicationWindow {
                     Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
                     ColumnLayout{
                         width:infoDialog.availableWidth-18;spacing:3
-                        Label{visible:root.infoIds.length>1;text:"Valeurs communes affichées. Les champs différents restent inchangés sauf modification explicite (*). × efface un champ pour tous.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.78}
-                        InfoLine{id:infoNameLine;fieldKey:"Name";label:"Titre"}
-                        InfoLine{id:infoArtistLine;fieldKey:"Artist";label:"Artiste"}
-                        InfoLine{fieldKey:"Album";label:"Album"}
-                        InfoLine{fieldKey:"Album Artist";label:"Artiste de l’album"}
-                        InfoLine{fieldKey:"Composer";label:"Compositeur"}
-                        InfoLine{id:infoGroupingLine;fieldKey:"Grouping";label:"Groupement"}
-                        InfoLine{fieldKey:"Genre";label:"Genre"}
-                        InfoLine{fieldKey:"Year";label:"Année";numeric:true}
+                        Label{visible:root.infoIds.length>1;text:qsTranslate("WapitituneUI", "Valeurs communes affichées. Les champs différents restent inchangés sauf modification explicite (*). × efface un champ pour tous.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.78}
+                        InfoLine{id:infoNameLine;fieldKey:"Name";label:qsTranslate("WapitituneUI", "Titre")}
+                        InfoLine{id:infoArtistLine;fieldKey:"Artist";label:qsTranslate("WapitituneUI", "Artiste")}
+                        InfoLine{fieldKey:"Album";label:qsTranslate("WapitituneUI", "Album")}
+                        InfoLine{fieldKey:"Album Artist";label:qsTranslate("WapitituneUI", "Artiste de l’album")}
+                        InfoLine{fieldKey:"Composer";label:qsTranslate("WapitituneUI", "Compositeur")}
+                        InfoLine{id:infoGroupingLine;fieldKey:"Grouping";label:qsTranslate("WapitituneUI", "Groupement")}
+                        InfoLine{fieldKey:"Genre";label:qsTranslate("WapitituneUI", "Genre")}
+                        InfoLine{fieldKey:"Year";label:qsTranslate("WapitituneUI", "Année");numeric:true}
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{text:"Piste";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{text:qsTranslate("WapitituneUI", "Piste");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
                             InfoInput{fieldKey:"Track Number";numeric:true;Layout.preferredWidth:64}
-                            Label{text:"sur"}
+                            Label{text:qsTranslate("WapitituneUI", "sur")}
                             InfoInput{fieldKey:"Track Count";numeric:true;Layout.preferredWidth:64}
                             Item{Layout.fillWidth:true}
                         }
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{text:"Disque";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{text:qsTranslate("WapitituneUI", "Disque");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
                             InfoInput{fieldKey:"Disc Number";numeric:true;Layout.preferredWidth:64}
-                            Label{text:"sur"}
+                            Label{text:qsTranslate("WapitituneUI", "sur")}
                             InfoInput{fieldKey:"Disc Count";numeric:true;Layout.preferredWidth:64}
                             Item{Layout.fillWidth:true}
                         }
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{text:"Compilation";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                            CheckBox{text:"Album de plusieurs artistes";tristate:root.infoIds.length>1;checkState:root.isMixed("Compilation")?Qt.PartiallyChecked:(root.infoValue("Compilation")===true?Qt.Checked:Qt.Unchecked)
+                            Label{text:qsTranslate("WapitituneUI", "Compilation");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            CheckBox{text:qsTranslate("WapitituneUI", "Album de plusieurs artistes");tristate:root.infoIds.length>1;checkState:root.isMixed("Compilation")?Qt.PartiallyChecked:(root.infoValue("Compilation")===true?Qt.Checked:Qt.Unchecked)
                                 enabled:!backend.directReadonly;onClicked:if(checkState!==Qt.PartiallyChecked)root.setInfoValue("Compilation",checkState===Qt.Checked)}
                         }
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{text:"Note";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                            Label{visible:root.isMixed("Rating");text:"Différentes";color:root.palette.mid;font.pixelSize:11}
+                            Label{text:qsTranslate("WapitituneUI", "Note");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{visible:root.isMixed("Rating");text:qsTranslate("WapitituneUI", "Différentes");color:root.palette.mid;font.pixelSize:11}
                             Repeater{
                                 model:5
                                 delegate:ToolButton{required property int index;text:(Number(root.infoValue("Rating")||0)>index*20)?"★":"☆";font.pixelSize:20;enabled:!backend.directReadonly||backend.nativeEditable;onClicked:root.setInfoValue("Rating",(index+1)*20)}
                             }
-                            ToolButton{text:"Effacer";enabled:!backend.directReadonly||backend.nativeEditable;onClicked:root.setInfoValue("Rating",0)}
+                            ToolButton{text:qsTranslate("WapitituneUI", "Effacer");enabled:!backend.directReadonly||backend.nativeEditable;onClicked:root.setInfoValue("Rating",0)}
                             Item{Layout.fillWidth:true}
                         }
-                        InfoLine{fieldKey:"BPM";label:"BPM";numeric:true}
+                        InfoLine{fieldKey:"BPM";label:qsTranslate("WapitituneUI", "BPM");numeric:true}
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{text:"Écoutes";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                            Label{text:root.isMixed("Play Count")?"Différentes":String(root.infoValue("Play Count")||0)}
+                            Label{text:qsTranslate("WapitituneUI", "Écoutes");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                            Label{text:root.isMixed("Play Count")?qsTranslate("WapitituneUI", "Différentes"):String(root.infoValue("Play Count")||0)}
                             Item{Layout.fillWidth:true}
-                            Button{text:"Remettre à zéro";enabled:!backend.directReadonly||backend.nativeEditable;onClicked:root.setInfoValue("Play Count",0)}
+                            Button{text:qsTranslate("WapitituneUI", "Remettre à zéro");enabled:!backend.directReadonly||backend.nativeEditable;onClicked:root.setInfoValue("Play Count",0)}
                         }
-                        InfoLine{fieldKey:"Comments";label:"Commentaires"}
+                        InfoLine{fieldKey:"Comments";label:qsTranslate("WapitituneUI", "Commentaires")}
                     }
                 }
                 ColumnLayout {
-                    Label{text:root.infoIds.length===1?"Pochette locale : intégrée, dossier cover/folder/album ou personnalisée · aucun téléchargement":"Sélectionnez un seul morceau pour gérer sa pochette.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Label{text:root.infoIds.length===1?qsTranslate("WapitituneUI", "Pochette locale : intégrée, dossier cover/folder/album ou personnalisée · aucun téléchargement"):qsTranslate("WapitituneUI", "Sélectionnez un seul morceau pour gérer sa pochette.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                     Rectangle {
                         Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(90,Math.min(240,infoDialog.height-320));Layout.preferredHeight:Math.max(90,Math.min(240,infoDialog.height-320))
                         color:root.palette.alternateBase;border.color:root.palette.mid
                         Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
-                        Label{anchors.centerIn:parent;text:root.coverData.length?"Image non affichable":"Aucune pochette";visible:coverImage.status!==Image.Ready}
+                        Label{anchors.centerIn:parent;text:root.coverData.length?qsTranslate("WapitituneUI", "Image non affichable"):qsTranslate("WapitituneUI", "Aucune pochette");visible:coverImage.status!==Image.Ready}
                     }
                     RowLayout {
                         Layout.alignment:Qt.AlignHCenter
-                        Button{text:"Ajouter une pochette…";enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:coverPicker.open()}
-                        Button{text:"Retirer";enabled:root.coverData.length>0&&!backend.directReadonly;onClicked:if(backend.removeCover(root.infoIds[0]))root.coverData=""}
-                        Button{text:"Exporter…";enabled:root.coverData.length>0;onClicked:coverExport.open()}
-                        Button{text:"Rétablir automatique";enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}
+                        Button{text:qsTranslate("WapitituneUI", "Ajouter une pochette…");enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:coverPicker.open()}
+                        Button{text:qsTranslate("WapitituneUI", "Retirer");enabled:root.coverData.length>0&&!backend.directReadonly;onClicked:if(backend.removeCover(root.infoIds[0]))root.coverData=""}
+                        Button{text:qsTranslate("WapitituneUI", "Exporter…");enabled:root.coverData.length>0;onClicked:coverExport.open()}
+                        Button{text:qsTranslate("WapitituneUI", "Rétablir automatique");enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}
                     }
-                    Label{text:"Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                    Button{id:fileArtworkOriginalButton;text:"Incorporer une pochette au fichier original…";Layout.alignment:Qt.AlignHCenter
+                    Label{text:qsTranslate("WapitituneUI", "Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Button{id:fileArtworkOriginalButton;text:qsTranslate("WapitituneUI", "Incorporer une pochette au fichier original…");Layout.alignment:Qt.AlignHCenter
                         enabled:root.fileArtworkSupported&&root.fileArtworkNotPlaying&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
                         onClicked:{root.fileArtworkId=root.infoIds[0];fileArtworkPicker.open()}}
-                    Label{text:"Option séparée MP3/FLAC : une confirmation et une sauvegarde sont requises.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid;font.pixelSize:11}
+                    Label{text:qsTranslate("WapitituneUI", "Option séparée MP3/FLAC : une confirmation et une sauvegarde sont requises.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid;font.pixelSize:11}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
                     Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{text:"Paroles locales · aucun service externe";font.bold:true}
+                    Label{text:qsTranslate("WapitituneUI", "Paroles locales · aucun service externe");font.bold:true}
                     ScrollView{
                         Layout.fillWidth:true;Layout.fillHeight:true
-                        TextArea{id:lyricsEditor;enabled:root.infoIds.length===1&&!backend.directReadonly;text:root.infoIds.length===1?String(root.infoData.Lyrics??""):"";placeholderText:root.infoIds.length===1?"Saisir ou modifier les paroles":"Sélectionnez un seul morceau";wrapMode:TextEdit.Wrap;selectByMouse:true
+                        TextArea{id:lyricsEditor;enabled:root.infoIds.length===1&&!backend.directReadonly;text:root.infoIds.length===1?String(root.infoData.Lyrics??""):"";placeholderText:root.infoIds.length===1?qsTranslate("WapitituneUI", "Saisir ou modifier les paroles"):qsTranslate("WapitituneUI", "Sélectionnez un seul morceau");wrapMode:TextEdit.Wrap;selectByMouse:true
                             onTextChanged:if(activeFocus)root.setInfoValue("Lyrics",text===""?null:text)}
                     }
-                    Label{text:"Seules les paroles du catalogue sont modifiées. Aucun fichier audio réécrit.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Label{text:qsTranslate("WapitituneUI", "Seules les paroles du catalogue sont modifiées. Aucun fichier audio réécrit.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                 }
                 ColumnLayout{
                     Layout.fillWidth:true;Layout.fillHeight:true;spacing:9
-                    Label{text:"Réglages de lecture locaux";font.bold:true}
+                    Label{text:qsTranslate("WapitituneUI", "Réglages de lecture locaux");font.bold:true}
                     RowLayout{
                         Layout.fillWidth:true
-                        Label{text:"Début";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                        TextField{readOnly:backend.directReadonly;text:root.timeText(root.infoValue("Start Time"));placeholderText:root.isMixed("Start Time")?"Différentes":"0:00";Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Start Time",root.parseTime(text))}
-                        Label{text:"Laisser vide pour le début normal";color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                        Label{text:qsTranslate("WapitituneUI", "Début");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                        TextField{readOnly:backend.directReadonly;text:root.timeText(root.infoValue("Start Time"));placeholderText:root.isMixed("Start Time")?qsTranslate("WapitituneUI", "Différentes"):"0:00";Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Start Time",root.parseTime(text))}
+                        Label{text:qsTranslate("WapitituneUI", "Laisser vide pour le début normal");color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     }
                     RowLayout{
                         Layout.fillWidth:true
-                        Label{text:"Fin";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                        TextField{readOnly:backend.directReadonly;text:root.timeText(root.infoValue("Stop Time"));placeholderText:root.isMixed("Stop Time")?"Différentes":"Fin du morceau";Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Stop Time",root.parseTime(text))}
-                        Label{text:"Laisser vide pour la durée complète";color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                        Label{text:qsTranslate("WapitituneUI", "Fin");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
+                        TextField{readOnly:backend.directReadonly;text:root.timeText(root.infoValue("Stop Time"));placeholderText:root.isMixed("Stop Time")?qsTranslate("WapitituneUI", "Différentes"):qsTranslate("WapitituneUI", "Fin du morceau");Layout.preferredWidth:100;onTextEdited:root.setInfoValue("Stop Time",root.parseTime(text))}
+                        Label{text:qsTranslate("WapitituneUI", "Laisser vide pour la durée complète");color:root.palette.mid;Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     }
                     RowLayout{
-                        Layout.fillWidth:true;Label{text:"Ajustement du volume";Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;wrapMode:Text.WordWrap}
+                        Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Ajustement du volume");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;wrapMode:Text.WordWrap}
                         SpinBox{from:-100;to:100;editable:true;value:Number(root.infoValue("Volume Adjustment")||0);onValueModified:root.setInfoValue("Volume Adjustment",value)}
-                        Label{text:root.isMixed("Volume Adjustment")?"% · valeurs différentes":"%";color:root.palette.mid}
+                        Label{text:root.isMixed("Volume Adjustment")?qsTranslate("WapitituneUI", "% · valeurs différentes"):"%";color:root.palette.mid}
                     }
-                    CheckBox{text:"Conserver la position de lecture";enabled:false}
-                    CheckBox{text:"Ignorer lors de la lecture aléatoire";enabled:false}
-                    Label{text:"Les réglages non disponibles ne sont pas appliqués.";color:root.palette.mid;wrapMode:Text.WordWrap}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Conserver la position de lecture");enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Ignorer lors de la lecture aléatoire");enabled:false}
+                    Label{text:qsTranslate("WapitituneUI", "Les réglages non disponibles ne sont pas appliqués.");color:root.palette.mid;wrapMode:Text.WordWrap}
                     Item{Layout.fillHeight:true}
                 }
                 ScrollView{
                     Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
                     ColumnLayout{
                         width:infoDialog.availableWidth-18
-                        Label{text:"Les trois premiers champs modifient le tri dans les vues de morceaux.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                        InfoLine{fieldKey:"Sort Name";label:"Trier le titre comme"}
-                        InfoLine{fieldKey:"Sort Artist";label:"Trier l’artiste comme"}
-                        InfoLine{fieldKey:"Sort Album";label:"Trier l’album comme"}
-                        InfoLine{fieldKey:"Sort Album Artist";label:"Tri artiste album"}
-                        InfoLine{fieldKey:"Sort Composer";label:"Tri compositeur"}
-                        Label{text:"Les deux derniers sont conservés dans les métadonnées; leur application aux regroupements est en cours.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid}
+                        Label{text:qsTranslate("WapitituneUI", "Les trois premiers champs modifient le tri dans les vues de morceaux.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        InfoLine{fieldKey:"Sort Name";label:qsTranslate("WapitituneUI", "Trier le titre comme")}
+                        InfoLine{fieldKey:"Sort Artist";label:qsTranslate("WapitituneUI", "Trier l’artiste comme")}
+                        InfoLine{fieldKey:"Sort Album";label:qsTranslate("WapitituneUI", "Trier l’album comme")}
+                        InfoLine{fieldKey:"Sort Album Artist";label:qsTranslate("WapitituneUI", "Tri artiste album")}
+                        InfoLine{fieldKey:"Sort Composer";label:qsTranslate("WapitituneUI", "Tri compositeur")}
+                        Label{text:qsTranslate("WapitituneUI", "Les deux derniers sont conservés dans les métadonnées; leur application aux regroupements est en cours.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid}
                     }
                 }
                 ScrollView{
@@ -2377,31 +2378,31 @@ ApplicationWindow {
                     Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
                     ColumnLayout{
                         width:infoDialog.availableWidth-18
-                        Label{text:"Informations conservées dans la bibliothèque";font.bold:true;Layout.fillWidth:true}
+                        Label{text:qsTranslate("WapitituneUI", "Informations conservées dans la bibliothèque");font.bold:true;Layout.fillWidth:true}
                         Repeater{
                             model:[{k:"Kind",l:"Type"},{k:"Total Time",l:"Durée",time:true},{k:"Size",l:"Taille",size:true},{k:"Bit Rate",l:"Débit",suffix:" kb/s"},{k:"Sample Rate",l:"Fréquence",suffix:" Hz"},{k:"Channels",l:"Canaux"},{k:"Bit Depth",l:"Profondeur",suffix:" bits"},{k:"Date Modified",l:"Modifié",date:true},{k:"Date Added",l:"Ajouté",date:true}]
                             delegate:RowLayout{
                                 required property var modelData;Layout.fillWidth:true
                                 Label{text:modelData.l;Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                                Label{Layout.fillWidth:true;text:{let v=root.infoIds.length===1?root.infoData[modelData.k]:null;if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+" Mio";if(modelData.date)return v.value||String(v);return String(v)+(modelData.suffix||"")}}
+                                Label{Layout.fillWidth:true;text:{let v=root.infoIds.length===1?root.infoData[modelData.k]:null;if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+qsTranslate("WapitituneUI", " Mio");if(modelData.date)return v.value||String(v);return String(v)+(modelData.suffix||"")}}
                             }
                         }
-                        Label{text:"Emplacement du fichier";font.bold:true}
+                        Label{text:qsTranslate("WapitituneUI", "Emplacement du fichier");font.bold:true}
                         TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:root.infoIds.length===1?String(root.infoData.Location||""):""}
-                        Label{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;text:"Emplacement d’origine";font.bold:true}
+                        Label{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;text:qsTranslate("WapitituneUI", "Emplacement d’origine");font.bold:true}
                         TextField{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:String(root.infoData["RockDock Original Location"]||"")}
-                        Label{visible:root.infoData["RockDock Metadata Duration Verified"]===false;text:"Durée estimée par le lecteur de secours MP3";wrapMode:Text.WordWrap;color:root.palette.mid}
-                        Label{text:"Fichier audio actuel · lecture seule";font.bold:true;Layout.fillWidth:true}
-                        Label{text:"Vérifier les propriétés techniques directement dans un fichier local. Les valeurs de la bibliothèque et le fichier ITL restent inchangés.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                        Button{id:inspectLocalAudioButton;text:"Inspecter le fichier audio…";enabled:root.infoIds.length===1&&!backend.busy;onClicked:{root.localAudioRequested=true;backend.inspectLocalAudio(String(root.infoIds[0]))}}
-                        Label{visible:root.localAudioRequested&&backend.busy&&!root.localAudioObservation.read_only&&!root.localAudioObservation.error;text:"Inspection en cours…";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        Label{visible:root.infoData["RockDock Metadata Duration Verified"]===false;text:qsTranslate("WapitituneUI", "Durée estimée par le lecteur de secours MP3");wrapMode:Text.WordWrap;color:root.palette.mid}
+                        Label{text:qsTranslate("WapitituneUI", "Fichier audio actuel · lecture seule");font.bold:true;Layout.fillWidth:true}
+                        Label{text:qsTranslate("WapitituneUI", "Vérifier les propriétés techniques directement dans un fichier local. Les valeurs de la bibliothèque et le fichier ITL restent inchangés.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                        Button{id:inspectLocalAudioButton;text:qsTranslate("WapitituneUI", "Inspecter le fichier audio…");enabled:root.infoIds.length===1&&!backend.busy;onClicked:{root.localAudioRequested=true;backend.inspectLocalAudio(String(root.infoIds[0]))}}
+                        Label{visible:root.localAudioRequested&&backend.busy&&!root.localAudioObservation.read_only&&!root.localAudioObservation.error;text:qsTranslate("WapitituneUI", "Inspection en cours…");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                         Label{visible:!!root.localAudioObservation.error;text:root.localAudioObservation.error||"";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid}
                         Repeater{
                             model:root.localAudioObservation.read_only?[{k:"container",l:"Conteneur"},{k:"codec",l:"Codec"},{k:"duration_ms",l:"Durée",time:true},{k:"size",l:"Taille",size:true},{k:"audio_bitrate",l:"Débit audio",suffix:" kb/s"},{k:"sample_rate",l:"Fréquence",suffix:" Hz"},{k:"channels",l:"Canaux"},{k:"bit_depth",l:"Profondeur",suffix:" bits"}]:[]
                             delegate:RowLayout{
                                 required property var modelData;Layout.fillWidth:true
                                 Label{text:modelData.l;Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight}
-                                Label{Layout.fillWidth:true;text:{const v=root.localAudioObservation[modelData.k];if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+" Mio";return String(v)+(modelData.suffix||"")}}
+                                Label{Layout.fillWidth:true;text:{const v=root.localAudioObservation[modelData.k];if(v===null||v===undefined)return "—";if(modelData.time)return root.timeText(v);if(modelData.size)return (Number(v)/1048576).toFixed(2)+qsTranslate("WapitituneUI", " Mio");return String(v)+(modelData.suffix||"")}}
                             }
                         }
 
@@ -2409,37 +2410,37 @@ ApplicationWindow {
                 }
             }
             Label{visible:root.infoError.length>0;text:root.infoError;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+" champ(s) préparé(s) pour "+root.infoIds.length+" morceaux · ":"")+(backend.nativeEditable?"Copie ITL d’essai uniquement · fichiers audio intacts":backend.directReadonly?"ITL source en consultation; créer une copie d’essai pour modifier":"Catalogue local uniquement · fichiers originaux intacts");color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+qsTranslate("WapitituneUI", " champ(s) préparé(s) pour ")+root.infoIds.length+qsTranslate("WapitituneUI", " morceaux · "):"")+(backend.nativeEditable?qsTranslate("WapitituneUI", "Copie ITL d’essai uniquement · fichiers audio intacts"):backend.directReadonly?qsTranslate("WapitituneUI", "ITL source en consultation; créer une copie d’essai pour modifier"):qsTranslate("WapitituneUI", "Catalogue local uniquement · fichiers originaux intacts"));color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             RowLayout{
                 visible:root.infoIds.length===1;Layout.fillWidth:true
-                Button{id:fileTextOriginalButton;text:"Balises physiques du fichier…";enabled:root.fileTextAvailable&&!backend.busy;onClicked:root.openFileText()}
-                Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:.7;font.pixelSize:11;text:"Expérimental : fichier original FLAC ou MP3 ID3v2 simple, hors ITL et copies organisées."}
+                Button{id:fileTextOriginalButton;text:qsTranslate("WapitituneUI", "Balises physiques du fichier…");enabled:root.fileTextAvailable&&!backend.busy;onClicked:root.openFileText()}
+                Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:.7;font.pixelSize:11;text:qsTranslate("WapitituneUI", "Expérimental : fichier original FLAC ou MP3 ID3v2 simple, hors ITL et copies organisées.")}
             }
             RowLayout {
                 Layout.fillWidth:true
-                Button {text:"Copie avec tags…";enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
-                Button{text:root.infoIds.length>1?"Annuler le lot":"Annuler modification";enabled:!backend.directReadonly&&root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=backend.status}}
+                Button {text:qsTranslate("WapitituneUI", "Copie avec tags…");enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
+                Button{text:root.infoIds.length>1?qsTranslate("WapitituneUI", "Annuler le lot"):qsTranslate("WapitituneUI", "Annuler modification");enabled:!backend.directReadonly&&root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=backend.status}}
                 Item{Layout.fillWidth:true}
-                Button {id:infoCancelButton;text:"Annuler";onClicked:infoDialog.close()}
-                Button {id:infoApplyButton;text:"OK";onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=backend.status}}
+                Button {id:infoCancelButton;text:qsTranslate("WapitituneUI", "Annuler");onClicked:infoDialog.close()}
+                Button {id:infoApplyButton;text:qsTranslate("WapitituneUI", "OK");onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=backend.status}}
             }
         }
     }
     Menu {
         id: trackMenu
-        Action{text:"Créer une liste de morceaux similaires";enabled:root.currentRow!==null&&root.canOrganizePlaylists;onTriggered:root.directRecommendations()}
-        Action{text:"Options des recommandations…";enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.openRecommendations()}
-        Action { text:"Obtenir des informations…";enabled:root.currentRow!==null;onTriggered:root.openTrackInfo() }
-        Action { text:"Lire"; enabled:root.currentRow!==null; onTriggered:root.chooseAndPlay(root.activeIndex) }
-        Action{text:"Afficher dans l’explorateur de fichiers";enabled:root.selectedRows().length===1;onTriggered:root.openSelectedMediaDirectory()}
-        Action{text:"Lire ensuite";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(true)}
-        Action{text:"Ajouter à la file d’attente";enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(false)}
-        Action { text:"Ajouter à une liste de lecture…"; enabled:root.currentRow!==null && root.editablePlaylists.length>0; onTriggered:addTrackDialog.open() }
-        Action{text:"Nouvelle liste à partir de la sélection…";enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
-        Action { text:"Retirer de la liste"; enabled:backend.localEditable&&root.currentRow!==null; onTriggered:root.removeSelectedMembers() }
-        Action { text:"Supprimer de la bibliothèque…";enabled:!backend.directReadonly&&root.selectedRows().length>0&&!backend.busy;onTriggered:root.openTrackRemoval() }
-        Action { text:"Monter dans la liste"; enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(-1) }
-        Action { text:"Descendre dans la liste"; enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(1) }
+        Action{text:qsTranslate("WapitituneUI", "Créer une liste de morceaux similaires");enabled:root.currentRow!==null&&root.canOrganizePlaylists;onTriggered:root.directRecommendations()}
+        Action{text:qsTranslate("WapitituneUI", "Options des recommandations…");enabled:root.currentRow!==null&&!backend.busy;onTriggered:root.openRecommendations()}
+        Action { text:qsTranslate("WapitituneUI", "Obtenir des informations…");enabled:root.currentRow!==null;onTriggered:root.openTrackInfo() }
+        Action { text:qsTranslate("WapitituneUI", "Lire"); enabled:root.currentRow!==null; onTriggered:root.chooseAndPlay(root.activeIndex) }
+        Action{text:qsTranslate("WapitituneUI", "Afficher dans l’explorateur de fichiers");enabled:root.selectedRows().length===1;onTriggered:root.openSelectedMediaDirectory()}
+        Action{text:qsTranslate("WapitituneUI", "Lire ensuite");enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(true)}
+        Action{text:qsTranslate("WapitituneUI", "Ajouter à la file d’attente");enabled:root.currentRow!==null;onTriggered:root.enqueueSelected(false)}
+        Action { text:qsTranslate("WapitituneUI", "Ajouter à une liste de lecture…"); enabled:root.currentRow!==null && root.editablePlaylists.length>0; onTriggered:addTrackDialog.open() }
+        Action{text:qsTranslate("WapitituneUI", "Nouvelle liste à partir de la sélection…");enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
+        Action { text:qsTranslate("WapitituneUI", "Retirer de la liste"); enabled:backend.localEditable&&root.currentRow!==null; onTriggered:root.removeSelectedMembers() }
+        Action { text:qsTranslate("WapitituneUI", "Supprimer de la bibliothèque…");enabled:!backend.directReadonly&&root.selectedRows().length>0&&!backend.busy;onTriggered:root.openTrackRemoval() }
+        Action { text:qsTranslate("WapitituneUI", "Monter dans la liste"); enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(-1) }
+        Action { text:qsTranslate("WapitituneUI", "Descendre dans la liste"); enabled:backend.localEditable&&root.currentRow!==null&&searchBox.text.length===0&&(backend.sortKey==="default"||backend.sortKey==="position"); onTriggered:root.moveSelectedMembers(1) }
     }
     property var preview: backend.bridgeReport.length ? JSON.parse(backend.bridgeReport) : ({})
     property var pendingQueue:[]
@@ -2742,10 +2743,10 @@ ApplicationWindow {
         onClosed:if(root.miniPlayer&&root.miniQueueHeight>0){root.height=root.miniQueueHeight;root.miniQueueHeight=0}
         ColumnLayout{
             anchors.fill:parent
-            RowLayout{Layout.fillWidth:true;Label{text:"À suivre";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
-                Button{text:"Effacer";enabled:root.pendingQueue.length>0;onClicked:root.pendingQueue=[]}}
-            Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.nowPlayingRow?"En lecture : "+root.nowPlayingRow.title:"Aucune lecture active";font.bold:true}
-            Label{visible:root.pendingQueue.length>0;Layout.fillWidth:true;text:"Ajoutés manuellement";font.bold:true;opacity:0.75}
+            RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "À suivre");font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
+                Button{text:qsTranslate("WapitituneUI", "Effacer");enabled:root.pendingQueue.length>0;onClicked:root.pendingQueue=[]}}
+            Label{Layout.fillWidth:true;elide:Text.ElideRight;text:root.nowPlayingRow?qsTranslate("WapitituneUI", "En lecture : ")+root.nowPlayingRow.title:qsTranslate("WapitituneUI", "Aucune lecture active");font.bold:true}
+            Label{visible:root.pendingQueue.length>0;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Ajoutés manuellement");font.bold:true;opacity:0.75}
             ListView{
                 Layout.fillWidth:true;Layout.fillHeight:false;Layout.preferredHeight:Math.min(135,root.pendingQueue.length*40);Layout.maximumHeight:135;clip:true;model:root.pendingQueue;visible:root.pendingQueue.length>0
                 delegate:RowLayout{
@@ -2759,8 +2760,8 @@ ApplicationWindow {
                     ToolButton{text:"×";onClicked:root.removeQueue(index)}
                 }
             }
-            Label{visible:root.pendingQueue.length===0;text:"Aucun ajout manuel.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:root.shuffleActive?"Suite aléatoire · "+root.shuffleRemaining+" restant(s)":"Suite de la sélection d’origine";font.bold:true;opacity:0.75;Layout.fillWidth:true}
+            Label{visible:root.pendingQueue.length===0;text:qsTranslate("WapitituneUI", "Aucun ajout manuel.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:root.shuffleActive?qsTranslate("WapitituneUI", "Suite aléatoire · ")+root.shuffleRemaining+qsTranslate("WapitituneUI", " restant(s)"):qsTranslate("WapitituneUI", "Suite de la sélection d’origine");font.bold:true;opacity:0.75;Layout.fillWidth:true}
             ListView{
                 id:upcomingList;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:50;clip:true;model:root.shuffleActive?root.shufflePreview:root.contextIndex>=0?root.playbackContext.slice(root.contextIndex+1,root.contextIndex+13):[]
                 delegate:RowLayout{
@@ -2773,7 +2774,7 @@ ApplicationWindow {
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{text:root.shuffleActive?"Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires.":root.contextIndex<0?"Aucune sélection en cours.":"La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
+            Label{text:root.shuffleActive?qsTranslate("WapitituneUI", "Chaque occurrence de la sélection est jouée une fois par cycle. Les ajouts manuels restent prioritaires."):root.contextIndex<0?qsTranslate("WapitituneUI", "Aucune sélection en cours."):qsTranslate("WapitituneUI", "La lecture suit les pages de cette sélection; l’aperçu est limité aux prochains morceaux chargés.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.7}
         }
     }
     AudioOutput { id: audio; volume:Math.min(1,root.masterVolume*root.trackVolumeFactor); muted:root.playbackTest||(backend.smokeCapture.length>0&&["media-categories","mini-player","mpris-smoke","wapitivisual-smoke","wapitivisual-central"].includes(backend.smokeCaptureMode)) }
@@ -2870,7 +2871,7 @@ ApplicationWindow {
             VideoOutput {id:mediaVideoOutput;Layout.fillWidth:true;Layout.fillHeight:true;fillMode:VideoOutput.PreserveAspectFit}
             RowLayout {
                 Layout.fillWidth:true
-                Button{text:player.playbackState===MediaPlayer.PlayingState?"Pause":"Lire";onClicked:root.togglePlay()}
+                Button{text:player.playbackState===MediaPlayer.PlayingState?"Pause":qsTranslate("WapitituneUI", "Lire");onClicked:root.togglePlay()}
                 Slider{Layout.fillWidth:true;from:0;to:Math.max(1,player.duration);value:player.position;enabled:player.seekable;onMoved:{player.position=value;root.mprisSeekSerial++}}
                 Label{text:root.timeText(player.duration)}
             }
@@ -2880,7 +2881,7 @@ ApplicationWindow {
         id: playbackError
         anchors.centerIn: parent
         modal: true
-        title: "Lecture indisponible"
+        title: qsTranslate("WapitituneUI", "Lecture indisponible")
         onAboutToShow:root.restoreMini()
         standardButtons: Dialog.Ok
         property alias text: errorMessage.text
@@ -2890,12 +2891,12 @@ ApplicationWindow {
         onClosed:{failedTrack=null;referenceProblem=false}
         ColumnLayout{
             width:playbackError.availableWidth;spacing:10
-            Label{visible:!!playbackError.failedTrack;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:playbackError.failedTrack?(playbackError.failedTrack.title||"Morceau inconnu")+(playbackError.failedTrack.artist?" · "+playbackError.failedTrack.artist:""):""}
+            Label{visible:!!playbackError.failedTrack;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true;text:playbackError.failedTrack?(playbackError.failedTrack.title||qsTranslate("WapitituneUI", "Morceau inconnu"))+(playbackError.failedTrack.artist?" · "+playbackError.failedTrack.artist:""):""}
             Label{id:errorMessage;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{visible:playbackError.referenceProblem;Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8;text:backend.directReadonly?"Vérifiez le disque ou rouvrez l’ITL avec une association de chemins. Aucune référence n’a été modifiée.":"Vérifiez le disque ou associez les anciens emplacements. Aucune référence n’a été modifiée."}
+            Label{visible:playbackError.referenceProblem;Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8;text:backend.directReadonly?qsTranslate("WapitituneUI", "Vérifiez le disque ou rouvrez l’ITL avec une association de chemins. Aucune référence n’a été modifiée."):qsTranslate("WapitituneUI", "Vérifiez le disque ou associez les anciens emplacements. Aucune référence n’a été modifiée.")}
             RowLayout{Layout.fillWidth:true
-                Button{id:playbackFailureLocations;visible:playbackError.referenceProblem;enabled:!backend.busy&&backend.catalog.length>0;Layout.fillWidth:true;text:backend.directReadonly?"Examiner les références…":"Associer les emplacements…";onClicked:{playbackError.close();Qt.callLater(function(){if(backend.directReadonly)root.openTriage("locations");else root.openLocationReview([])})}}
-                Button{id:playbackFailureQueue;visible:!!playbackError.failedTrack&&root.pendingQueue.length>0;text:"Ouvrir À suivre";onClicked:{playbackError.close();queuePopup.open()}}
+                Button{id:playbackFailureLocations;visible:playbackError.referenceProblem;enabled:!backend.busy&&backend.catalog.length>0;Layout.fillWidth:true;text:backend.directReadonly?qsTranslate("WapitituneUI", "Examiner les références…"):qsTranslate("WapitituneUI", "Associer les emplacements…");onClicked:{playbackError.close();Qt.callLater(function(){if(backend.directReadonly)root.openTriage("locations");else root.openLocationReview([])})}}
+                Button{id:playbackFailureQueue;visible:!!playbackError.failedTrack&&root.pendingQueue.length>0;text:qsTranslate("WapitituneUI", "Ouvrir À suivre");onClicked:{playbackError.close();queuePopup.open()}}
             }
         }
     }
@@ -2914,7 +2915,7 @@ ApplicationWindow {
         id: liveImport
         objectName:"liveImportPreview"
         popupType: Popup.Item
-        title:"Importation en cours"
+        title:qsTranslate("WapitituneUI", "Importation en cours")
         anchors.centerIn:parent
         width:Math.min(root.width-32,780)
         height:Math.min(root.height-44,620)
@@ -2982,15 +2983,15 @@ ApplicationWindow {
         ColumnLayout{
             anchors.fill:parent;spacing:8
             Label{text:backend.importPreviewMessage;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-            Label{text:backend.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:"Écoute facultative des sources déjà reconnues. Rien n’est ajouté définitivement avant la validation finale.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:root.displayStatus;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Écoute facultative des sources déjà reconnues. Rien n’est ajouté définitivement avant la validation finale.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             RowLayout{
                 Layout.fillWidth:true
-                Button{text:"Morceaux";highlighted:liveImport.kind==="tracks";onClicked:liveImport.navigate("tracks","","",0)}
-                Button{text:"Artistes";highlighted:liveImport.kind==="artists"||liveImport.kind==="artist-tracks";onClicked:liveImport.navigate("artists","","",0)}
-                Button{text:"Albums";highlighted:liveImport.kind==="albums"||liveImport.kind==="album-tracks";onClicked:liveImport.navigate("albums","","",0)}
+                Button{text:qsTranslate("WapitituneUI", "Morceaux");highlighted:liveImport.kind==="tracks";onClicked:liveImport.navigate("tracks","","",0)}
+                Button{text:qsTranslate("WapitituneUI", "Artistes");highlighted:liveImport.kind==="artists"||liveImport.kind==="artist-tracks";onClicked:liveImport.navigate("artists","","",0)}
+                Button{text:qsTranslate("WapitituneUI", "Albums");highlighted:liveImport.kind==="albums"||liveImport.kind==="album-tracks";onClicked:liveImport.navigate("albums","","",0)}
                 Item{Layout.fillWidth:true}
-                Label{text:backend.importPreviewTotal+" reconnu(s)"}
+                Label{text:backend.importPreviewTotal+qsTranslate("WapitituneUI", " reconnu(s)")}
             }
             Label{
                 visible:liveImport.kind==="artist-tracks"||liveImport.kind==="album-tracks"
@@ -3035,7 +3036,7 @@ ApplicationWindow {
                         ColumnLayout{
                             Layout.fillWidth:true;spacing:1
                             Label{text:previewRow.label;Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true}
-                            Label{text:previewRow.isGroup?(previewRow.artist+"  ·  "+previewRow.groupCount+" morceau(x)"):(previewRow.artist+"  ·  "+previewRow.album);Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11}
+                            Label{text:previewRow.isGroup?(previewRow.artist+"  ·  "+previewRow.groupCount+qsTranslate("WapitituneUI", " morceau(x)")):(previewRow.artist+"  ·  "+previewRow.album);Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11}
                         }
                         Label{text:previewRow.isGroup?"›":liveImport.playingId===previewRow.rid?"♫":"▶"}
                     }
@@ -3045,19 +3046,19 @@ ApplicationWindow {
                         else liveImport.playTrack(rid,label)
                     }
                 }
-                Label{anchors.centerIn:parent;visible:liveImport.rowCount===0;text:"Les premiers morceaux apparaîtront dès leur reconnaissance.";wrapMode:Text.WordWrap;width:parent.width-24;horizontalAlignment:Text.AlignHCenter}
+                Label{anchors.centerIn:parent;visible:liveImport.rowCount===0;text:qsTranslate("WapitituneUI", "Les premiers morceaux apparaîtront dès leur reconnaissance.");wrapMode:Text.WordWrap;width:parent.width-24;horizontalAlignment:Text.AlignHCenter}
             }
             RowLayout{
                 Layout.fillWidth:true
-                Label{text:liveImport.rowCount+" résultat(s)"}
+                Label{text:liveImport.rowCount+qsTranslate("WapitituneUI", " résultat(s)")}
                 Item{Layout.fillWidth:true}
                 Button{text:previewPlayer.playbackState===MediaPlayer.PlayingState?"Pause":"Reprendre";enabled:previewPlayer.source.toString().length>0&&!liveImport.cancelling;onClicked:if(previewPlayer.playbackState===MediaPlayer.PlayingState)previewPlayer.pause();else previewPlayer.play()}
-                Button{text:"Arrêter";enabled:previewPlayer.source.toString().length>0;onClicked:{previewPlayer.stop();previewPlayer.source="";liveImport.playingId="";liveImport.playingTitle=""}}
+                Button{text:qsTranslate("WapitituneUI", "Arrêter");enabled:previewPlayer.source.toString().length>0;onClicked:{previewPlayer.stop();previewPlayer.source="";liveImport.playingId="";liveImport.playingTitle=""}}
             }
             RowLayout{
                 Layout.fillWidth:true
-                Label{text:liveImport.playingTitle.length?"Écoute : "+liveImport.playingTitle:"Aucune écoute lancée";Layout.fillWidth:true;elide:Text.ElideRight}
-                Button{text:backend.importPreviewCommitted?"Enregistrée":liveImport.cancelling?"Annulation…":"Annuler l’importation";enabled:!liveImport.cancelling&&!backend.importPreviewCommitted;onClicked:{liveImport.cancelling=true;previewPlayer.stop();previewPlayer.source="";backend.cancel()}}
+                Label{text:liveImport.playingTitle.length?qsTranslate("WapitituneUI", "Écoute : ")+liveImport.playingTitle:qsTranslate("WapitituneUI", "Aucune écoute lancée");Layout.fillWidth:true;elide:Text.ElideRight}
+                Button{text:backend.importPreviewCommitted?qsTranslate("WapitituneUI", "Enregistrée"):liveImport.cancelling?qsTranslate("WapitituneUI", "Annulation…"):qsTranslate("WapitituneUI", "Annuler l’importation");enabled:!liveImport.cancelling&&!backend.importPreviewCommitted;onClicked:{liveImport.cancelling=true;previewPlayer.stop();previewPlayer.source="";backend.cancel()}}
             }
         }
     }
@@ -4546,10 +4547,56 @@ ApplicationWindow {
             }finally{inside=false}
         }
     }
+    // Locale smoke uses only a private synthetic catalog; the same production
+    // menu, preference and playlist controls are exercised.
+    Timer{
+        id:i18nSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode.startsWith("i18n-")
+        property int phase:0;property int ticks:0;property bool inside:false
+        function fail(message){backend.smokeLog("I18N_FAIL "+phase+": "+message);stop();Qt.exit(219)}
+        onTriggered:{
+            if(inside)return;inside=true
+            try{
+                if(++ticks>120){fail("timeout");return}
+                if(backend.busy||!backend.catalog.length)return
+                const english=backend.smokeCaptureMode.startsWith("i18n-en")
+                const saveFrench=backend.smokeCaptureMode==="i18n-en-save-fr"
+                const restoreSystem=backend.smokeCaptureMode==="i18n-fr-save-system"
+                if(phase===0){
+                    if(fileMenu.title!==(english?"File":"Fichier")){fail("menu: "+fileMenu.title);return}
+                    root.browse("music","Morceaux");phase=1
+                }else if(phase===1){
+                    if(mediaSelector.displayText!==(english?"Music":"Musique")||backend.heading!=="Morceaux"||libraryHeadingLabel.text!==(english?"Songs":"Morceaux")||root.trackRows.length!==2){fail("localized category or raw scope");return}
+                    const row=root.playlistRows.find(p=>p.name==="Bibliothèque")
+                    if(!row){fail("fixture playlist");return}
+                    root.openPlaylist(Number(row.ordinal),row.name);phase=2
+                }else if(phase===2){
+                    if(libraryHeadingLabel.text!=="Bibliothèque"||backend.systemHeading||JSON.stringify(root.trackRows.map(r=>String(r.track_id)))!==JSON.stringify(["1","2","1"])){fail("playlist name/order changed");return}
+                    root.navStep(true);phase=3
+                }else if(phase===3){
+                    if(libraryHeadingLabel.text!==(english?"Songs":"Morceaux")){fail("back translation");return}
+                    preferences.open();phase=4
+                }else if(phase===4&&preferences.opened){
+                    if(preferences.title!==(english?"Preferences":"Préférences")||prefsTabs.itemAt(0).text!==(english?"General":"Général")){fail("preferences");return}
+                    const values=interfaceLanguage.model.map(v=>v.key)
+                    if(!["system","fr","en"].every(v=>values.includes(v))){fail("language choices "+JSON.stringify(values));return}
+                    if(saveFrench||restoreSystem){
+                        const key=saveFrench?"fr":"system"
+                        interfaceLanguage.currentIndex=interfaceLanguage.indexOfValue(key)
+                        interfaceLanguage.activated(interfaceLanguage.currentIndex)
+                        languagePreferenceSave.clicked();phase=5
+                    }else{backend.smokeLog("I18N_OK localized menus/category/preferences, exact playlist data");stop();root.endSmoke()}
+                }else if(phase===5&&!preferences.opened){
+                    if(backend.uiLanguagePreference()!==(saveFrench?"fr":"system")){fail("saved preference");return}
+                    backend.smokeLog("I18N_OK saved language using Preferences, no library data changed");stop();root.endSmoke()
+                }
+            }finally{inside=false}
+        }
+    }
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-") && !backend.smokeCaptureMode.startsWith("i18n-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -5867,7 +5914,7 @@ ApplicationWindow {
     }
     Dialog{
         id:nativeMediaReviewDialog;anchors.centerIn:parent;modal:true;width:Math.min(760,root.width-30);height:Math.min(600,root.height-35);popupType:Popup.Item;closePolicy:Popup.NoAutoClose
-        title:"Compatibilité des sources · lecture seule"
+        title:qsTranslate("WapitituneUI", "Compatibilité des sources · lecture seule")
         readonly property var report:backend.nativeMediaReview.length?JSON.parse(backend.nativeMediaReview):({})
         // Pure presentation adapter for the two bounded, stable native refusal
         // messages. Preserve the original report; unexpected strings fall back
@@ -5909,9 +5956,9 @@ ApplicationWindow {
         onOpened:showNativeTechnical.checked=false
         ColumnLayout{
             anchors.fill:parent
-            Label{text:"Cet examen lit uniquement les métadonnées locales nécessaires. Aucun ITL ni fichier média n’est créé, copié, réécrit ou sélectionné automatiquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true}
-            Label{visible:backend.busy;text:backend.status;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText}
-            Label{visible:!!nativeMediaReviewDialog.report.blocked;text:"L’importation intégrale est refusée. Aucun ITL ni copie média n'a été publié. Choisissez manuellement les fichiers compatibles ou un autre dossier ; aucun sous-ensemble n’est importé automatiquement.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{text:qsTranslate("WapitituneUI", "Cet examen lit uniquement les métadonnées locales nécessaires. Aucun ITL ni fichier média n’est créé, copié, réécrit ou sélectionné automatiquement.");wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true}
+            Label{visible:backend.busy;text:root.displayStatus;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText}
+            Label{visible:!!nativeMediaReviewDialog.report.blocked;text:qsTranslate("WapitituneUI", "L’importation intégrale est refusée. Aucun ITL ni copie média n'a été publié. Choisissez manuellement les fichiers compatibles ou un autre dossier ; aucun sous-ensemble n’est importé automatiquement.");wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
             Label{id:nativeRefusalSummary;visible:!!nativeMediaReviewDialog.refusal;text:nativeMediaReviewDialog.refusalSummary;wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText}
             Label{visible:!!nativeMediaReviewDialog.report.read_only;text:{
                     const r=nativeMediaReviewDialog.report
@@ -5919,8 +5966,8 @@ ApplicationWindow {
                     return r.eligible_profile_count+" fichier(s) au profil natif reconnu · "+r.recognized_unscanned_media.count+" média(s) potentiel(s) non examinés · "+r.native_profile_rejected.count+" profil(s) natifs refusés · "+r.metadata_warning_count+" avertissement(s) · "+r.other_unscanned_files+" autres fichiers non examinés"
                 }
                 wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{visible:!!nativeMediaReviewDialog.report.native_format_blocked;text:"L’ajout intégral sera refusé. Sélectionnez manuellement les seuls fichiers/dossiers compatibles. L'aperçu ne modifie jamais la sélection.";wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
-            Label{visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.refusal;text:"Jusqu’à 100 chemins exacts par groupe. Les comptes couvrent les entrées examinées; la compatibilité d’une bibliothèque existante ou d’un appareil n’est pas garantie.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!nativeMediaReviewDialog.report.native_format_blocked;text:qsTranslate("WapitituneUI", "L’ajout intégral sera refusé. Sélectionnez manuellement les seuls fichiers/dossiers compatibles. L'aperçu ne modifie jamais la sélection.");wrapMode:Text.WordWrap;Layout.fillWidth:true;font.bold:true;color:"#b03030"}
+            Label{visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.refusal;text:qsTranslate("WapitituneUI", "Jusqu’à 100 chemins exacts par groupe. Les comptes couvrent les entrées examinées; la compatibilité d’une bibliothèque existante ou d’un appareil n’est pas garantie.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
             ScrollView{
                 Layout.fillWidth:true;Layout.fillHeight:true;visible:!!nativeMediaReviewDialog.report.read_only||!!nativeMediaReviewDialog.report.error
                 TextArea{
@@ -5940,9 +5987,9 @@ ApplicationWindow {
             }
             RowLayout{
                 Layout.fillWidth:true
-                CheckBox{id:showNativeTechnical;visible:!!nativeMediaReviewDialog.refusal||!!nativeMediaReviewDialog.report.read_only;text:"Détails techniques (sélectionnables)"}
+                CheckBox{id:showNativeTechnical;visible:!!nativeMediaReviewDialog.refusal||!!nativeMediaReviewDialog.report.read_only;text:qsTranslate("WapitituneUI", "Détails techniques (sélectionnables)")}
                 Item{Layout.fillWidth:true}
-                Button{text:backend.busy?"Annuler l’examen":"Fermer";onClicked:if(backend.busy)backend.cancel();else nativeMediaReviewDialog.close()}
+                Button{text:backend.busy?qsTranslate("WapitituneUI", "Annuler l’examen"):qsTranslate("WapitituneUI", "Fermer");onClicked:if(backend.busy)backend.cancel();else nativeMediaReviewDialog.close()}
             }
         }
     }
@@ -5952,13 +5999,13 @@ ApplicationWindow {
     property string appendMediaParent:""
     property string appendMediaName:"RockDock Media"
     FileDialog {
-        id: appendFilePicker; title:"Choisir les fichiers audio à ajouter"
+        id: appendFilePicker; title:qsTranslate("WapitituneUI", "Choisir les fichiers audio à ajouter")
         fileMode:FileDialog.OpenFiles
         nameFilters:["Fichiers audio (*.mp3 *.flac *.wav *.m4a *.m4b *.aac *.oga *.ogg *.opus *.aiff *.alac *.wv *.ape)","Tous les fichiers (*)"]
         onAccepted:{root.appendSources=selectedFiles.map(v=>v.toString());root.appendIsFolder=false;root.appendBrowsedSource="";root.appendSourceError="";appendConfirm.open()}
     }
     FolderDialog {
-        id:appendFolderPicker;title:"Choisir un dossier à ajouter à la bibliothèque"
+        id:appendFolderPicker;title:qsTranslate("WapitituneUI", "Choisir un dossier à ajouter à la bibliothèque")
         onAccepted:{
             root.appendSources=[selectedFolder.toString()]
             root.appendBrowsedSource=currentFolder.toString()
@@ -5966,7 +6013,7 @@ ApplicationWindow {
         }
     }
     Dialog {
-        id:appendConfirm;anchors.centerIn:parent;title:"Ajouter à la bibliothèque actuelle";modal:true;width:Math.min(570,root.width-30)
+        id:appendConfirm;anchors.centerIn:parent;title:qsTranslate("WapitituneUI", "Ajouter à la bibliothèque actuelle");modal:true;width:Math.min(570,root.width-30)
         popupType:Popup.Item
         standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{
@@ -5976,43 +6023,43 @@ ApplicationWindow {
         }
         ColumnLayout{
             width:appendConfirm.availableWidth
-            Label{visible:root.appendIsFolder;text:"Dossier exact à ajouter (sous-dossiers inclus)";font.bold:true;Layout.fillWidth:true}
-            TextField{id:appendSourceField;visible:root.appendIsFolder;Layout.fillWidth:true;selectByMouse:true;placeholderText:"Chemin absolu du dossier"}
+            Label{visible:root.appendIsFolder;text:qsTranslate("WapitituneUI", "Dossier exact à ajouter (sous-dossiers inclus)");font.bold:true;Layout.fillWidth:true}
+            TextField{id:appendSourceField;visible:root.appendIsFolder;Layout.fillWidth:true;selectByMouse:true;placeholderText:qsTranslate("WapitituneUI", "Chemin absolu du dossier")}
             Label{
                 visible:root.appendIsFolder&&root.appendBrowsedSource.length>0&&backend.displayLocalPath(root.appendBrowsedSource)!==appendSourceField.text
-                text:"Dossier affiché dans le sélecteur : "+backend.displayLocalPath(root.appendBrowsedSource)
+                text:qsTranslate("WapitituneUI", "Dossier affiché dans le sélecteur : ")+backend.displayLocalPath(root.appendBrowsedSource)
                 Layout.fillWidth:true;wrapMode:Text.WrapAnywhere
             }
             RowLayout{
                 Layout.fillWidth:true;visible:root.appendIsFolder
                 Button{
                     visible:root.appendBrowsedSource.length>0&&backend.displayLocalPath(root.appendBrowsedSource)!==appendSourceField.text
-                    text:"Utiliser plutôt le dossier affiché"
+                    text:qsTranslate("WapitituneUI", "Utiliser plutôt le dossier affiché")
                     onClicked:appendSourceField.text=backend.displayLocalPath(root.appendBrowsedSource)
                 }
-                Button{text:"↑ Dossier parent";enabled:backend.parentLocalPath(appendSourceField.text).length>0;onClicked:appendSourceField.text=backend.parentLocalPath(appendSourceField.text)}
+                Button{text:qsTranslate("WapitituneUI", "↑ Dossier parent");enabled:backend.parentLocalPath(appendSourceField.text).length>0;onClicked:appendSourceField.text=backend.parentLocalPath(appendSourceField.text)}
             }
             Label{visible:root.appendSourceError.length>0;text:root.appendSourceError;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.palette.text}
-            Label{text:"Comment conserver les fichiers audio ?";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Comment conserver les fichiers audio ?");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ButtonGroup{id:appendModeGroup}
-            RadioButton{id:nativeAppendReferenceRadio;text:"Référencer les fichiers à leur emplacement actuel";checked:!root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:{root.appendCopy=false;appendConfirm.standardButton(Dialog.Ok).enabled=true}}
-            RadioButton{text:"Copier et organiser les nouveaux fichiers";checked:root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=true}
-            Label{visible:!root.appendIsFolder;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Sélection : "+root.appendSources.length+" élément(s) · "+root.appendSources.slice(0,4).map(v=>backend.displayLocalPath(v)).join("\n")+(root.appendSources.length>4?"\n…":"")}
-            Label{visible:backend.nativeEditable&&root.appendCopy;text:"Choisissez un dossier média distinct, à côté du dossier de l’ITL et non à l’intérieur. iTunes peut déplacer les chemins des références internes. Les copies sont vérifiées, l’ITL sauvegardé, et les originaux restent à leur place.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+            RadioButton{id:nativeAppendReferenceRadio;text:qsTranslate("WapitituneUI", "Référencer les fichiers à leur emplacement actuel");checked:!root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:{root.appendCopy=false;appendConfirm.standardButton(Dialog.Ok).enabled=true}}
+            RadioButton{text:qsTranslate("WapitituneUI", "Copier et organiser les nouveaux fichiers");checked:root.appendCopy;ButtonGroup.group:appendModeGroup;onClicked:root.appendCopy=true}
+            Label{visible:!root.appendIsFolder;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Sélection : ")+root.appendSources.length+qsTranslate("WapitituneUI", " élément(s) · ")+root.appendSources.slice(0,4).map(v=>backend.displayLocalPath(v)).join("\n")+(root.appendSources.length>4?qsTranslate("WapitituneUI", "\n…"):"")}
+            Label{visible:backend.nativeEditable&&root.appendCopy;text:qsTranslate("WapitituneUI", "Choisissez un dossier média distinct, à côté du dossier de l’ITL et non à l’intérieur. iTunes peut déplacer les chemins des références internes. Les copies sont vérifiées, l’ITL sauvegardé, et les originaux restent à leur place.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
             GridLayout{
                 columns:2;Layout.fillWidth:true;enabled:root.appendCopy;visible:root.appendCopy
-                Label{text:"Dossier parent"}
+                Label{text:qsTranslate("WapitituneUI", "Dossier parent")}
                 RowLayout{Layout.fillWidth:true
                     TextField{Layout.fillWidth:true;text:root.appendMediaParent;readOnly:true}
-                    Button{text:"Choisir…";onClicked:{root.mediaPickerContext="append";mediaParentPicker.open()}}
+                    Button{text:qsTranslate("WapitituneUI", "Choisir…");onClicked:{root.mediaPickerContext="append";mediaParentPicker.open()}}
                 }
-                Label{text:"Dossier médias"}
+                Label{text:qsTranslate("WapitituneUI", "Dossier médias")}
                 TextField{Layout.fillWidth:true;text:root.appendMediaName;onTextEdited:root.appendMediaName=text}
-                Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Nouveau lot dans "+root.appendMediaName+(backend.nativeEditable?"/Ajouts-ITL/<bibliothèque>/Lot-…/Artiste/Album":"/Ajouts/Lot-…/Artiste/Album")}
+                Label{visible:root.appendCopy;Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Nouveau lot dans ")+root.appendMediaName+(backend.nativeEditable?"/Ajouts-ITL/<bibliothèque>/Lot-…/Artiste/Album":"/Ajouts/Lot-…/Artiste/Album")}
             }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les fichiers déjà présents sont ignorés. Les originaux, les listes de lecture et les fichiers existants restent intacts. La copie vérifie les octets et n’écrase jamais un dossier."}
-            Button{id:reviewAppendMedia;visible:backend.nativeEditable;text:"Vérifier la compatibilité des sources…";enabled:!backend.busy;onClicked:root.startNativeMediaReview(root.appendIsFolder?[appendSourceField.text.trim()]:root.appendSources,root.appendIsFolder)}
-            CheckBox{id:appendRemember;text:"Mémoriser ce choix dans les préférences"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les fichiers déjà présents sont ignorés. Les originaux, les listes de lecture et les fichiers existants restent intacts. La copie vérifie les octets et n’écrase jamais un dossier.")}
+            Button{id:reviewAppendMedia;visible:backend.nativeEditable;text:qsTranslate("WapitituneUI", "Vérifier la compatibilité des sources…");enabled:!backend.busy;onClicked:root.startNativeMediaReview(root.appendIsFolder?[appendSourceField.text.trim()]:root.appendSources,root.appendIsFolder)}
+            CheckBox{id:appendRemember;text:qsTranslate("WapitituneUI", "Mémoriser ce choix dans les préférences")}
         }
         onAccepted:{
             if(root.appendIsFolder){
@@ -6032,12 +6079,12 @@ ApplicationWindow {
     }
     FolderDialog {
         id: experimentalItlSource
-        title:"Choisir le dossier de musique — nouvel ITL expérimental"
+        title:qsTranslate("WapitituneUI", "Choisir le dossier de musique — nouvel ITL expérimental")
         onAccepted:{root.chosenSource=selectedFolder.toString();experimentalItlWarning.open()}
     }
     Dialog{
         id:experimentalItlWarning;anchors.centerIn:parent;modal:true;width:Math.min(650,root.width-32)
-        title:"Créer une bibliothèque Wapititune"
+        title:qsTranslate("WapitituneUI", "Créer une bibliothèque Wapititune")
         popupType:Popup.Item
         property var defaultLocation:({})
         property string alternative:""
@@ -6071,62 +6118,62 @@ ApplicationWindow {
         onClosed:{if(!choosingAlternative&&!firstImportConfirm.opened)alternative=""}
         ColumnLayout{
             width:experimentalItlWarning.availableWidth
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Source (sous-dossiers inclus) : "+backend.displayLocalPath(root.chosenSource)}
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;font.bold:true;text:"Bibliothèque ITL : "+(experimentalItlWarning.destination||experimentalItlWarning.defaultLocation.error||"")}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.mustOpen?"Cette bibliothèque existe déjà. Ouvrez-la ou choisissez un autre emplacement.":"Comment conserver les fichiers ?"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "Source (sous-dossiers inclus) : ")+backend.displayLocalPath(root.chosenSource)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;font.bold:true;text:qsTranslate("WapitituneUI", "Bibliothèque ITL : ")+(experimentalItlWarning.destination||experimentalItlWarning.defaultLocation.error||"")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.mustOpen?qsTranslate("WapitituneUI", "Cette bibliothèque existe déjà. Ouvrez-la ou choisissez un autre emplacement."):qsTranslate("WapitituneUI", "Comment conserver les fichiers ?")}
             ButtonGroup{id:firstImportModes}
-            RadioButton{id:firstReferenceRadio;visible:!experimentalItlWarning.mustOpen;text:"Référencer les fichiers à leur emplacement actuel";checked:!experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=false;experimentalItlWarning.preflightError=""}}
-            RadioButton{id:firstCopyRadio;visible:!experimentalItlWarning.mustOpen;enabled:experimentalItlWarning.canCopy;text:"Copier et organiser les fichiers";checked:experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=true;experimentalItlWarning.preflightError=""}}
-            Label{visible:!experimentalItlWarning.mustOpen&&!experimentalItlWarning.canCopy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"La copie initiale est réservée à une bibliothèque vide Wapititune ouverte. À un autre emplacement, créez d'abord une bibliothèque vide ; ou importez ici par référence."}
+            RadioButton{id:firstReferenceRadio;visible:!experimentalItlWarning.mustOpen;text:qsTranslate("WapitituneUI", "Référencer les fichiers à leur emplacement actuel");checked:!experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=false;experimentalItlWarning.preflightError=""}}
+            RadioButton{id:firstCopyRadio;visible:!experimentalItlWarning.mustOpen;enabled:experimentalItlWarning.canCopy;text:qsTranslate("WapitituneUI", "Copier et organiser les fichiers");checked:experimentalItlWarning.copyChoice;ButtonGroup.group:firstImportModes;onClicked:{experimentalItlWarning.copyChoice=true;experimentalItlWarning.preflightError=""}}
+            Label{visible:!experimentalItlWarning.mustOpen&&!experimentalItlWarning.canCopy;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "La copie initiale est réservée à une bibliothèque vide Wapititune ouverte. À un autre emplacement, créez d'abord une bibliothèque vide ; ou importez ici par référence.")}
             GridLayout{
                 visible:experimentalItlWarning.copyChoice;Layout.fillWidth:true;columns:2
-                Label{text:"Dossier parent média"}
+                Label{text:qsTranslate("WapitituneUI", "Dossier parent média")}
                 RowLayout{Layout.fillWidth:true
                     TextField{Layout.fillWidth:true;readOnly:true;text:backend.displayLocalPath(experimentalItlWarning.mediaParent)}
-                    Button{text:"Choisir…";onClicked:{root.mediaPickerContext="first";mediaParentPicker.open()}}
+                    Button{text:qsTranslate("WapitituneUI", "Choisir…");onClicked:{root.mediaPickerContext="first";mediaParentPicker.open()}}
                 }
-                Label{text:"Nom du dossier médias"}
+                Label{text:qsTranslate("WapitituneUI", "Nom du dossier médias")}
                 TextField{id:firstMediaName;Layout.fillWidth:true;text:experimentalItlWarning.mediaName;onTextEdited:{experimentalItlWarning.mediaName=text;experimentalItlWarning.preflightError=""}}
-                Label{Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Destination distincte : choisissez un dossier hors de la source musicale et hors du dossier ITL. Les originaux restent intacts ; les copies sont vérifiées et jamais écrasées."}
+                Label{Layout.columnSpan:2;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Destination distincte : choisissez un dossier hors de la source musicale et hors du dossier ITL. Les originaux restent intacts ; les copies sont vérifiées et jamais écrasées.")}
             }
-            Button{id:reviewFirstMedia;visible:!experimentalItlWarning.mustOpen;text:"Vérifier la compatibilité des sources…";enabled:!backend.busy;onClicked:root.startNativeMediaReview([root.chosenSource],true)}
-            CheckBox{id:rememberFirstMode;visible:!experimentalItlWarning.mustOpen;text:"Mémoriser ce choix après réussite"}
+            Button{id:reviewFirstMedia;visible:!experimentalItlWarning.mustOpen;text:qsTranslate("WapitituneUI", "Vérifier la compatibilité des sources…");enabled:!backend.busy;onClicked:root.startNativeMediaReview([root.chosenSource],true)}
+            CheckBox{id:rememberFirstMode;visible:!experimentalItlWarning.mustOpen;text:qsTranslate("WapitituneUI", "Mémoriser ce choix après réussite")}
             Label{visible:experimentalItlWarning.preflightError.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:experimentalItlWarning.preflightError}
             RowLayout{
                 Layout.fillWidth:true
-                Button{text:"Annuler";onClicked:experimentalItlWarning.close()}
-                Button{text:"Autre emplacement…";onClicked:{experimentalItlWarning.choosingAlternative=true;experimentalItlWarning.close();experimentalItlDest.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:experimentalItlWarning.close()}
+                Button{text:qsTranslate("WapitituneUI", "Autre emplacement…");onClicked:{experimentalItlWarning.choosingAlternative=true;experimentalItlWarning.close();experimentalItlDest.open()}}
                 Item{Layout.fillWidth:true}
-                Button{text:"Ouvrir";visible:experimentalItlWarning.mustOpen;onClicked:{experimentalItlWarning.close();backend.openCatalog(experimentalItlWarning.defaultLocation.path)}}
-                Button{text:"Continuer";highlighted:true;visible:!experimentalItlWarning.mustOpen;enabled:!!experimentalItlWarning.destination;onClicked:experimentalItlWarning.submit()}
+                Button{text:qsTranslate("WapitituneUI", "Ouvrir");visible:experimentalItlWarning.mustOpen;onClicked:{experimentalItlWarning.close();backend.openCatalog(experimentalItlWarning.defaultLocation.path)}}
+                Button{text:qsTranslate("WapitituneUI", "Continuer");highlighted:true;visible:!experimentalItlWarning.mustOpen;enabled:!!experimentalItlWarning.destination;onClicked:experimentalItlWarning.submit()}
             }
         }
     }
     Dialog{
         id:firstImportConfirm;anchors.centerIn:parent;modal:true;width:Math.min(600,root.width-32);popupType:Popup.Item
-        title:experimentalItlWarning.copyChoice?"Confirmer la copie initiale ITL":"Confirmer l’import par référence"
+        title:experimentalItlWarning.copyChoice?qsTranslate("WapitituneUI", "Confirmer la copie initiale ITL"):qsTranslate("WapitituneUI", "Confirmer l’import par référence")
         standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{standardButton(Dialog.Ok).text="Importer";standardButton(Dialog.Cancel).text="Retour"}
         ColumnLayout{
             width:firstImportConfirm.availableWidth
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"Source : "+backend.displayLocalPath(root.chosenSource)}
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:"ITL : "+experimentalItlWarning.destination}
-            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:experimentalItlWarning.copyChoice?"Copier dans : "+backend.displayLocalPath(experimentalItlWarning.mediaParent)+"/"+experimentalItlWarning.mediaName:"Aucune copie des fichiers audio. Les références restent à leur emplacement actuel."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les originaux restent intacts. Annulation possible pendant la lecture et la préparation, avant la publication de l’ITL."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:rememberFirstMode.checked?"Votre choix sera mémorisé seulement après publication réussie.":"Vos préférences de copie resteront inchangées."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "Source : ")+backend.displayLocalPath(root.chosenSource)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:qsTranslate("WapitituneUI", "ITL : ")+experimentalItlWarning.destination}
+            Label{Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;text:experimentalItlWarning.copyChoice?qsTranslate("WapitituneUI", "Copier dans : ")+backend.displayLocalPath(experimentalItlWarning.mediaParent)+"/"+experimentalItlWarning.mediaName:qsTranslate("WapitituneUI", "Aucune copie des fichiers audio. Les références restent à leur emplacement actuel.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les originaux restent intacts. Annulation possible pendant la lecture et la préparation, avant la publication de l’ITL.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:rememberFirstMode.checked?qsTranslate("WapitituneUI", "Votre choix sera mémorisé seulement après publication réussie."):qsTranslate("WapitituneUI", "Vos préférences de copie resteront inchangées.")}
         }
         onAccepted:experimentalItlWarning.commitImport()
     }
     FileDialog{
         id:experimentalItlDest
-        title:"Créer un NOUVEL ITL dans un dossier séparé"
+        title:qsTranslate("WapitituneUI", "Créer un NOUVEL ITL dans un dossier séparé")
         fileMode:FileDialog.SaveFile;defaultSuffix:"itl";nameFilters:["Bibliothèque ITL (*.itl)"]
         onAccepted:{experimentalItlWarning.alternative=backend.displayLocalPath(selectedFile.toString());experimentalItlWarning.choosingAlternative=false;experimentalItlWarning.open()}
         onRejected:{experimentalItlWarning.choosingAlternative=false;experimentalItlWarning.open()}
     }
     FolderDialog {
         id: folderPicker
-        title: "Choisir le dossier de musique à importer"
+        title: qsTranslate("WapitituneUI", "Choisir le dossier de musique à importer")
         onAccepted: {
             root.chosenSource = selectedFolder.toString(); root.browsedSource=currentFolder.toString()
             root.folderSourceError="";root.operation = "folder"
@@ -6136,7 +6183,7 @@ ApplicationWindow {
     }
     FolderDialog {
         id: mediaParentPicker
-        title: "Choisir le dossier parent des médias Wapititune"
+        title: qsTranslate("WapitituneUI", "Choisir le dossier parent des médias Wapititune")
         onAccepted: {
             if(root.mediaPickerContext==="preferences") root.prefParent=selectedFolder.toString()
             else if(root.mediaPickerContext==="append")root.appendMediaParent=selectedFolder.toString()
@@ -6147,7 +6194,7 @@ ApplicationWindow {
     Dialog {
         id:folderImportOptions
         popupType: Popup.Item
-        title:"Ajouter le dossier à la bibliothèque"
+        title:qsTranslate("WapitituneUI", "Ajouter le dossier à la bibliothèque")
         anchors.centerIn:parent; modal:true; standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{
             standardButton(Dialog.Cancel).text="Annuler";standardButton(Dialog.Ok).text="Continuer"
@@ -6155,11 +6202,11 @@ ApplicationWindow {
         }
         ColumnLayout {
             width:Math.min(560,root.width-50); spacing:8
-            Label{text:"Dossier exact à importer (sous-dossiers inclus)";font.bold:true;Layout.fillWidth:true}
-            TextField{id:importSourceField;Layout.fillWidth:true;selectByMouse:true;placeholderText:"Chemin absolu du dossier"}
+            Label{text:qsTranslate("WapitituneUI", "Dossier exact à importer (sous-dossiers inclus)");font.bold:true;Layout.fillWidth:true}
+            TextField{id:importSourceField;Layout.fillWidth:true;selectByMouse:true;placeholderText:qsTranslate("WapitituneUI", "Chemin absolu du dossier")}
             Label{
                 visible:root.browsedSource.length>0&&backend.displayLocalPath(root.browsedSource)!==importSourceField.text
-                text:"Dossier affiché dans le sélecteur : "+backend.displayLocalPath(root.browsedSource)
+                text:qsTranslate("WapitituneUI", "Dossier affiché dans le sélecteur : ")+backend.displayLocalPath(root.browsedSource)
                 Layout.fillWidth:true;wrapMode:Text.WrapAnywhere
             }
             RowLayout{
@@ -6167,27 +6214,27 @@ ApplicationWindow {
                 Button{
                     id:useBrowsedFolder
                     visible:root.browsedSource.length>0&&backend.displayLocalPath(root.browsedSource)!==importSourceField.text
-                    text:"Utiliser plutôt le dossier affiché"
+                    text:qsTranslate("WapitituneUI", "Utiliser plutôt le dossier affiché")
                     onClicked:importSourceField.text=backend.displayLocalPath(root.browsedSource)
                 }
-                Button{text:"↑ Dossier parent";enabled:backend.parentLocalPath(importSourceField.text).length>0;onClicked:importSourceField.text=backend.parentLocalPath(importSourceField.text)}
+                Button{text:qsTranslate("WapitituneUI", "↑ Dossier parent");enabled:backend.parentLocalPath(importSourceField.text).length>0;onClicked:importSourceField.text=backend.parentLocalPath(importSourceField.text)}
             }
             Label{visible:root.folderSourceError.length>0;text:root.folderSourceError;wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label { text:"Comment conserver les fichiers audio ?";font.bold:true }
+            Label { text:qsTranslate("WapitituneUI", "Comment conserver les fichiers audio ?");font.bold:true }
             ButtonGroup { id:importModeGroup }
-            RadioButton { text:"Référencer les fichiers à leur emplacement actuel"; checked:!root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=false }
-            Label { text:"Aucune copie. Wapititune conserve des liens vers votre musique."; wrapMode:Text.WordWrap; Layout.fillWidth:true; leftPadding:26 }
-            RadioButton { text:"Copier et organiser les fichiers dans un nouveau dossier Wapititune"; checked:root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=true }
+            RadioButton { text:qsTranslate("WapitituneUI", "Référencer les fichiers à leur emplacement actuel"); checked:!root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=false }
+            Label { text:qsTranslate("WapitituneUI", "Aucune copie. Wapititune conserve des liens vers votre musique."); wrapMode:Text.WordWrap; Layout.fillWidth:true; leftPadding:26 }
+            RadioButton { text:qsTranslate("WapitituneUI", "Copier et organiser les fichiers dans un nouveau dossier Wapititune"); checked:root.importCopy; ButtonGroup.group:importModeGroup; onClicked:root.importCopy=true }
             GridLayout {
                 columns:2; Layout.fillWidth:true; enabled:root.importCopy
-                Label { text:"Dossier parent"; }
+                Label { text:qsTranslate("WapitituneUI", "Dossier parent"); }
                 RowLayout { Layout.fillWidth:true; TextField { Layout.fillWidth:true;text:root.importMediaParent;readOnly:true }
-                    Button { text:"Choisir…";onClicked:{root.mediaPickerContext="import";mediaParentPicker.open()} } }
-                Label { text:"Nouveau dossier"; }
+                    Button { text:qsTranslate("WapitituneUI", "Choisir…");onClicked:{root.mediaPickerContext="import";mediaParentPicker.open()} } }
+                Label { text:qsTranslate("WapitituneUI", "Nouveau dossier"); }
                 TextField { Layout.fillWidth:true; text:root.importMediaName; onTextEdited:root.importMediaName=text }
             }
-            Label { text:"Les originaux restent toujours intacts. La copie vérifie l’espace, les collisions et les octets avant publication. Aucun dossier existant n’est écrasé.";wrapMode:Text.WordWrap; Layout.fillWidth:true }
-            CheckBox {id:rememberMode;text:"Mémoriser ce choix dans les préférences"}
+            Label { text:qsTranslate("WapitituneUI", "Les originaux restent toujours intacts. La copie vérifie l’espace, les collisions et les octets avant publication. Aucun dossier existant n’est écrasé.");wrapMode:Text.WordWrap; Layout.fillWidth:true }
+            CheckBox {id:rememberMode;text:qsTranslate("WapitituneUI", "Mémoriser ce choix dans les préférences")}
         }
         onAccepted:{
             root.chosenSource=importSourceField.text.trim()
@@ -6201,7 +6248,7 @@ ApplicationWindow {
         }
     }
     FileDialog {
-        id:itlPicker; title:"Choisir une COPIE de bibliothèque iTunes (.itl)"
+        id:itlPicker; title:qsTranslate("WapitituneUI", "Choisir une COPIE de bibliothèque iTunes (.itl)")
         nameFilters:["Bibliothèque iTunes (*.itl)"]
         onAccepted:{
             root.chosenSource=selectedFile.toString();root.operation="itl"
@@ -6209,24 +6256,24 @@ ApplicationWindow {
         }
     }
     FolderDialog {
-        id:itlRootPicker;title:"Choisir le dossier Linux correspondant"
+        id:itlRootPicker;title:qsTranslate("WapitituneUI", "Choisir le dossier Linux correspondant")
         onAccepted:root.itlNewRoot=selectedFolder.toString()
     }
     Dialog {
-        id:itlOptions;title:root.operation==="xml"?"Importer une copie XML":"Importer ITL (expérimental)";anchors.centerIn:parent
+        id:itlOptions;title:root.operation==="xml"?qsTranslate("WapitituneUI", "Importer une copie XML"):qsTranslate("WapitituneUI", "Importer ITL (expérimental)");anchors.centerIn:parent
         popupType:Popup.Item;modal:true;width:620;standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{standardButton(Dialog.Cancel).text="Annuler";reviewLocationsAfterImport.checked=root.operation==="itl"}
         ColumnLayout {
             width:570;spacing:10
-            Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.operation==="xml"?"Import d’un export XML iTunes dans un nouveau catalogue local. Les métadonnées, identifiants, listes et dates de l’export restent la référence ; aucun fichier audio ni appareil n’est modifié.":"Lecture seule d’une copie ITL 12.10.11.2. Vérifiée sur une bibliothèque vide et un exemple réel de 19 pistes; votre bibliothèque reste à comparer. La synchronisation est bloquée pour ces identités expérimentales."}
-            CheckBox{id:reviewLocationsAfterImport;text:"Examiner les anciens emplacements après l’import";checked:root.operation==="itl"}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le nouveau catalogue conserve les chemins d’origine. L’étape d’association permet plusieurs règles, vérifie la présence des fichiers et demande confirmation. Aucun média n’est copié ni ouvert."}
+            Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.operation==="xml"?qsTranslate("WapitituneUI", "Import d’un export XML iTunes dans un nouveau catalogue local. Les métadonnées, identifiants, listes et dates de l’export restent la référence ; aucun fichier audio ni appareil n’est modifié."):qsTranslate("WapitituneUI", "Lecture seule d’une copie ITL 12.10.11.2. Vérifiée sur une bibliothèque vide et un exemple réel de 19 pistes; votre bibliothèque reste à comparer. La synchronisation est bloquée pour ces identités expérimentales.")}
+            CheckBox{id:reviewLocationsAfterImport;text:qsTranslate("WapitituneUI", "Examiner les anciens emplacements après l’import");checked:root.operation==="itl"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Le nouveau catalogue conserve les chemins d’origine. L’étape d’association permet plusieurs règles, vérifie la présence des fichiers et demande confirmation. Aucun média n’est copié ni ouvert.")}
         }
         onAccepted:saveCatalog.open()
     }
     FileDialog {
         id: xmlPicker
-        title: "Choisir un export iTunes XML"
+        title: qsTranslate("WapitituneUI", "Choisir un export iTunes XML")
         nameFilters: ["Bibliothèque XML (*.xml)", "Tous les fichiers (*)"]
         onAccepted:{root.chosenSource=selectedFile.toString();root.operation="xml";root.itlOldPrefix="";root.itlNewRoot="";itlOptions.open()}
     }
@@ -6241,7 +6288,7 @@ ApplicationWindow {
     }
     Dialog{
         id:libraryChooser;anchors.centerIn:parent;modal:true;width:Math.min(610,root.width-30);height:Math.min(445,root.height-35)
-        title:"Choisir une bibliothèque"
+        title:qsTranslate("WapitituneUI", "Choisir une bibliothèque")
         onRejected:backend.dismissLibraryChooser()
         onOpened:{
             if(backend.smokeCaptureMode==="direct-itl-mapped"&&backend.smokeCapture.length){
@@ -6255,15 +6302,15 @@ ApplicationWindow {
         }
         ColumnLayout{
             anchors.fill:parent;spacing:8
-            Label{text:"Bibliothèques récentes";font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
-            Label{visible:root.recentLibraryRows.length===0;text:"Aucune bibliothèque récente. Créez-en une ou ouvrez un catalogue existant.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Bibliothèques récentes");font.bold:true;font.pixelSize:20;Layout.fillWidth:true}
+            Label{visible:root.recentLibraryRows.length===0;text:qsTranslate("WapitituneUI", "Aucune bibliothèque récente. Créez-en une ou ouvrez un catalogue existant.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             ListView{
                 id:recentLibraryList;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.recentLibraryRows
                 delegate:ItemDelegate{
                     required property var modelData;width:ListView.view.width;height:56;enabled:modelData.available
                     contentItem:ColumnLayout{
                         Label{text:"♫  "+modelData.name;Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight}
-                        Label{text:modelData.path+(modelData.available?"":" · introuvable");Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.7;font.pixelSize:12}
+                        Label{text:modelData.path+(modelData.available?"":qsTranslate("WapitituneUI", " · introuvable"));Layout.fillWidth:true;elide:Text.ElideMiddle;opacity:0.7;font.pixelSize:12}
                     }
                     onClicked:{libraryChooser.close();backend.openCatalog(modelData.path)}
                 }
@@ -6271,49 +6318,49 @@ ApplicationWindow {
             }
             GridLayout{
                 columns:2;Layout.fillWidth:true
-                Button{text:"Choisir un fichier ITL…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlPicker.open()}}
-                Button{text:"Choisir un dossier iTunes…";Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlFolderPicker.open()}}
-                Button{text:"Créer une bibliothèque…";Layout.fillWidth:true;highlighted:true;onClicked:{libraryChooser.close();customItlDirectory.open()}}
-                Button{text:"Annuler";Layout.fillWidth:true;onClicked:{libraryChooser.close();backend.dismissLibraryChooser()}}
+                Button{text:qsTranslate("WapitituneUI", "Choisir un fichier ITL…");Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlPicker.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Choisir un dossier iTunes…");Layout.fillWidth:true;onClicked:{libraryChooser.close();directItlFolderPicker.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Créer une bibliothèque…");Layout.fillWidth:true;highlighted:true;onClicked:{libraryChooser.close();customItlDirectory.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Annuler");Layout.fillWidth:true;onClicked:{libraryChooser.close();backend.dismissLibraryChooser()}}
             }
             Button{
-                text:"Importer / anciens aperçus…";Layout.fillWidth:true
+                text:qsTranslate("WapitituneUI", "Importer / anciens aperçus…");Layout.fillWidth:true
                 onClicked:legacyLibraryMenu.popup()
                 Menu{
                     id:legacyLibraryMenu
-                    MenuItem{text:"Importer une bibliothèque XML…";onTriggered:{libraryChooser.close();xmlPicker.open()}}
-                    MenuItem{text:"Importer une copie ITL dans un index…";onTriggered:{libraryChooser.close();itlPicker.open()}}
-                    MenuItem{text:"Ouvrir un ancien aperçu SQLite…";onTriggered:{libraryChooser.close();catalogPicker.open()}}
-                    MenuItem{text:"Créer un ancien catalogue SQLite (test)…";onTriggered:{libraryChooser.close();newLibraryDialog.open()}}
-                    MenuItem{text:"Importer un dossier dans un ancien aperçu SQLite…";onTriggered:{libraryChooser.close();folderPicker.open()}}
+                    MenuItem{text:qsTranslate("WapitituneUI", "Importer une bibliothèque XML…");onTriggered:{libraryChooser.close();xmlPicker.open()}}
+                    MenuItem{text:qsTranslate("WapitituneUI", "Importer une copie ITL dans un index…");onTriggered:{libraryChooser.close();itlPicker.open()}}
+                    MenuItem{text:qsTranslate("WapitituneUI", "Ouvrir un ancien aperçu SQLite…");onTriggered:{libraryChooser.close();catalogPicker.open()}}
+                    MenuItem{text:qsTranslate("WapitituneUI", "Créer un ancien catalogue SQLite (test)…");onTriggered:{libraryChooser.close();newLibraryDialog.open()}}
+                    MenuItem{text:qsTranslate("WapitituneUI", "Importer un dossier dans un ancien aperçu SQLite…");onTriggered:{libraryChooser.close();folderPicker.open()}}
                 }
             }
-            Label{text:"Chaque bibliothèque a son propre catalogue. Les fichiers audio et les bibliothèques d’origine restent intacts.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+            Label{text:qsTranslate("WapitituneUI", "Chaque bibliothèque a son propre catalogue. Les fichiers audio et les bibliothèques d’origine restent intacts.");wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
         }
     }
     FolderDialog{
         id:customItlDirectory
-        title:"Choisir le dossier de la nouvelle bibliothèque"
+        title:qsTranslate("WapitituneUI", "Choisir le dossier de la nouvelle bibliothèque")
         onAccepted:{backend.createCustomEmptyItl(selectedFolder.toString());root.deviceView=false}
     }
     Dialog{
-        id:newLibraryDialog;anchors.centerIn:parent;modal:true;width:Math.min(480,root.width-30);title:"Créer une bibliothèque vide"
+        id:newLibraryDialog;anchors.centerIn:parent;modal:true;width:Math.min(480,root.width-30);title:qsTranslate("WapitituneUI", "Créer une bibliothèque vide")
         onOpened:{emptyLibraryName.text="Ma bibliothèque";emptyLibraryName.selectAll();emptyLibraryName.forceActiveFocus()}
         ColumnLayout{
             width:newLibraryDialog.availableWidth
-            Label{text:"Nom de la bibliothèque";font.bold:true}
+            Label{text:qsTranslate("WapitituneUI", "Nom de la bibliothèque");font.bold:true}
             TextField{id:emptyLibraryName;Layout.fillWidth:true;maximumLength:128;selectByMouse:true}
-            Label{text:"Un nouveau catalogue local sera créé, sans effacer ni modifier une bibliothèque existante.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{text:qsTranslate("WapitituneUI", "Un nouveau catalogue local sera créé, sans effacer ni modifier une bibliothèque existante.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:newLibraryDialog.close()}
-                Button{text:"Créer…";enabled:emptyLibraryName.text.trim().length>0;onClicked:{root.newLibraryName=emptyLibraryName.text.trim();root.operation="empty";newLibraryDialog.close();saveCatalog.open()}}
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:newLibraryDialog.close()}
+                Button{text:qsTranslate("WapitituneUI", "Créer…");enabled:emptyLibraryName.text.trim().length>0;onClicked:{root.newLibraryName=emptyLibraryName.text.trim();root.operation="empty";newLibraryDialog.close();saveCatalog.open()}}
             }
         }
     }
     FileDialog {
         id: catalogPicker
-        title: "Ouvrir une bibliothèque Wapititune"
+        title: qsTranslate("WapitituneUI", "Ouvrir une bibliothèque Wapititune")
         nameFilters: ["Bibliothèques iTunes / Wapititune (*.itl *.ITL *.sqlite *.db)", "Tous les fichiers (*)"]
         onAccepted: { backend.openCatalog(selectedFile.toString()); root.deviceView = false }
     }
@@ -6331,7 +6378,7 @@ ApplicationWindow {
     }
     FileDialog{
         id:nativeItlCopyPicker
-        title:"Créer une nouvelle copie ITL d’essai"
+        title:qsTranslate("WapitituneUI", "Créer une nouvelle copie ITL d’essai")
         fileMode:FileDialog.SaveFile
         nameFilters:["Bibliothèque ITL (*.itl)"]
         defaultSuffix:"itl"
@@ -6339,13 +6386,13 @@ ApplicationWindow {
     }
     FileDialog{
         id:directItlPicker
-        title:"Ouvrir un ITL directement (lecture seule)"
+        title:qsTranslate("WapitituneUI", "Ouvrir un ITL directement (lecture seule)")
         nameFilters:["Bibliothèque iTunes (*.itl *.ITL)","Tous les fichiers (*)"]
         onAccepted:{root.directItlSource=selectedFile.toString();directItlOptions.open()}
     }
     FolderDialog{
         id:directItlFolderPicker
-        title:"Ouvrir un dossier iTunes existant (lecture seule)"
+        title:qsTranslate("WapitituneUI", "Ouvrir un dossier iTunes existant (lecture seule)")
         onAccepted:{root.directItlSource=selectedFolder.toString();directItlOptions.open()}
     }
     Connections {
@@ -6359,7 +6406,7 @@ ApplicationWindow {
     property var directItlDiagnostic:({})
     Dialog{
         id:directItlFailure;anchors.centerIn:parent;modal:true;width:Math.min(580,root.width-32)
-        title:"Cette bibliothèque ITL n’a pas été ouverte"
+        title:qsTranslate("WapitituneUI", "Cette bibliothèque ITL n’a pas été ouverte")
         ColumnLayout{
             width:directItlFailure.availableWidth;spacing:10
             Label{id:directItlFailureReason;Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
@@ -6369,24 +6416,24 @@ ApplicationWindow {
                     ?"Structure ITL "+root.directItlDiagnostic.version+" incohérente ou non reconnue."
                     :"En-tête ITL non reconnu ou copie incomplète."}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
-                text:"Le fichier original et vos médias restent intacts. Aucun nouvel index n’est ouvert. Gardez votre iTunes actuel et sa bibliothèque."}
+                text:qsTranslate("WapitituneUI", "Le fichier original et vos médias restent intacts. Aucun nouvel index n’est ouvert. Gardez votre iTunes actuel et sa bibliothèque.")}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText
-                text:"Dans iTunes, choisissez Fichier → Bibliothèque → Exporter la bibliothèque (XML). Vous pourrez consulter cette copie dans un nouveau catalogue local ; ce n’est pas un remplacement de l’ITL ni une validation de synchronisation."}
+                text:qsTranslate("WapitituneUI", "Dans iTunes, choisissez Fichier → Bibliothèque → Exporter la bibliothèque (XML). Vous pourrez consulter cette copie dans un nouveau catalogue local ; ce n’est pas un remplacement de l’ITL ni une validation de synchronisation.")}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{id:directItlFailureCancel;text:"Annuler";onClicked:directItlFailure.close()}
-                Button{id:directItlFailureXml;text:"Choisir un XML…";onClicked:{directItlFailure.close();xmlPicker.open()}}
+                Button{id:directItlFailureCancel;text:qsTranslate("WapitituneUI", "Annuler");onClicked:directItlFailure.close()}
+                Button{id:directItlFailureXml;text:qsTranslate("WapitituneUI", "Choisir un XML…");onClicked:{directItlFailure.close();xmlPicker.open()}}
             }
         }
     }
     Dialog{
         id:directItlOptions;anchors.centerIn:parent;modal:true;width:Math.min(580,root.width-32)
-        title:"Bibliothèque ITL — consultation directe";standardButtons:Dialog.Ok|Dialog.Cancel
+        title:qsTranslate("WapitituneUI", "Bibliothèque ITL — consultation directe");standardButtons:Dialog.Ok|Dialog.Cancel
         ColumnLayout{
             width:parent.width
-            Label{text:"Le fichier ITL reste intact. Un index local temporaire et réutilisable accélère les recherches. Aucune musique n’est copiée ni analysée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{text:"Laissez les champs vides pour consulter directement. Puis Fichier → Bibliothèque → Migration ITL historique (lecture seule) pour vérifier et associer plusieurs anciens préfixes sans modifier l’original. Les deux champs ci-dessous restent une association directe avancée sans aperçu.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            TextField{id:directOld;placeholderText:"Ex. C:/Music";Layout.fillWidth:true}
-            TextField{id:directNew;placeholderText:"Ex. /mnt/music";Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Le fichier ITL reste intact. Un index local temporaire et réutilisable accélère les recherches. Aucune musique n’est copiée ni analysée.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{text:qsTranslate("WapitituneUI", "Laissez les champs vides pour consulter directement. Puis Fichier → Bibliothèque → Migration ITL historique (lecture seule) pour vérifier et associer plusieurs anciens préfixes sans modifier l’original. Les deux champs ci-dessous restent une association directe avancée sans aperçu.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            TextField{id:directOld;placeholderText:qsTranslate("WapitituneUI", "Ex. C:/Music");Layout.fillWidth:true}
+            TextField{id:directNew;placeholderText:qsTranslate("WapitituneUI", "Ex. /mnt/music");Layout.fillWidth:true}
         }
         onOpened:{
             directOld.text="";directNew.text=""
@@ -6407,7 +6454,7 @@ ApplicationWindow {
     }
     FileDialog {
         id: saveCatalog
-        title: "Créer une nouvelle bibliothèque Wapititune"
+        title: qsTranslate("WapitituneUI", "Créer une nouvelle bibliothèque Wapititune")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "sqlite"
         nameFilters: ["Catalogue SQLite (*.sqlite)"]
@@ -6429,9 +6476,9 @@ ApplicationWindow {
     }
     Dialog{
         id:optimizeSearchDialog;anchors.centerIn:parent;modal:true;width:Math.min(510,root.width-30)
-        title:"Optimiser la recherche de cette bibliothèque";standardButtons:Dialog.Ok|Dialog.Cancel
+        title:qsTranslate("WapitituneUI", "Optimiser la recherche de cette bibliothèque");standardButtons:Dialog.Ok|Dialog.Cancel
         onOpened:{standardButton(Dialog.Ok).text="Optimiser";standardButton(Dialog.Cancel).text="Annuler"}
-        Label{width:optimizeSearchDialog.availableWidth;wrapMode:Text.WordWrap;text:"Met à niveau uniquement l’index de métadonnées du catalogue Wapititune ouvert. Aucun fichier audio n’est lu, copié ou modifié. L’ITL, les XML d’origine et les listes restent intacts."}
+        Label{width:optimizeSearchDialog.availableWidth;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Met à niveau uniquement l’index de métadonnées du catalogue Wapititune ouvert. Aucun fichier audio n’est lu, copié ou modifié. L’ITL, les XML d’origine et les listes restent intacts.")}
         onAccepted:backend.optimizeSearch()
     }
     property string importPlaylistSource:""
@@ -6440,36 +6487,36 @@ ApplicationWindow {
         root.importPlaylistSource=source;allowSameName.checked=false;backend.previewPlaylistXml(source);importPlaylistReview.open()
     }
     FileDialog{
-        id:importPlaylistPicker;title:"Importer une liste de lecture XML dans la bibliothèque ouverte";nameFilters:["Liste XML (*.xml)"]
+        id:importPlaylistPicker;title:qsTranslate("WapitituneUI", "Importer une liste de lecture XML dans la bibliothèque ouverte");nameFilters:["Liste XML (*.xml)"]
         onAccepted:root.previewImportedPlaylist(selectedFile.toString())
     }
     Dialog{
         id:importPlaylistReview;anchors.centerIn:parent;modal:true;width:Math.min(800,root.width-30);height:Math.min(600,root.height-40)
-        title:"Vérifier la liste de lecture XML"
+        title:qsTranslate("WapitituneUI", "Vérifier la liste de lecture XML")
         Connections{target:backend
             function onStatusChanged(){if(backend.status.startsWith("Liste XML disponible dans le catalogue local"))importPlaylistReview.close()}
         }
         ColumnLayout{
             anchors.fill:parent;spacing:8
-            Label{font.bold:true;Layout.fillWidth:true;text:root.playlistImportReport.name||"Lecture de la copie XML…"}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.playlistImportReport.member_count!==undefined?root.playlistImportReport.matching+" / "+root.playlistImportReport.member_count+" occurrences concordantes · "+root.playlistImportReport.unresolved+" non résolues":backend.status}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:root.playlistImportReport.member_count!==undefined;text:root.playlistImportReport.namespace_verified?"Même bibliothèque : identité persistante et métadonnées vérifiées. Aucun fichier audio copié.":"Bibliothèque d’origine différente ou non vérifiée. Import bloqué.";color:root.playlistImportReport.namespace_verified?root.palette.text:"#bb5544"}
+            Label{font.bold:true;Layout.fillWidth:true;text:root.playlistImportReport.name||qsTranslate("WapitituneUI", "Lecture de la copie XML…")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.playlistImportReport.member_count!==undefined?root.playlistImportReport.matching+" / "+root.playlistImportReport.member_count+qsTranslate("WapitituneUI", " occurrences concordantes · ")+root.playlistImportReport.unresolved+qsTranslate("WapitituneUI", " non résolues"):root.displayStatus}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:root.playlistImportReport.member_count!==undefined;text:root.playlistImportReport.namespace_verified?qsTranslate("WapitituneUI", "Même bibliothèque : identité persistante et métadonnées vérifiées. Aucun fichier audio copié."):qsTranslate("WapitituneUI", "Bibliothèque d’origine différente ou non vérifiée. Import bloqué.");color:root.playlistImportReport.namespace_verified?root.palette.text:"#bb5544"}
             ListView{
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.playlistImportReport.rows||[]
                 delegate:ItemDelegate{
                     required property var modelData
                     width:ListView.view.width;implicitHeight:40
-                    text:(Number(modelData.position)+1)+". "+(modelData.title||"[Absent]")+" — "+(modelData.artist||"")+"  ·  "+(modelData.status==="exact_pid_and_metadata"?"✓ ID persistant et métadonnées":modelData.status)
+                    text:(Number(modelData.position)+1)+". "+(modelData.title||"[Absent]")+" — "+(modelData.artist||"")+"  ·  "+(modelData.status==="exact_pid_and_metadata"?qsTranslate("WapitituneUI", "✓ ID persistant et métadonnées"):modelData.status)
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{visible:(root.playlistImportReport.member_count||0)>200;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Aperçu limité à 200 lignes (erreurs d’abord). Tous les membres sont contrôlés avant import."}
-            CheckBox{id:allowSameName;visible:(root.playlistImportReport.duplicate_names||0)>0&&root.playlistImportReport.replay_ordinal===null;text:"Créer une liste distincte malgré le même nom"}
-            Label{visible:root.playlistImportReport.replay_ordinal!==null&&root.playlistImportReport.replay_ordinal!==undefined;text:"Cette liste a déjà été importée : elle sera rouverte, pas dupliquée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.status;opacity:0.75}
+            Label{visible:(root.playlistImportReport.member_count||0)>200;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Aperçu limité à 200 lignes (erreurs d’abord). Tous les membres sont contrôlés avant import.")}
+            CheckBox{id:allowSameName;visible:(root.playlistImportReport.duplicate_names||0)>0&&root.playlistImportReport.replay_ordinal===null;text:qsTranslate("WapitituneUI", "Créer une liste distincte malgré le même nom")}
+            Label{visible:root.playlistImportReport.replay_ordinal!==null&&root.playlistImportReport.replay_ordinal!==undefined;text:qsTranslate("WapitituneUI", "Cette liste a déjà été importée : elle sera rouverte, pas dupliquée.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.displayStatus;opacity:0.75}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Fermer";onClicked:importPlaylistReview.close()}
-                Button{id:applyPlaylistButton;text:"Importer dans la bibliothèque";enabled:!backend.busy&&root.playlistImportReport.eligible===true&&(!allowSameName.visible||allowSameName.checked)
+                Button{text:qsTranslate("WapitituneUI", "Fermer");onClicked:importPlaylistReview.close()}
+                Button{id:applyPlaylistButton;text:qsTranslate("WapitituneUI", "Importer dans la bibliothèque");enabled:!backend.busy&&root.playlistImportReport.eligible===true&&(!allowSameName.visible||allowSameName.checked)
                     onClicked:backend.applyPlaylistXml(root.importPlaylistSource,root.playlistImportReport.review_token,allowSameName.checked)}
             }
         }
@@ -6477,13 +6524,13 @@ ApplicationWindow {
     property int exportPlaylistOrdinal:-1
     function exportPlaylist(ordinal){root.exportPlaylistOrdinal=ordinal;savePlaylistXml.open()}
     FileDialog{
-        id:savePlaylistXml;title:root.playlistRows.some(p=>Number(p.ordinal)===root.exportPlaylistOrdinal&&p.smart&&!p.folder&&!p.system)?"Exporter liste intelligente/Genius XML · recalcul iTunes non validé":"Exporter une copie de liste XML (iTunes peut créer un doublon)";fileMode:FileDialog.SaveFile
+        id:savePlaylistXml;title:root.playlistRows.some(p=>Number(p.ordinal)===root.exportPlaylistOrdinal&&p.smart&&!p.folder&&!p.system)?qsTranslate("WapitituneUI", "Exporter liste intelligente/Genius XML · recalcul iTunes non validé"):qsTranslate("WapitituneUI", "Exporter une copie de liste XML (iTunes peut créer un doublon)");fileMode:FileDialog.SaveFile
         defaultSuffix:"xml";nameFilters:["Liste XML (*.xml)"]
         onAccepted:backend.exportPlaylistXml(root.exportPlaylistOrdinal,selectedFile.toString())
     }
     FileDialog {
         id: saveXml
-        title:root.hasSmartExportLists?"Exporter bibliothèque XML · listes intelligentes/Genius, recalcul iTunes non validé":"Exporter une copie XML (pas un fichier ITL binaire)"
+        title:root.hasSmartExportLists?qsTranslate("WapitituneUI", "Exporter bibliothèque XML · listes intelligentes/Genius, recalcul iTunes non validé"):qsTranslate("WapitituneUI", "Exporter une copie XML (pas un fichier ITL binaire)")
         fileMode: FileDialog.SaveFile
         defaultSuffix: "xml"
         nameFilters: ["Bibliothèque XML (*.xml)"]
@@ -6491,21 +6538,22 @@ ApplicationWindow {
     }
     FileDialog {
         id: bridgeXml
-        title: "Choisir la copie XML de la bibliothèque"
+        title: qsTranslate("WapitituneUI", "Choisir la copie XML de la bibliothèque")
         nameFilters: ["Bibliothèque XML (*.xml)"]
         onAccepted: root.bridgeSource = selectedFile.toString()
     }
     FileDialog {
         id: bridgeJson
-        title: "Choisir un instantané JSON normalisé (hors ligne)"
+        title: qsTranslate("WapitituneUI", "Choisir un instantané JSON normalisé (hors ligne)")
         nameFilters: ["Instantané JSON (*.json)"]
         onAccepted: root.bridgeSnapshot = selectedFile.toString()
     }
 
     Dialog {
-        id:preferences;popupType:Popup.Item;anchors.centerIn:parent;title:"Préférences";modal:true;focus:true
+        id:preferences;popupType:Popup.Item;anchors.centerIn:parent;title:qsTranslate("WapitituneUI", "Préférences");modal:true;focus:true
         width:Math.min(root.width-40,780);height:Math.min(root.height-40,600)
         property int requestedTab:0
+        property string languageDraft:"system"
         property int requestedSubpage:0
         property int aiSubpage:0
         function showAiSettings(page){
@@ -6513,6 +6561,7 @@ ApplicationWindow {
             else{requestedTab=4;requestedSubpage=page;open()}
         }
         onOpened:{
+            languageDraft=backend.uiLanguagePreference()
             root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
             root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
             root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
@@ -6525,108 +6574,119 @@ ApplicationWindow {
             Layout.fillWidth:true;Layout.fillHeight:true;spacing:8
             TabBar{
                 id:prefsTabs;Layout.fillWidth:true
-                TabButton{text:"Général";icon.name:"preferences-system"}
-                TabButton{text:"Lecture";icon.name:"media-playback-start"}
-                TabButton{text:"Partage";enabled:false}
-                TabButton{text:"Télécharg.";enabled:false}
-                TabButton{text:"Aide IA"}
-                TabButton{text:"Restrictions"}
-                TabButton{text:"Appareils"}
-                TabButton{text:"Avancé"}
+                TabButton{text:qsTranslate("WapitituneUI", "Général");icon.name:"preferences-system"}
+                TabButton{text:qsTranslate("WapitituneUI", "Lecture");icon.name:"media-playback-start"}
+                TabButton{text:qsTranslate("WapitituneUI", "Partage");enabled:false}
+                TabButton{text:qsTranslate("WapitituneUI", "Télécharg.");enabled:false}
+                TabButton{text:qsTranslate("WapitituneUI", "Aide IA")}
+                TabButton{text:qsTranslate("WapitituneUI", "Restrictions")}
+                TabButton{text:qsTranslate("WapitituneUI", "Appareils")}
+                TabButton{text:qsTranslate("WapitituneUI", "Avancé")}
             }
             StackLayout{
                 Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
                 ColumnLayout{
                     Layout.fillWidth:true;Layout.fillHeight:true
-                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
+                    RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Nom de la bibliothèque");Layout.preferredWidth:180}
                         TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
-                    Item{Layout.preferredHeight:8}
-                    Label{text:"Affichage de la bibliothèque";font.bold:true}
-                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
-                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
                     RowLayout{
-                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
+                        Layout.fillWidth:true
+                        Label{text:qsTranslate("WapitituneUI", "Langue de l’interface");Layout.preferredWidth:180}
+                        ComboBox{id:interfaceLanguage;Layout.fillWidth:true
+                            model:JSON.parse(backend.uiLanguages())
+                            textRole:"label";valueRole:"key";currentIndex:Math.max(0,indexOfValue(preferences.languageDraft))
+                            onActivated:preferences.languageDraft=currentValue
+                        }
+                    }
+                    Label{text:qsTranslate("WapitituneUI", "Le changement de langue sera appliqué au prochain lancement.");wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+                    Item{Layout.preferredHeight:8}
+                    Label{text:qsTranslate("WapitituneUI", "Affichage de la bibliothèque");font.bold:true}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Afficher les notes par étoiles");checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Afficher les cases à cocher des morceaux");enabled:false}
+                    RowLayout{
+                        Label{text:qsTranslate("WapitituneUI", "Taille des lignes");Layout.preferredWidth:180}
                         ComboBox{
-                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
+                            model:[{label:qsTranslate("WapitituneUI", "Compacte"),value:18},{label:qsTranslate("WapitituneUI", "Moyenne"),value:22},{label:qsTranslate("WapitituneUI", "Grande"),value:28},{label:qsTranslate("WapitituneUI", "Très grande"),value:34}]
                             textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
                             onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
                         }
                     }
-                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Label{text:qsTranslate("WapitituneUI", "Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
-                    Label{text:"Lecture de la musique locale";font.bold:true}
-                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
+                    Label{text:qsTranslate("WapitituneUI", "Lecture de la musique locale");font.bold:true}
+                    RowLayout{Label{text:qsTranslate("WapitituneUI", "Volume principal");Layout.preferredWidth:180}
                         Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
                         Label{text:Math.round(root.prefVolume*100)+" %"}}
-                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
-                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
-                    CheckBox{text:"Fondu enchaîné";enabled:false}
-                    CheckBox{text:"Amélioration du son";enabled:false}
-                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
-                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Mémoriser la position du dernier morceau");checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
+                    Label{text:qsTranslate("WapitituneUI", "La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.");wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Fondu enchaîné");enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Amélioration du son");enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Égalisation automatique du volume");enabled:false}
+                    Label{text:qsTranslate("WapitituneUI", "Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                     Item{Layout.fillHeight:true}
                 }
-                Label{text:"Partage Apple non pris en charge"}
-                Label{text:"Téléchargements automatiques non pris en charge"}
+                Label{text:qsTranslate("WapitituneUI", "Partage Apple non pris en charge")}
+                Label{text:qsTranslate("WapitituneUI", "Téléchargements automatiques non pris en charge")}
                 ColumnLayout{
-                    Label{text:"Aide IA";font.bold:true;font.pixelSize:18}
-                    Label{text:"Facultative et désactivée par défaut. Aucun catalogue ni prompt n’est transmis automatiquement.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA";checked:backend.aiOptIn;onClicked:{
+                    Label{text:qsTranslate("WapitituneUI", "Aide IA");font.bold:true;font.pixelSize:18}
+                    Label{text:qsTranslate("WapitituneUI", "Facultative et désactivée par défaut. Aucun catalogue ni prompt n’est transmis automatiquement.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    CheckBox{id:prefAiOptIn;text:qsTranslate("WapitituneUI", "Activer l’Aide IA");checked:backend.aiOptIn;onClicked:{
                         const requested=checked
                         if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}else root.prefError=""
                     }}
-                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:siwcAccount.open()}
+                    Button{text:qsTranslate("WapitituneUI", "Compte ChatGPT…");enabled:backend.aiOptIn;onClicked:siwcAccount.open()}
                     RowLayout{Layout.fillWidth:true
-                        Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:backend.aiOptIn&&siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:siwcPlaylist.loadModels()}
+                        Button{id:siwcLoad;text:qsTranslate("WapitituneUI", "Charger les modèles du compte");enabled:backend.aiOptIn&&siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:siwcPlaylist.loadModels()}
                         ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged}
                     }
-                    CheckBox{id:siwcWeb;Layout.fillWidth:true;enabled:backend.aiOptIn&&!siwcPlaylist.engaged;text:"Autoriser la recherche Web (selon modèle et compte)"}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le chat ne lit pas la collection avant /playlist. Chaque envoi utilise le forfait ChatGPT autorisé."}
-                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:remoteControl.open()}
-                    Button{text:"Ouvrir Aide IA";enabled:backend.aiOptIn;onClicked:{preferences.close();siwcPlaylist.open()}}
+                    CheckBox{id:siwcWeb;Layout.fillWidth:true;enabled:backend.aiOptIn&&!siwcPlaylist.engaged;text:qsTranslate("WapitituneUI", "Autoriser la recherche Web (selon modèle et compte)")}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Le chat ne lit pas la collection avant /playlist. Chaque envoi utilise le forfait ChatGPT autorisé.")}
+                    Button{text:qsTranslate("WapitituneUI", "Commande distante depuis téléphone…");enabled:backend.aiOptIn;onClicked:remoteControl.open()}
+                    Button{text:qsTranslate("WapitituneUI", "Ouvrir Aide IA");enabled:backend.aiOptIn;onClicked:{preferences.close();siwcPlaylist.open()}}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
-                    Label{text:"Restrictions";font.bold:true}
-                    CheckBox{text:"Contrôle parental par classification";enabled:false}
-                    CheckBox{text:"Aucun transfert IA automatique";checked:true;enabled:false}
-                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Label{text:qsTranslate("WapitituneUI", "Restrictions");font.bold:true}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Contrôle parental par classification");enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Aucun transfert IA automatique");checked:true;enabled:false}
+                    Label{text:qsTranslate("WapitituneUI", "Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
-                    Label{text:"Appareils et sécurité";font.bold:true}
-                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
-                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
-                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
-                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
+                    Label{text:qsTranslate("WapitituneUI", "Appareils et sécurité");font.bold:true}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Empêcher toute synchronisation automatique");checked:true;enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Synchroniser via Wi-Fi");enabled:false}
+                    CheckBox{text:qsTranslate("WapitituneUI", "Sauvegarder automatiquement les appareils");enabled:false}
+                    Label{text:qsTranslate("WapitituneUI", "La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Button{text:qsTranslate("WapitituneUI", "Gestion des appareils…");onClicked:{preferences.close();root.openDevice()}}
                     Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
                     Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
+                    Label{text:qsTranslate("WapitituneUI", "Emplacement du dossier RockDock Media");font.bold:true}
                     RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
-                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
-                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
+                        Button{text:qsTranslate("WapitituneUI", "Modifier…");onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
+                    RowLayout{Label{text:qsTranslate("WapitituneUI", "Nom du dossier");Layout.preferredWidth:150}
                         TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
                     ButtonGroup{id:prefMode}
-                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
-                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
-                    Label{text:backend.nativeEditable?"Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé.":"Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    RadioButton{text:qsTranslate("WapitituneUI", "Référencer les fichiers en place (sans copie)");checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
+                    RadioButton{text:qsTranslate("WapitituneUI", "Copier les fichiers vers un nouveau dossier organisé lors d’un import");checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
+                    Label{text:backend.nativeEditable?qsTranslate("WapitituneUI", "Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé."):qsTranslate("WapitituneUI", "Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
                     Item{Layout.fillHeight:true}
-                    Label{text:"Bibliothèque actuelle";font.bold:true}
+                    Label{text:qsTranslate("WapitituneUI", "Bibliothèque actuelle");font.bold:true}
                     TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
-                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
+                    Button{text:qsTranslate("WapitituneUI", "Exporter une copie XML…");enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
                 }
             }
             Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
             RowLayout{
                 Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:preferences.close()}
-                Button{text:"OK";onClicked:{
+                Button{text:qsTranslate("WapitituneUI", "Annuler");onClicked:preferences.close()}
+                Button{id:languagePreferenceSave;text:qsTranslate("WapitituneUI", "OK");onClicked:{
                     if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
+                        if(!backend.saveUiLanguagePreference(preferences.languageDraft)){root.prefError=qsTranslate("WapitituneUI", "Impossible d’enregistrer la langue.");return}
                         root.masterVolume=root.prefVolume;preferences.close()
                     }else root.prefError=backend.status
                 }}
@@ -6647,13 +6707,13 @@ ApplicationWindow {
         Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
         ColumnLayout{
             anchors.fill:parent;spacing:10
-            Label{text:"Préférences · Compte ChatGPT";font.pixelSize:22;font.bold:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
+            Label{text:qsTranslate("WapitituneUI", "Préférences · Compte ChatGPT");font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion.")}
             ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
-            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
-            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
-            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
+            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:qsTranslate("WapitituneUI", "Autoriser mon forfait ChatGPT (optionnel)")}
+            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée.")}
+            Button{id:siwcContinue;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Continuer avec ChatGPT");highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
                 const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
                 // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
                 if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
@@ -6661,17 +6721,17 @@ ApplicationWindow {
                 }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
                 siwcAccount.refresh()
             }}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
-            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
-            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.accountKey="";siwcAccount.refresh()}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
-            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:{preferences.close();siwcPlaylist.open()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?qsTranslate("WapitituneUI", "Identité vérifiée : ")+siwcAccount.accountState.account.email:qsTranslate("WapitituneUI", "Session expirée. Déconnectez-vous puis reconnectez-vous.");font.bold:true}
+            Button{text:qsTranslate("WapitituneUI", "Annuler la connexion");visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
+            Button{text:qsTranslate("WapitituneUI", "Déconnecter le compte");visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.accountKey="";siwcAccount.refresh()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?qsTranslate("WapitituneUI", "Forfait autorisé par OpenAI. Aucun envoi automatique."):qsTranslate("WapitituneUI", "Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité.")}
+            Button{text:qsTranslate("WapitituneUI", "Proposer une liste avec ChatGPT…");visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:{preferences.close();siwcPlaylist.open()}}
 
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
-            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage.")}
+            Button{text:qsTranslate("WapitituneUI", "Gérer mon compte et mon usage sur ChatGPT");onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
             Item{Layout.fillHeight:true}
-            Button{text:"Retour aux préférences";Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
+            Button{text:qsTranslate("WapitituneUI", "Retour aux préférences");Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
         }
     }
 
@@ -6685,19 +6745,19 @@ ApplicationWindow {
         onOpenedChanged:if(opened){root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
         ColumnLayout{
             anchors.fill:parent;spacing:9
-            Label{text:"Préférences · Commande distante";font.pixelSize:22;font.bold:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
-            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
-            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
-            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
-            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
-            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:{preferences.close();remoteInbox.open()}}
-            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
+            Label{text:qsTranslate("WapitituneUI", "Préférences · Commande distante");font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent.")}
+            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "J’autorise ce mode local distant pour cette bibliothèque.");enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
+            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:qsTranslate("WapitituneUI", "Activer la boîte de propositions (jusqu’à fermeture)");enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
+            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:qsTranslate("WapitituneUI", "Confirmation immédiate au téléphone (2 h)");enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
+            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Actif · ")+(root.remoteLease.deferred?qsTranslate("WapitituneUI", "boîte ouverte jusqu’à fermeture"):Math.ceil((root.remoteLease.expires_seconds||0)/60)+qsTranslate("WapitituneUI", " min restantes"))+" · "+(root.remoteLease.remaining_prompts||0)+qsTranslate("WapitituneUI", " demandes restantes · ")+(root.remoteLease.status||"");font.bold:true}
+            Button{text:qsTranslate("WapitituneUI", "Ouvrir la boîte de propositions (")+root.remoteDrafts.length+")";onClicked:{preferences.close();remoteInbox.open()}}
+            Button{id:remoteRevokeButton;text:qsTranslate("WapitituneUI", "Révoquer immédiatement");visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
             Item{Layout.fillHeight:true}
-            Button{text:"Retour aux préférences";Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
+            Button{text:qsTranslate("WapitituneUI", "Retour aux préférences");Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
         }
     }
 
@@ -6725,14 +6785,14 @@ ApplicationWindow {
         RowLayout {
             id:transportContents
             anchors.fill: parent; anchors.margins: 6; spacing: root.width<1250?3:6
-            ToolButton {id:recoverLocalMenu;text:"☰";visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:"Afficher les menus";ToolTip.text:"Afficher les menus (Ctrl+M)";onClicked:root.menuPreference="window"}
-            ChromeButton {id:transportPrevious;glyph:"previous";text:"Précédent";Accessible.name:"Morceau précédent";ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(-1)}
-            ChromeButton {id:transportPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:40;emphasis:true;text:"Lecture / pause";Accessible.name:text;ToolTip.text:text;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.togglePlay()}
-            ChromeButton {id:transportNext;glyph:"next";text:"Suivant";Accessible.name:"Morceau suivant";ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(1)}
+            ToolButton {id:recoverLocalMenu;text:"☰";visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:qsTranslate("WapitituneUI", "Afficher les menus");ToolTip.text:qsTranslate("WapitituneUI", "Afficher les menus (Ctrl+M)");onClicked:root.menuPreference="window"}
+            ChromeButton {id:transportPrevious;glyph:"previous";text:qsTranslate("WapitituneUI", "Précédent");Accessible.name:qsTranslate("WapitituneUI", "Morceau précédent");ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(-1)}
+            ChromeButton {id:transportPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:40;emphasis:true;text:qsTranslate("WapitituneUI", "Lecture / pause");Accessible.name:text;ToolTip.text:text;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.togglePlay()}
+            ChromeButton {id:transportNext;glyph:"next";text:qsTranslate("WapitituneUI", "Suivant");Accessible.name:qsTranslate("WapitituneUI", "Morceau suivant");ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(1)}
             Slider{
                 id:transportVolume;Layout.alignment:Qt.AlignVCenter;Layout.minimumWidth:60;Layout.preferredWidth:root.width<1000?65:root.width<1250?85:112;Layout.preferredHeight:34
                 from:0;to:1;value:root.masterVolume;onMoved:{root.masterVolume=value;volumeSave.restart()}
-                Accessible.name:"Volume";ToolTip.text:Accessible.name
+                Accessible.name:qsTranslate("WapitituneUI", "Volume");ToolTip.text:Accessible.name
                 background:Rectangle{x:transportVolume.leftPadding;y:transportVolume.topPadding+(transportVolume.availableHeight-height)/2;width:transportVolume.availableWidth;height:5;radius:2.5;color:root.palette.mid
                     Rectangle{height:parent.height;width:transportVolume.visualPosition*parent.width;radius:parent.radius;color:root.palette.highlight}}
                 handle:Rectangle{x:transportVolume.leftPadding+transportVolume.visualPosition*(transportVolume.availableWidth-width);y:transportVolume.topPadding+(transportVolume.availableHeight-height)/2;width:13;height:13;radius:6.5;color:root.palette.base;border.color:root.palette.mid;border.width:1}
@@ -6752,7 +6812,7 @@ ApplicationWindow {
                         MouseArea{
                             id:nowPlayingCoverClick;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
                             acceptedButtons:Qt.LeftButton;activeFocusOnTab:true
-                            Accessible.role:Accessible.Button;Accessible.name:"Ouvrir le mini-lecteur"
+                            Accessible.role:Accessible.Button;Accessible.name:qsTranslate("WapitituneUI", "Ouvrir le mini-lecteur")
                             onClicked:root.enterMini()
                             Keys.onReturnPressed:root.enterMini()
                             Keys.onSpacePressed:root.enterMini()
@@ -6772,7 +6832,7 @@ ApplicationWindow {
                             anchors.centerIn:parent;width:65;height:34
                             property color ink:root.palette.text
                             Accessible.role:Accessible.Graphic
-                            Accessible.name:"Wapititune, silhouette de wapiti"
+                            Accessible.name:qsTranslate("WapitituneUI", "Wapititune, silhouette de wapiti")
                             onInkChanged:requestPaint()
                             onVisibleChanged:if(visible)requestPaint()
                             onPaint:{
@@ -6801,10 +6861,10 @@ ApplicationWindow {
                             }
                             HoverHandler{id:elkHover}
                             ToolTip.visible:elkHover.hovered
-                            ToolTip.text:"Wapititune"
+                            ToolTip.text:qsTranslate("WapitituneUI", "Wapititune")
                         }
                         }
-                        Label { visible:!idleElkContainer.visible;Layout.alignment:Qt.AlignHCenter; text: backend.busy ? "Opération en cours…" : root.playingTitle.length ? root.playingTitle + " · " + root.playingArtist : "Wapititune · "+(backend.libraryName||"Bibliothèque musicale"); color:root.palette.text; elide:Text.ElideRight; Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter }
+                        Label { visible:!idleElkContainer.visible;Layout.alignment:Qt.AlignHCenter; text: backend.busy ? qsTranslate("WapitituneUI", "Opération en cours…") : root.playingTitle.length ? root.playingTitle + " · " + root.playingArtist : qsTranslate("WapitituneUI", "Wapititune · ")+(backend.libraryName||qsTranslate("WapitituneUI", "Bibliothèque musicale")); color:root.palette.text; elide:Text.ElideRight; Layout.fillWidth:true; horizontalAlignment:Text.AlignHCenter }
                         ProgressBar { Layout.fillWidth:true;Layout.preferredHeight:9; visible:backend.busy; indeterminate:true }
                         RowLayout{
                             Layout.fillWidth:true;Layout.preferredHeight:12;spacing:3
@@ -6817,19 +6877,19 @@ ApplicationWindow {
                 }
             }
             Item { id:transportSpacerRight;Layout.fillWidth: true }
-            ToolButton{text:"⤨";checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:"Lecture aléatoire par morceaux"}
-            ToolButton{text:root.repeatMode==="one"?"↻¹":"↻";checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?"Répéter un morceau":root.repeatMode==="all"?"Répéter tous les morceaux":"Répétition désactivée"}
-            ToolButton{id:transportQueue;text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");Accessible.name:"File d’attente";ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
+            ToolButton{text:"⤨";checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:qsTranslate("WapitituneUI", "Lecture aléatoire par morceaux")}
+            ToolButton{text:root.repeatMode==="one"?"↻¹":"↻";checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?qsTranslate("WapitituneUI", "Répéter un morceau"):root.repeatMode==="all"?qsTranslate("WapitituneUI", "Répéter tous les morceaux"):qsTranslate("WapitituneUI", "Répétition désactivée")}
+            ToolButton{id:transportQueue;text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");Accessible.name:qsTranslate("WapitituneUI", "File d’attente");ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
             TextField {
                 id: searchBox; visible:!root.miniPlayer;Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
-                placeholderText: root.centralView==="playlists"?"Rechercher une liste…":"Rechercher…"; selectByMouse: true;maximumLength:512
-                ToolTip.visible:searchBox.hovered&&searchBox.text.length===0;ToolTip.text:"Titre, artiste, album, compositeur, genre… Utilisez des guillemets pour une phrase exacte.";
+                placeholderText: root.centralView==="playlists"?qsTranslate("WapitituneUI", "Rechercher une liste…"):qsTranslate("WapitituneUI", "Rechercher…"); selectByMouse: true;maximumLength:512
+                ToolTip.visible:searchBox.hovered&&searchBox.text.length===0;ToolTip.text:qsTranslate("WapitituneUI", "Titre, artiste, album, compositeur, genre… Utilisez des guillemets pour une phrase exacte.");
                 Keys.onEscapePressed:{text="";debounce.stop();if(root.libraryContentActive)backend.search("");if(songTable.visible)songTable.forceActiveFocus()}
                 onTextChanged: if(root.libraryContentActive)debounce.restart()
             }
-            ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:"Réduire";Accessible.name:"Réduire la fenêtre";ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
-            ChromeButton{id:windowMaximize;glyph:root.miniPlayer||root.windowMaximized?"restore":"maximize";targetSize:32;text:root.miniPlayer?"Afficher la bibliothèque":root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:root.miniPlayer?"Afficher la bibliothèque complète":text+" la fenêtre";ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
-            ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:"Fermer";Accessible.name:"Fermer la fenêtre";ToolTip.text:Accessible.name;onClicked:{if(backend.smokeCapture.length&&backend.smokeCaptureMode==="window-chrome")root.smokeCloseClicks++;else root.close()}}
+            ChromeButton{id:windowMinimize;glyph:"minimize";targetSize:32;text:qsTranslate("WapitituneUI", "Réduire");Accessible.name:qsTranslate("WapitituneUI", "Réduire la fenêtre");ToolTip.text:Accessible.name;onClicked:root.showMinimized()}
+            ChromeButton{id:windowMaximize;glyph:root.miniPlayer||root.windowMaximized?"restore":"maximize";targetSize:32;text:root.miniPlayer?qsTranslate("WapitituneUI", "Afficher la bibliothèque"):root.windowMaximized?"Restaurer":"Agrandir";Accessible.name:root.miniPlayer?qsTranslate("WapitituneUI", "Afficher la bibliothèque complète"):text+qsTranslate("WapitituneUI", " la fenêtre");ToolTip.text:Accessible.name;onClicked:root.toggleMaximized()}
+            ChromeButton{id:windowClose;glyph:"close";targetSize:32;text:qsTranslate("WapitituneUI", "Fermer");Accessible.name:qsTranslate("WapitituneUI", "Fermer la fenêtre");ToolTip.text:Accessible.name;onClicked:{if(backend.smokeCapture.length&&backend.smokeCaptureMode==="window-chrome")root.smokeCloseClicks++;else root.close()}}
         }
     }
         ResizeGrip{id:topWindowGrip;x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
@@ -6839,138 +6899,138 @@ ApplicationWindow {
         ResizeGrip{x:parent.width-5;y:8;width:5;height:Math.max(0,parent.height-8);resizeEdges:Qt.RightEdge;cursorShape:Qt.SizeHorCursor}
         MenuBar { id:mainMenus; anchors.top:transportBar.bottom; width:parent.width;visible:root.localMenuVisible
         Menu {
-            title: "Fichier"; width:410
+            id:fileMenu;title: qsTranslate("WapitituneUI", "Fichier"); width:410
             Menu {
-                title:"Nouveau"; width:275
-                Action {text:"Bibliothèque vide…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:newLibraryDialog.open()}
-                Action {text:"Liste de lecture…";shortcut:"Ctrl+N";enabled:!root.miniPlayer&&(backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy);onTriggered:root.playlistName("new")}
-                Action{id:selectionPlaylistAction;text:"Liste de lecture à partir de la sélection…";shortcut:"Ctrl+Shift+N";enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
-                Action {text:"Liste intelligente…";shortcut:"Ctrl+Alt+N";enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&!backend.directReadonly);onTriggered:root.openSmartDialog(null,"")}
-                Action{text:"Liste intelligente figée (ITL)…";enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&backend.nativeEditable);onTriggered:root.openNativeStaticDialog()}
-                Action {text:"Dossier de listes de lecture…";enabled:!root.miniPlayer&&(root.canOrganizePlaylists);onTriggered:root.openFolderDialog("createFolder",null,"")}
-                Action{text:"Liste de morceaux similaires";enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable));onTriggered:root.directRecommendations()}
+                title:qsTranslate("WapitituneUI", "Nouveau"); width:275
+                Action {text:qsTranslate("WapitituneUI", "Bibliothèque vide…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:newLibraryDialog.open()}
+                Action {text:qsTranslate("WapitituneUI", "Liste de lecture…");shortcut:"Ctrl+N";enabled:!root.miniPlayer&&(backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy);onTriggered:root.playlistName("new")}
+                Action{id:selectionPlaylistAction;text:qsTranslate("WapitituneUI", "Liste de lecture à partir de la sélection…");shortcut:"Ctrl+Shift+N";enabled:root.selectionPlaylistAvailable;onTriggered:root.openSelectionPlaylist()}
+                Action {text:qsTranslate("WapitituneUI", "Liste intelligente…");shortcut:"Ctrl+Alt+N";enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&!backend.directReadonly);onTriggered:root.openSmartDialog(null,"")}
+                Action{text:qsTranslate("WapitituneUI", "Liste intelligente figée (ITL)…");enabled:!root.miniPlayer&&(root.canOrganizePlaylists&&backend.nativeEditable);onTriggered:root.openNativeStaticDialog()}
+                Action {text:qsTranslate("WapitituneUI", "Dossier de listes de lecture…");enabled:!root.miniPlayer&&(root.canOrganizePlaylists);onTriggered:root.openFolderDialog("createFolder",null,"")}
+                Action{text:qsTranslate("WapitituneUI", "Liste de morceaux similaires");enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable));onTriggered:root.directRecommendations()}
             }
             MenuSeparator {}
-            Action {text:"Importer un CD audio…";enabled:!root.miniPlayer;onTriggered:{root.openDevice();root.deviceSection="cdimport"}}
-            Action {text:"Ajouter des fichiers à la bibliothèque…";shortcut:"Ctrl+O";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable));onTriggered:appendFilePicker.open()}
-            Action {text:"Ajouter un dossier à la bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy&&(!backend.directReadonly||backend.nativeEditable||root.initialOwnedEmpty));onTriggered:if(root.initialOwnedEmpty)experimentalItlSource.open();else if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
+            Action {text:qsTranslate("WapitituneUI", "Importer un CD audio…");enabled:!root.miniPlayer;onTriggered:{root.openDevice();root.deviceSection="cdimport"}}
+            Action {text:qsTranslate("WapitituneUI", "Ajouter des fichiers à la bibliothèque…");shortcut:"Ctrl+O";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0&&(!backend.directReadonly||backend.nativeEditable));onTriggered:appendFilePicker.open()}
+            Action {text:qsTranslate("WapitituneUI", "Ajouter un dossier à la bibliothèque…");enabled:!root.miniPlayer&&(!backend.busy&&(!backend.directReadonly||backend.nativeEditable||root.initialOwnedEmpty));onTriggered:if(root.initialOwnedEmpty)experimentalItlSource.open();else if(backend.catalog.length)appendFolderPicker.open();else folderPicker.open()}
             Menu {
-                title:"Bibliothèque";width:380
-                Action {text:"Changer de bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:libraryChooser.open()}
-                Action {text:"Nouvelle bibliothèque d’un dossier…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:folderPicker.open()}
-                Action {text:"Créer un ITL expérimental d’un dossier…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:experimentalItlSource.open()}
-                Action {text:"Ouvrir une bibliothèque…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:catalogPicker.open()}
-                Action {text:"Importer une liste / bibliothèque XML…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:xmlPicker.open()}
-                Action {text:"Ouvrir ITL directement (lecture seule)…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlPicker.open()}
-                Action {text:"Créer une copie ITL modifiable (expérimental)…";enabled:!root.miniPlayer&&(backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:nativeItlCopyPicker.open()}
-                Action {text:"Ouvrir un dossier iTunes existant…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlFolderPicker.open()}
-                Action {text:"Importer une copie ITL (expérimental)…";enabled:!root.miniPlayer&&(!backend.busy);onTriggered:itlPicker.open()}
-                Action{text:"Afficher les doublons…";enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("duplicates")}
-                Action{text:"Repérer les références introuvables…";enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("locations")}
-                Action{text:"Associer les emplacements des morceaux…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:root.openLocationReview([])}
-                Action{text:"Migration ITL historique (lecture seule)…";enabled:!root.miniPlayer&&backend.directReadonly&&!backend.nativeEditable&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
-                Action {text:"Optimiser la recherche…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:optimizeSearchDialog.open()}
-                Action {text:"Importer une liste de lecture XML…";enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:importPlaylistPicker.open()}
-                Action {text:"Exporter la liste de lecture XML…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedOrdinal>=0&&!backend.busy);onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
-                Action {text:"Exporter la bibliothèque XML…";enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0);onTriggered:saveXml.open()}
+                title:qsTranslate("WapitituneUI", "Bibliothèque");width:380
+                Action {text:qsTranslate("WapitituneUI", "Changer de bibliothèque…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:libraryChooser.open()}
+                Action {text:qsTranslate("WapitituneUI", "Nouvelle bibliothèque d’un dossier…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:folderPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Créer un ITL expérimental d’un dossier…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:experimentalItlSource.open()}
+                Action {text:qsTranslate("WapitituneUI", "Ouvrir une bibliothèque…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:catalogPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Importer une liste / bibliothèque XML…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:xmlPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Ouvrir ITL directement (lecture seule)…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Créer une copie ITL modifiable (expérimental)…");enabled:!root.miniPlayer&&(backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:nativeItlCopyPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Ouvrir un dossier iTunes existant…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:directItlFolderPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Importer une copie ITL (expérimental)…");enabled:!root.miniPlayer&&(!backend.busy);onTriggered:itlPicker.open()}
+                Action{text:qsTranslate("WapitituneUI", "Afficher les doublons…");enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("duplicates")}
+                Action{text:qsTranslate("WapitituneUI", "Repérer les références introuvables…");enabled:!root.miniPlayer&&(backend.catalog.length>0&&!backend.busy);onTriggered:root.openTriage("locations")}
+                Action{text:qsTranslate("WapitituneUI", "Associer les emplacements des morceaux…");enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:root.openLocationReview([])}
+                Action{text:qsTranslate("WapitituneUI", "Migration ITL historique (lecture seule)…");enabled:!root.miniPlayer&&backend.directReadonly&&!backend.nativeEditable&&backend.catalog.length>0&&!backend.busy;onTriggered:root.openLocationReview([])}
+                Action {text:qsTranslate("WapitituneUI", "Optimiser la recherche…");enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:optimizeSearchDialog.open()}
+                Action {text:qsTranslate("WapitituneUI", "Importer une liste de lecture XML…");enabled:!root.miniPlayer&&(!backend.directReadonly&&backend.catalog.length>0&&!backend.busy);onTriggered:importPlaylistPicker.open()}
+                Action {text:qsTranslate("WapitituneUI", "Exporter la liste de lecture XML…");enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedOrdinal>=0&&!backend.busy);onTriggered:root.exportPlaylist(backend.selectedOrdinal)}
+                Action {text:qsTranslate("WapitituneUI", "Exporter la bibliothèque XML…");enabled:!root.miniPlayer&&(!backend.busy&&backend.catalog.length>0);onTriggered:saveXml.open()}
                 MenuSeparator {}
-                Action {text:"Organiser la bibliothèque…";enabled:false}
+                Action {text:qsTranslate("WapitituneUI", "Organiser la bibliothèque…");enabled:false}
             }
             Menu {
-                title:"Appareils";width:295
-                Action {text:"Gestion des appareils";enabled:!root.miniPlayer;onTriggered:root.openDevice()}
-                Action {text:"Synchroniser";enabled:false}
-                Action {text:"Sauvegarder";enabled:false}
-                Action {text:"Restaurer à partir d’une sauvegarde";enabled:false}
+                title:qsTranslate("WapitituneUI", "Appareils");width:295
+                Action {text:qsTranslate("WapitituneUI", "Gestion des appareils");enabled:!root.miniPlayer;onTriggered:root.openDevice()}
+                Action {text:qsTranslate("WapitituneUI", "Synchroniser");enabled:false}
+                Action {text:qsTranslate("WapitituneUI", "Sauvegarder");enabled:false}
+                Action {text:qsTranslate("WapitituneUI", "Restaurer à partir d’une sauvegarde");enabled:false}
             }
             MenuSeparator {}
-            Action {text:"Quitter";shortcut:StandardKey.Quit;onTriggered:root.close()}
+            Action {text:qsTranslate("WapitituneUI", "Quitter");shortcut:StandardKey.Quit;onTriggered:root.close()}
         }
         Menu {
-            title:"Édition";width:310
-            Action{text:"Sélectionner les morceaux affichés";enabled:!root.miniPlayer&&(root.activeTracks.length>0&&!root.deviceView);onTriggered:root.selectDisplayed()}
+            title:qsTranslate("WapitituneUI", "Édition");width:310
+            Action{text:qsTranslate("WapitituneUI", "Sélectionner les morceaux affichés");enabled:!root.miniPlayer&&(root.activeTracks.length>0&&!root.deviceView);onTriggered:root.selectDisplayed()}
 
-            Action {text:"Annuler la modification de liste";enabled:!root.miniPlayer&&(backend.canUndoPlaylist);onTriggered:backend.undoPlaylistEdit()}
-            Action{id:nativeUndoAction;text:"Annuler la dernière modification ITL…";enabled:!root.miniPlayer&&!backend.busy&&backend.directReadonly;onTriggered:nativeUndoDialog.open()}
-            Action {text:"Annuler le dernier retrait de morceaux…";enabled:!root.miniPlayer&&(!!root.removalUndo.batch&&!backend.busy);onTriggered:root.openTrackRemovalUndo()}
-            Action {text:"Rétablir";enabled:false}
+            Action {text:qsTranslate("WapitituneUI", "Annuler la modification de liste");enabled:!root.miniPlayer&&(backend.canUndoPlaylist);onTriggered:backend.undoPlaylistEdit()}
+            Action{id:nativeUndoAction;text:qsTranslate("WapitituneUI", "Annuler la dernière modification ITL…");enabled:!root.miniPlayer&&!backend.busy&&backend.directReadonly;onTriggered:nativeUndoDialog.open()}
+            Action {text:qsTranslate("WapitituneUI", "Annuler le dernier retrait de morceaux…");enabled:!root.miniPlayer&&(!!root.removalUndo.batch&&!backend.busy);onTriggered:root.openTrackRemovalUndo()}
+            Action {text:qsTranslate("WapitituneUI", "Rétablir");enabled:false}
             MenuSeparator {}
-            Action {text:"Renommer la liste…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:root.playlistName("rename")}
-            Action{text:"Déplacer la liste vers un dossier…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable&&!backend.busy);onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
-            Action {text:"Retirer la liste du catalogue…";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:deletePlaylistDialog.open()}
+            Action {text:qsTranslate("WapitituneUI", "Renommer la liste…");enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:root.playlistName("rename")}
+            Action{text:qsTranslate("WapitituneUI", "Déplacer la liste vers un dossier…");enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable&&!backend.busy);onTriggered:{let row=root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal);if(row)root.openFolderDialog("move",row,row.parent_id)}}
+            Action {text:qsTranslate("WapitituneUI", "Retirer la liste du catalogue…");enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.localEditable);onTriggered:deletePlaylistDialog.open()}
             MenuSeparator {}
-            Action {text:"Obtenir des informations…";shortcut:"Ctrl+I";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.openTrackInfo()}
+            Action {text:qsTranslate("WapitituneUI", "Obtenir des informations…");shortcut:"Ctrl+I";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.openTrackInfo()}
             MenuSeparator {}
-            Action {text:"Préférences…";shortcut:"Ctrl+,";enabled:!root.miniPlayer;onTriggered:preferences.open()}
+            Action {text:qsTranslate("WapitituneUI", "Préférences…");shortcut:"Ctrl+,";enabled:!root.miniPlayer;onTriggered:preferences.open()}
         }
         Menu {
-            title:"Morceau";width:350
-            Action{id:createRecommendationAction;text:"Créer une liste de morceaux similaires";enabled:!root.miniPlayer&&root.currentRow!==null&&root.canOrganizePlaylists;onTriggered:root.directRecommendations()}
-            Action{text:"Options des recommandations…";enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy);onTriggered:root.openRecommendations()}
+            title:qsTranslate("WapitituneUI", "Morceau");width:350
+            Action{id:createRecommendationAction;text:qsTranslate("WapitituneUI", "Créer une liste de morceaux similaires");enabled:!root.miniPlayer&&root.currentRow!==null&&root.canOrganizePlaylists;onTriggered:root.directRecommendations()}
+            Action{text:qsTranslate("WapitituneUI", "Options des recommandations…");enabled:!root.miniPlayer&&(root.currentRow!==null&&!backend.busy);onTriggered:root.openRecommendations()}
             MenuSeparator {}
-            Action {text:"Lire";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.chooseAndPlay(root.activeIndex)}
-            Action {text:"Lire ensuite";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(true)}
-            Action {text:"Ajouter à la file d’attente";enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(false)}
-            Action{text:"Afficher dans l’explorateur de fichiers";enabled:!root.miniPlayer&&(root.selectedRows().length===1);onTriggered:root.openSelectedMediaDirectory()}
+            Action {text:qsTranslate("WapitituneUI", "Lire");enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.chooseAndPlay(root.activeIndex)}
+            Action {text:qsTranslate("WapitituneUI", "Lire ensuite");enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(true)}
+            Action {text:qsTranslate("WapitituneUI", "Ajouter à la file d’attente");enabled:!root.miniPlayer&&(root.currentRow!==null);onTriggered:root.enqueueSelected(false)}
+            Action{text:qsTranslate("WapitituneUI", "Afficher dans l’explorateur de fichiers");enabled:!root.miniPlayer&&(root.selectedRows().length===1);onTriggered:root.openSelectedMediaDirectory()}
             MenuSeparator {}
-            Action {text:"Ajouter à une liste de lecture…";enabled:!root.miniPlayer&&(root.currentRow!==null&&root.editablePlaylists.length>0);onTriggered:addTrackDialog.open()}
-            Action {id:copyPlaylistAction;text:"Copier la liste en liste locale…";enabled:!root.miniPlayer&&root.libraryContentActive&&root.canOrganizePlaylists&&backend.selectedPlaylist&&(!backend.directReadonly||backend.localEditable);onTriggered:root.playlistName("copy")}
-            Action {text:"Retirer de la liste";enabled:!root.miniPlayer&&(backend.localEditable&&root.currentRow!==null);onTriggered:root.removeSelectedMembers()}
-            Action {id:removeLibraryAction;text:"Supprimer de la bibliothèque…";enabled:!root.miniPlayer&&!backend.directReadonly&&(root.selectedRows().length>0&&!backend.busy&&!root.deviceView);onTriggered:root.openTrackRemoval()}
+            Action {text:qsTranslate("WapitituneUI", "Ajouter à une liste de lecture…");enabled:!root.miniPlayer&&(root.currentRow!==null&&root.editablePlaylists.length>0);onTriggered:addTrackDialog.open()}
+            Action {id:copyPlaylistAction;text:qsTranslate("WapitituneUI", "Copier la liste en liste locale…");enabled:!root.miniPlayer&&root.libraryContentActive&&root.canOrganizePlaylists&&backend.selectedPlaylist&&(!backend.directReadonly||backend.localEditable);onTriggered:root.playlistName("copy")}
+            Action {text:qsTranslate("WapitituneUI", "Retirer de la liste");enabled:!root.miniPlayer&&(backend.localEditable&&root.currentRow!==null);onTriggered:root.removeSelectedMembers()}
+            Action {id:removeLibraryAction;text:qsTranslate("WapitituneUI", "Supprimer de la bibliothèque…");enabled:!root.miniPlayer&&!backend.directReadonly&&(root.selectedRows().length>0&&!backend.busy&&!root.deviceView);onTriggered:root.openTrackRemoval()}
         }
         Menu {
-            title:"Affichage";width:310
-            Action{text:"WapitiVisual (Ctrl+T)";checkable:true;checked:root.centralView==="visual";enabled:!root.miniPlayer;onTriggered:root.toggleVisualView()}
-            Action{id:smartMixAction;text:"Mosaïque des mix et listes…";enabled:!backend.busy&&backend.catalog.length>0&&!root.miniPlayer;onTriggered:root.openPlaylistBrowser(false)}
-            Action{id:miniToggleAction;text:root.miniPlayer?"Afficher la bibliothèque (Ctrl+Shift+M)":"Mini-lecteur (Ctrl+Shift+M)";checkable:true;checked:root.miniPlayer;enabled:!root.miniTransition;onTriggered:root.toggleMini()}
-            Action{text:"Barre de menus dans la fenêtre (Ctrl+M)";checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
-            Action{text:"Menus automatiques (Plasma)";checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
+            title:qsTranslate("WapitituneUI", "Affichage");width:310
+            Action{text:qsTranslate("WapitituneUI", "WapitiVisual (Ctrl+T)");checkable:true;checked:root.centralView==="visual";enabled:!root.miniPlayer;onTriggered:root.toggleVisualView()}
+            Action{id:smartMixAction;text:qsTranslate("WapitituneUI", "Mosaïque des mix et listes…");enabled:!backend.busy&&backend.catalog.length>0&&!root.miniPlayer;onTriggered:root.openPlaylistBrowser(false)}
+            Action{id:miniToggleAction;text:root.miniPlayer?qsTranslate("WapitituneUI", "Afficher la bibliothèque (Ctrl+Shift+M)"):qsTranslate("WapitituneUI", "Mini-lecteur (Ctrl+Shift+M)");checkable:true;checked:root.miniPlayer;enabled:!root.miniTransition;onTriggered:root.toggleMini()}
+            Action{text:qsTranslate("WapitituneUI", "Barre de menus dans la fenêtre (Ctrl+M)");checkable:true;checked:root.localMenuVisible;onTriggered:root.toggleLocalMenu()}
+            Action{text:qsTranslate("WapitituneUI", "Menus automatiques (Plasma)");checkable:true;checked:root.menuPreference==="auto";onTriggered:root.menuPreference="auto"}
             MenuSeparator {}
-            Action {text:"Options d’affichage…";shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(!root.facetView||backend.mediaCategory==="albums"));onTriggered:{if(root.centralView==="playlists"||backend.mediaCategory==="albums"||root.groupedArtworkMode)sectionDisplayOptions.open();else{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}}
-            Action{text:"Présentation de la section…";enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(backend.mediaCategory==="albums"||root.canGroupArtwork));onTriggered:sectionDisplayOptions.open()}
+            Action {text:qsTranslate("WapitituneUI", "Options d’affichage…");shortcut:"Ctrl+J";enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(!root.facetView||backend.mediaCategory==="albums"));onTriggered:{if(root.centralView==="playlists"||backend.mediaCategory==="albums"||root.groupedArtworkMode)sectionDisplayOptions.open();else{if(root.playlistArtworkMode)root.choosePlaylistPresentation("songs");viewOptions.open()}}}
+            Action{text:qsTranslate("WapitituneUI", "Présentation de la section…");enabled:!root.miniPlayer&&(root.centralView==="playlists"||root.libraryContentActive&&(backend.mediaCategory==="albums"||root.canGroupArtwork));onTriggered:sectionDisplayOptions.open()}
             MenuSeparator {}
             Menu {
-                title:"Afficher comme";width:225
-                Action {text:"Artistes";enabled:!root.miniPlayer;onTriggered:root.browse("artists","Artistes")}
-                Action {text:"Albums";enabled:!root.miniPlayer;onTriggered:root.browse("albums","Albums")}
-                Action {id:showMusicRowsAction;text:"Morceaux";enabled:!root.miniPlayer;onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("music","Morceaux")}
-                Action {text:"Liste de lecture";enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:root.choosePlaylistPresentation("playlist")}
-                Action {text:"Genres";enabled:!root.miniPlayer;onTriggered:root.browse("genres","Genres")}
-                Action {text:"Compositeurs";enabled:!root.miniPlayer;onTriggered:root.browse("composers","Compositeurs")}
+                title:qsTranslate("WapitituneUI", "Afficher comme");width:225
+                Action {text:qsTranslate("WapitituneUI", "Artistes");enabled:!root.miniPlayer;onTriggered:root.browse("artists","Artistes")}
+                Action {text:qsTranslate("WapitituneUI", "Albums");enabled:!root.miniPlayer;onTriggered:root.browse("albums","Albums")}
+                Action {id:showMusicRowsAction;text:qsTranslate("WapitituneUI", "Morceaux");enabled:!root.miniPlayer;onTriggered:if(backend.selectedPlaylist)root.choosePlaylistPresentation("songs");else root.browse("music","Morceaux")}
+                Action {text:qsTranslate("WapitituneUI", "Liste de lecture");enabled:!root.miniPlayer&&(backend.selectedPlaylist);onTriggered:root.choosePlaylistPresentation("playlist")}
+                Action {text:qsTranslate("WapitituneUI", "Genres");enabled:!root.miniPlayer;onTriggered:root.browse("genres","Genres")}
+                Action {text:qsTranslate("WapitituneUI", "Compositeurs");enabled:!root.miniPlayer;onTriggered:root.browse("composers","Compositeurs")}
             }
             Menu {
-                title:"Navigateur par colonnes";width:300
-                Action {text:root.columnBrowser?"Masquer le navigateur par colonnes":"Afficher le navigateur par colonnes";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:root.toggleColumnBrowser()}
+                title:qsTranslate("WapitituneUI", "Navigateur par colonnes");width:300
+                Action {text:root.columnBrowser?qsTranslate("WapitituneUI", "Masquer le navigateur par colonnes"):qsTranslate("WapitituneUI", "Afficher le navigateur par colonnes");enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:root.toggleColumnBrowser()}
             }
-            Action {text:"Ordre de la liste de lecture";enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedPlaylist);onTriggered:backend.sortTracks("position")}
-            Action{text:"Actualiser les pochettes locales";enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:backend.refreshArtwork()}
-            Action {text:"Afficher les listes système importées";checkable:true;checked:root.showSystemLists;enabled:!root.miniPlayer;onTriggered:root.showSystemLists=!root.showSystemLists}
+            Action {text:qsTranslate("WapitituneUI", "Ordre de la liste de lecture");enabled:!root.miniPlayer&&root.libraryContentActive&&(backend.selectedPlaylist);onTriggered:backend.sortTracks("position")}
+            Action{text:qsTranslate("WapitituneUI", "Actualiser les pochettes locales");enabled:!root.miniPlayer&&(backend.catalog.length>0);onTriggered:backend.refreshArtwork()}
+            Action {text:qsTranslate("WapitituneUI", "Afficher les listes système importées");checkable:true;checked:root.showSystemLists;enabled:!root.miniPlayer;onTriggered:root.showSystemLists=!root.showSystemLists}
             MenuSeparator {}
-            Action {id:showAllMediaAction;text:"Bibliothèque · Tous les médias";enabled:!root.miniPlayer;onTriggered:root.browse("tracks","Tous les médias")}
-            Action {text:"Gestion des appareils";enabled:!root.miniPlayer;onTriggered:root.openDevice()}
+            Action {id:showAllMediaAction;text:qsTranslate("WapitituneUI", "Bibliothèque · Tous les médias");enabled:!root.miniPlayer;onTriggered:root.browse("tracks","Tous les médias")}
+            Action {text:qsTranslate("WapitituneUI", "Gestion des appareils");enabled:!root.miniPlayer;onTriggered:root.openDevice()}
         }
         Menu {
-            title:"Contrôles";width:275
-            Action {text:"Reprendre le dernier morceau";enabled:backend.resumeAvailable;onTriggered:root.resumeBookmarked()}
-            Action {text:"Lire / Pause";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.togglePlay()}
-            Action {text:"Précédent";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(-1)}
-            Action {text:"Suivant";enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(1)}
+            title:qsTranslate("WapitituneUI", "Contrôles");width:275
+            Action {text:qsTranslate("WapitituneUI", "Reprendre le dernier morceau");enabled:backend.resumeAvailable;onTriggered:root.resumeBookmarked()}
+            Action {text:qsTranslate("WapitituneUI", "Lire / Pause");enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.togglePlay()}
+            Action {text:qsTranslate("WapitituneUI", "Précédent");enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(-1)}
+            Action {text:qsTranslate("WapitituneUI", "Suivant");enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onTriggered:root.stepTrack(1)}
             MenuSeparator {}
-            Action {text:"Augmenter le volume";enabled:root.masterVolume<1;onTriggered:{root.masterVolume=Math.min(1,root.masterVolume+0.1);volumeSave.restart()}}
-            Action {text:"Réduire le volume";enabled:root.masterVolume>0;onTriggered:{root.masterVolume=Math.max(0,root.masterVolume-0.1);volumeSave.restart()}}
-            Action {text:"Sourdine";checkable:true;checked:audio.muted;onTriggered:audio.muted=!audio.muted}
+            Action {text:qsTranslate("WapitituneUI", "Augmenter le volume");enabled:root.masterVolume<1;onTriggered:{root.masterVolume=Math.min(1,root.masterVolume+0.1);volumeSave.restart()}}
+            Action {text:qsTranslate("WapitituneUI", "Réduire le volume");enabled:root.masterVolume>0;onTriggered:{root.masterVolume=Math.max(0,root.masterVolume-0.1);volumeSave.restart()}}
+            Action {text:qsTranslate("WapitituneUI", "Sourdine");checkable:true;checked:audio.muted;onTriggered:audio.muted=!audio.muted}
             MenuSeparator {}
-            Menu {title:"Lecture aléatoire";width:220;Action{text:"Désactivée";checkable:true;checked:!root.shuffleMode;onTriggered:root.setShuffle(false)} Action {text:"Par morceaux";checkable:true;checked:root.shuffleMode;onTriggered:root.setShuffle(true)} Action {text:"Par albums";enabled:false}}
-            Menu {title:"Répéter";width:240;Action{text:"Désactivé";checkable:true;checked:root.repeatMode==="off";onTriggered:root.repeatMode="off"} Action{text:"Un morceau";checkable:true;checked:root.repeatMode==="one";onTriggered:root.repeatMode="one"} Action{text:"Tous les morceaux";checkable:true;checked:root.repeatMode==="all";onTriggered:root.repeatMode="all"}}
+            Menu {title:qsTranslate("WapitituneUI", "Lecture aléatoire");width:220;Action{text:qsTranslate("WapitituneUI", "Désactivée");checkable:true;checked:!root.shuffleMode;onTriggered:root.setShuffle(false)} Action {text:qsTranslate("WapitituneUI", "Par morceaux");checkable:true;checked:root.shuffleMode;onTriggered:root.setShuffle(true)} Action {text:qsTranslate("WapitituneUI", "Par albums");enabled:false}}
+            Menu {title:qsTranslate("WapitituneUI", "Répéter");width:240;Action{text:qsTranslate("WapitituneUI", "Désactivé");checkable:true;checked:root.repeatMode==="off";onTriggered:root.repeatMode="off"} Action{text:qsTranslate("WapitituneUI", "Un morceau");checkable:true;checked:root.repeatMode==="one";onTriggered:root.repeatMode="one"} Action{text:qsTranslate("WapitituneUI", "Tous les morceaux");checkable:true;checked:root.repeatMode==="all";onTriggered:root.repeatMode="all"}}
         }
         Menu {
-            title:"Compte";width:300
-            Action {text:"Wapititune · bibliothèque locale";enabled:false}
-            Action {text:"Aucun compte Apple requis ou connecté";enabled:false}
+            title:qsTranslate("WapitituneUI", "Compte");width:300
+            Action {text:qsTranslate("WapitituneUI", "Wapititune · bibliothèque locale");enabled:false}
+            Action {text:qsTranslate("WapitituneUI", "Aucun compte Apple requis ou connecté");enabled:false}
         }
         Menu {
-            title:"Aide";width:250
-            Action {text:"À propos de Wapititune";enabled:!root.miniPlayer;onTriggered:about.open()}
+            title:qsTranslate("WapitituneUI", "Aide");width:250
+            Action {text:qsTranslate("WapitituneUI", "À propos de Wapititune");enabled:!root.miniPlayer;onTriggered:about.open()}
         }
     }
     }
@@ -6978,11 +7038,11 @@ ApplicationWindow {
     Dialog {
         id: about
         anchors.centerIn: parent
-        title: "À propos de Wapititune"; modal: true
+        title: qsTranslate("WapitituneUI", "À propos de Wapititune"); modal: true
         standardButtons: Dialog.Ok
         Label {
             width: 420; wrapMode: Text.WordWrap
-            text: "Wapititune · Qt6 + Rust\n\nConçu par Marc-André Legault et développé avec l’assistance des outils d’IA d’OpenAI : ChatGPT, Codex et Dot.\n\nLicence AGPLv3 uniquement. Projet indépendant, non affilié à Apple."
+            text: qsTranslate("WapitituneUI", "Wapititune · Qt6 + Rust\n\nConçu par Marc-André Legault et développé avec l’assistance des outils d’IA d’OpenAI : ChatGPT, Codex et Dot.\n\nLicence AGPLv3 uniquement. Projet indépendant, non affilié à Apple.")
         }
     }
 
@@ -6992,7 +7052,7 @@ ApplicationWindow {
         id:compactBody;anchors.fill:parent;visible:root.miniPlayer
         color:root.palette.alternateBase;radius:root.windowCornerRadius;clip:true
         Image{id:compactCover;anchors.centerIn:parent;width:Math.min(parent.width,parent.height);height:width;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false;asynchronous:true}
-        Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:Math.min(parent.width,parent.height)*0.27;color:root.palette.mid;Accessible.name:"Aucune pochette"}
+        Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:Math.min(parent.width,parent.height)*0.27;color:root.palette.mid;Accessible.name:qsTranslate("WapitituneUI", "Aucune pochette")}
         MouseArea{anchors.fill:parent;acceptedButtons:Qt.LeftButton;onPressed:root.startSystemMove();onDoubleClicked:root.restoreMini()}
         component MiniButton:ChromeButton{
             glyphColor:"white";targetSize:40;emphasis:true
@@ -7001,16 +7061,16 @@ ApplicationWindow {
         }
         Rectangle{
             anchors.left:parent.left;anchors.top:parent.top;anchors.margins:9;width:42;height:42;radius:11;color:"#a0000000"
-            MiniButton{id:miniReturn;anchors.centerIn:parent;width:40;height:40;glyph:"back";text:"Bibliothèque";Accessible.name:"Revenir à la bibliothèque (Ctrl+Shift+M)";onClicked:root.restoreMini()}
+            MiniButton{id:miniReturn;anchors.centerIn:parent;width:40;height:40;glyph:"back";text:qsTranslate("WapitituneUI", "Bibliothèque");Accessible.name:qsTranslate("WapitituneUI", "Revenir à la bibliothèque (Ctrl+Shift+M)");onClicked:root.restoreMini()}
         }
         Rectangle{
             anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom;anchors.bottomMargin:12
             width:154;height:54;radius:15;color:"#b0000000"
             RowLayout{
                 anchors.centerIn:parent;spacing:4
-                MiniButton{id:miniPrevious;glyph:"previous";text:"Précédent";Accessible.name:"Morceau précédent";enabled:transportPrevious.enabled;onClicked:root.stepTrack(-1)}
-                MiniButton{id:miniPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:48;text:"Lecture / pause";Accessible.name:text;enabled:transportPlay.enabled;onClicked:root.togglePlay()}
-                MiniButton{id:miniNext;glyph:"next";text:"Suivant";Accessible.name:"Morceau suivant";enabled:transportNext.enabled;onClicked:root.stepTrack(1)}
+                MiniButton{id:miniPrevious;glyph:"previous";text:qsTranslate("WapitituneUI", "Précédent");Accessible.name:qsTranslate("WapitituneUI", "Morceau précédent");enabled:transportPrevious.enabled;onClicked:root.stepTrack(-1)}
+                MiniButton{id:miniPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:48;text:qsTranslate("WapitituneUI", "Lecture / pause");Accessible.name:text;enabled:transportPlay.enabled;onClicked:root.togglePlay()}
+                MiniButton{id:miniNext;glyph:"next";text:qsTranslate("WapitituneUI", "Suivant");Accessible.name:qsTranslate("WapitituneUI", "Morceau suivant");enabled:transportNext.enabled;onClicked:root.stepTrack(1)}
             }
         }
         ResizeGrip{x:8;y:0;width:parent.width-16;height:5;resizeEdges:Qt.TopEdge;cursorShape:Qt.SizeVerCursor}
@@ -7024,23 +7084,23 @@ ApplicationWindow {
             Layout.fillWidth:true; implicitHeight:39
             RowLayout {
                 anchors.fill:parent; anchors.leftMargin:9;anchors.rightMargin:9
-                ToolButton { text:"‹";enabled:root.navBack.length>0;onClicked:root.navStep(true);ToolTip.text:"Reculer" }
-                ToolButton { text:"›";enabled:root.navForward.length>0;onClicked:root.navStep(false);ToolTip.text:"Avancer" }
+                ToolButton { text:"‹";enabled:root.navBack.length>0;onClicked:root.navStep(true);ToolTip.text:qsTranslate("WapitituneUI", "Reculer") }
+                ToolButton { text:"›";enabled:root.navForward.length>0;onClicked:root.navStep(false);ToolTip.text:qsTranslate("WapitituneUI", "Avancer") }
                 ComboBox {
                     id:mediaSelector; Layout.preferredWidth:145
-                    textRole:"title";valueRole:"kind"
-                    model:[{kind:"music",title:"Musique"},{kind:"movies",title:"Films"},{kind:"tv",title:"Séries TV"},
-                        {kind:"music-videos",title:"Clips vidéo"},{kind:"videos",title:"Autres vidéos"},
-                        {kind:"audiobooks",title:"Livres audio"},{kind:"books",title:"Livres"},{kind:"podcasts",title:"Podcasts"},{kind:"tracks",title:"Tous les médias"}]
+                    textRole:"display";valueRole:"kind"
+                    model:[{kind:"music",title:"Musique",display:qsTranslate("WapitituneUI", "Musique")},{kind:"movies",title:"Films",display:qsTranslate("WapitituneUI", "Films")},{kind:"tv",title:"Séries TV",display:qsTranslate("WapitituneUI", "Séries TV")},
+                        {kind:"music-videos",title:"Clips vidéo",display:qsTranslate("WapitituneUI", "Clips vidéo")},{kind:"videos",title:"Autres vidéos",display:qsTranslate("WapitituneUI", "Autres vidéos")},
+                        {kind:"audiobooks",title:"Livres audio",display:qsTranslate("WapitituneUI", "Livres audio")},{kind:"books",title:"Livres",display:qsTranslate("WapitituneUI", "Livres")},{kind:"podcasts",title:"Podcasts",display:qsTranslate("WapitituneUI", "Podcasts")},{kind:"tracks",title:"Tous les médias",display:qsTranslate("WapitituneUI", "Tous les médias")}]
                     currentIndex:indexOfValue((root.facetView||backend.mediaCategory==="recent")?"music":backend.mediaCategory)
                     onActivated:index=>root.browse(model[index].kind,model[index].title)
                 }
-                ChromeButton { id:deviceToolbarButton;glyph:"device";targetSize:32;emphasis:true;text:"Appareils";Accessible.name:"Gestion des appareils";onClicked:root.openDevice();ToolTip.visible:hovered;ToolTip.text:Accessible.name }
+                ChromeButton { id:deviceToolbarButton;glyph:"device";targetSize:32;emphasis:true;text:qsTranslate("WapitituneUI", "Appareils");Accessible.name:qsTranslate("WapitituneUI", "Gestion des appareils");onClicked:root.openDevice();ToolTip.visible:hovered;ToolTip.text:Accessible.name }
                 Item { Layout.fillWidth:true }
-                ToolButton { text:"Bibliothèque"; checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
-                ToolButton { text:"Listes de lecture";checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
-                ToolButton {id:aiHelpButton;text:"Aide IA";checkable:true;checked:root.centralView==="ai-chat";enabled:!backend.busy;onClicked:siwcPlaylist.open()}
-                ToolButton{id:remoteInboxTab;visible:!!root.remoteLease.active||root.remoteDrafts.length>0;text:(root.remoteLease.active?"Distant actif":"Propositions")+(root.remoteDrafts.length?" ("+root.remoteDrafts.length+")":"");checkable:true;checked:root.centralView==="ai-inbox";onClicked:remoteInbox.open()}
+                ToolButton { text:qsTranslate("WapitituneUI", "Bibliothèque"); checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
+                ToolButton { text:qsTranslate("WapitituneUI", "Listes de lecture");checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
+                ToolButton {id:aiHelpButton;text:qsTranslate("WapitituneUI", "Aide IA");checkable:true;checked:root.centralView==="ai-chat";enabled:!backend.busy;onClicked:siwcPlaylist.open()}
+                ToolButton{id:remoteInboxTab;visible:!!root.remoteLease.active||root.remoteDrafts.length>0;text:(root.remoteLease.active?qsTranslate("WapitituneUI", "Distant actif"):"Propositions")+(root.remoteDrafts.length?" ("+root.remoteDrafts.length+")":"");checkable:true;checked:root.centralView==="ai-inbox";onClicked:remoteInbox.open()}
 
                 Item { Layout.fillWidth:true }
             }
@@ -7052,29 +7112,29 @@ ApplicationWindow {
             color: root.palette.alternateBase
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 10; spacing: 7
-                Label { text: "BIBLIOTHÈQUE"; font.bold: true; color: root.palette.mid; topPadding:7 }
+                Label { text: qsTranslate("WapitituneUI", "BIBLIOTHÈQUE"); font.bold: true; color: root.palette.mid; topPadding:7 }
                 Repeater {
                     model:[
-                        {kind:"recent",title:"Ajouts récents",icon:"◷"},
-                        {kind:"artists",title:"Artistes",icon:"♙"},
-                        {kind:"albums",title:"Albums",icon:"◉"},
-                        {kind:"music",title:"Morceaux",icon:"♫"},
-                        {kind:"genres",title:"Genres",icon:"♪"},
-                        {kind:"composers",title:"Compositeurs",icon:"♩"}
+                        {kind:"recent",title:"Ajouts récents",display:qsTranslate("WapitituneUI", "Ajouts récents"),icon:"◷"},
+                        {kind:"artists",title:"Artistes",display:qsTranslate("WapitituneUI", "Artistes"),icon:"♙"},
+                        {kind:"albums",title:"Albums",display:qsTranslate("WapitituneUI", "Albums"),icon:"◉"},
+                        {kind:"music",title:"Morceaux",display:qsTranslate("WapitituneUI", "Morceaux"),icon:"♫"},
+                        {kind:"genres",title:"Genres",display:qsTranslate("WapitituneUI", "Genres"),icon:"♪"},
+                        {kind:"composers",title:"Compositeurs",display:qsTranslate("WapitituneUI", "Compositeurs"),icon:"♩"}
                     ]
                     delegate:ItemDelegate {
                         required property var modelData
                         Layout.fillWidth:true; implicitHeight:29
-                        text:modelData.icon+"  "+modelData.title
+                        text:modelData.icon+"  "+(modelData.display||modelData.title)
                         highlighted:root.libraryContentActive && backend.heading===modelData.title
                         onClicked:root.browse(modelData.kind,modelData.title)
                     }
                 }
-                ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:"▣  Clips vidéo"; highlighted:backend.mediaCategory==="music-videos";onClicked:root.browse("music-videos","Clips vidéo") }
+                ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:qsTranslate("WapitituneUI", "▣  Clips vidéo"); highlighted:backend.mediaCategory==="music-videos";onClicked:root.browse("music-videos","Clips vidéo") }
                 RowLayout {
                     Layout.fillWidth:true
-                    ItemDelegate{id:playlistBrowserButton;text:"LISTES DE LECTURE";font.bold:true;Layout.fillWidth:true;implicitHeight:31;highlighted:root.centralView==="playlists";enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true);Accessible.name:"Toutes les listes de lecture"}
-                    ToolButton {text:"+";enabled:root.canOrganizePlaylists;ToolTip.text:"Nouvelle liste ou nouveau dossier";onClicked:newEntryMenu.popup()}
+                    ItemDelegate{id:playlistBrowserButton;text:qsTranslate("WapitituneUI", "LISTES DE LECTURE");font.bold:true;Layout.fillWidth:true;implicitHeight:31;highlighted:root.centralView==="playlists";enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true);Accessible.name:qsTranslate("WapitituneUI", "Toutes les listes de lecture")}
+                    ToolButton {text:"+";enabled:root.canOrganizePlaylists;ToolTip.text:qsTranslate("WapitituneUI", "Nouvelle liste ou nouveau dossier");onClicked:newEntryMenu.popup()}
                 }
                 ListView {
                     id:playlistList
@@ -7083,7 +7143,7 @@ ApplicationWindow {
                     delegate: ItemDelegate {
                         required property var modelData
                         width: ListView.view.width; implicitHeight:29
-                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?" · figée":"")+(modelData.folder?"":" · "+modelData.count)
+                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?qsTranslate("WapitituneUI", " · figée"):"")+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
                         highlighted: root.libraryContentActive && backend.selectedOrdinal===Number(modelData.ordinal)
                         ToolTip.text:root.smartPlaylistNotice(modelData)
@@ -7098,9 +7158,9 @@ ApplicationWindow {
                     }
                     ScrollBar.vertical: ScrollBar {}
                 }
-                Label { text: "APPAREILS"; font.bold: true; color: root.palette.mid }
+                Label { text: qsTranslate("WapitituneUI", "APPAREILS"); font.bold: true; color: root.palette.mid }
                 ItemDelegate {
-                    Layout.fillWidth: true; text: "Gestion des appareils"; highlighted: root.deviceView
+                    Layout.fillWidth: true; text: qsTranslate("WapitituneUI", "Gestion des appareils"); highlighted: root.deviceView
                     onClicked:root.openDevice()
                 }
                 Label { text: root.usbStatus; color: root.palette.mid; font.pixelSize: 12 }
@@ -7138,21 +7198,21 @@ ApplicationWindow {
                     }
                     ColumnLayout{
                         Layout.fillWidth:true;spacing:3
-                        Label{text:backend.heading;font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-                        Label{visible:backend.mediaCategory==="books";text:"Double-cliquez pour ouvrir un PDF ou EPUB local dans votre lecteur.";font.pixelSize:11;wrapMode:Text.WordWrap}
+                        Label{id:libraryHeadingLabel;text:backend.systemHeading?qsTranslate("WapitituneUI",backend.heading):backend.heading;font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{visible:backend.mediaCategory==="books";text:qsTranslate("WapitituneUI", "Double-cliquez pour ouvrir un PDF ou EPUB local dans votre lecteur.");font.pixelSize:11;wrapMode:Text.WordWrap}
                         Label{visible:backend.mediaCategory==="tv"&&root.activeTracks.length>0&&root.activeIndex>=0;Layout.fillWidth:true;elide:Text.ElideRight;
                             text:(root.activeTracks[root.activeIndex]?.show||"")+(root.activeTracks[root.activeIndex]?.episode_id?" · "+root.activeTracks[root.activeIndex].episode_id:"");font.pixelSize:11}
-                        Label{visible:["videos","movies","tv","music-videos"].indexOf(backend.mediaCategory)>=0;text:"Lecture locale avec Qt Multimedia; codecs disponibles selon le système. Synchronisation Apple non validée.";font.pixelSize:11;wrapMode:Text.WordWrap}
+                        Label{visible:["videos","movies","tv","music-videos"].indexOf(backend.mediaCategory)>=0;text:qsTranslate("WapitituneUI", "Lecture locale avec Qt Multimedia; codecs disponibles selon le système. Synchronisation Apple non validée.");font.pixelSize:11;wrapMode:Text.WordWrap}
                         Label{visible:backend.selectedPlaylist;text:root.playlistSubtitle();Layout.fillWidth:true;elide:Text.ElideRight;color:root.palette.text;opacity:0.7}
                         Label{id:smartPlaylistNoticeLabel;visible:root.currentSmartNotice.length>0;text:root.currentSmartNotice;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11;color:root.palette.text;opacity:0.85}
                     }
-                    Label{visible:!!root.currentRecommendation;text:root.currentRecommendation?.source==="local"?"Métadonnées locales":"ListenBrainz";font.pixelSize:11}
-                    ComboBox{id:recommendationSize;visible:!!root.currentRecommendation;model:[25,50,75,100];currentIndex:Math.max(0,model.indexOf(root.currentRecommendation?.limit||25));Layout.preferredWidth:70;ToolTip.text:"Nombre maximum de morceaux"}
-                    Button{text:"Actualiser";visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
-                    Button{text:"Lire";visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
-                    ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?"Afficher comme morceaux":"Afficher comme liste avec pochettes";onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
-                    Button{visible:root.initialOwnedEmpty;text:"Ajouter votre musique…";highlighted:true;enabled:!backend.busy;onClicked:experimentalItlSource.open()}
-                    Label { visible:backend.experimentalItl;text:backend.nativeEditable?"ITL D’ESSAI · ÉDITION LIMITÉE":backend.directReadonly?"ITL DIRECT · LECTURE SEULE":"ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE";font.bold:true;color:root.palette.mid }
+                    Label{visible:!!root.currentRecommendation;text:root.currentRecommendation?.source==="local"?qsTranslate("WapitituneUI", "Métadonnées locales"):"ListenBrainz";font.pixelSize:11}
+                    ComboBox{id:recommendationSize;visible:!!root.currentRecommendation;model:[25,50,75,100];currentIndex:Math.max(0,model.indexOf(root.currentRecommendation?.limit||25));Layout.preferredWidth:70;ToolTip.text:qsTranslate("WapitituneUI", "Nombre maximum de morceaux")}
+                    Button{text:qsTranslate("WapitituneUI", "Actualiser");visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
+                    Button{text:qsTranslate("WapitituneUI", "Lire");visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
+                    ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?qsTranslate("WapitituneUI", "Afficher comme morceaux"):qsTranslate("WapitituneUI", "Afficher comme liste avec pochettes");onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
+                    Button{visible:root.initialOwnedEmpty;text:qsTranslate("WapitituneUI", "Ajouter votre musique…");highlighted:true;enabled:!backend.busy;onClicked:experimentalItlSource.open()}
+                    Label { visible:backend.experimentalItl;text:backend.nativeEditable?qsTranslate("WapitituneUI", "ITL D’ESSAI · ÉDITION LIMITÉE"):backend.directReadonly?qsTranslate("WapitituneUI", "ITL DIRECT · LECTURE SEULE"):qsTranslate("WapitituneUI", "ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE");font.bold:true;color:root.palette.mid }
                 }
                 RowLayout {
                     Layout.fillWidth:true;Layout.fillHeight:true;spacing:0;visible:root.artistView
@@ -7162,7 +7222,7 @@ ApplicationWindow {
                             id:artistNames;anchors.fill:parent;clip:true;model:root.continuousFacets?backend.facetCount:root.facetRows
                             cacheBuffer:120;onContentYChanged:facetPrefetch.restart();onHeightChanged:facetPrefetch.restart()
                             Keys.onReturnPressed:root.activateFacet(currentIndex);Keys.onEnterPressed:root.activateFacet(currentIndex)
-                            header:Label{width:artistNames.width;height:34;text:"Artistes";font.bold:true;leftPadding:15;verticalAlignment:Text.AlignVCenter}
+                            header:Label{width:artistNames.width;height:34;text:qsTranslate("WapitituneUI", "Artistes");font.bold:true;leftPadding:15;verticalAlignment:Text.AlignVCenter}
                             delegate:ItemDelegate {
                                 required property var modelData;required property int index
                                 readonly property var group:root.continuousFacets?(root.facetRow(index)||({})):modelData
@@ -7183,8 +7243,8 @@ ApplicationWindow {
                     Rectangle { Layout.preferredWidth:1;Layout.fillHeight:true;color:root.palette.mid }
                     ColumnLayout{
                         Layout.fillWidth:true;Layout.fillHeight:true;Layout.margins:16;spacing:5
-                        Label{text:root.artistDetail.artist===undefined?"Choisissez un artiste":root.artistDetail.artist||"Inconnu";font.pixelSize:24;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-                        Label{text:(root.artistDetail.album_count||0)+((root.artistDetail.album_count===1)?" album":" albums")+" · "+(root.artistDetail.library_count||0)+" morceaux";color:root.palette.mid}
+                        Label{text:root.artistDetail.artist===undefined?qsTranslate("WapitituneUI", "Choisissez un artiste"):root.artistDetail.artist||"Inconnu";font.pixelSize:24;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
+                        Label{text:(root.artistDetail.album_count||0)+((root.artistDetail.album_count===1)?qsTranslate("WapitituneUI", " album"):qsTranslate("WapitituneUI", " albums"))+" · "+(root.artistDetail.library_count||0)+qsTranslate("WapitituneUI", " morceaux");color:root.palette.mid}
                         ListView{
                             id:artistList;visible:!root.largeArtist;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:root.artistEntries
                             cacheBuffer:Math.min(1600,height)
@@ -7239,9 +7299,9 @@ ApplicationWindow {
                             Image{id:artistCover;anchors.fill:parent;asynchronous:true;source:root.albumThumbs[artistAlbumRoot.coverKey]||"";fillMode:Image.PreserveAspectCrop;cache:false}
                             Label{anchors.centerIn:parent;text:"◉";visible:artistCover.status!==Image.Ready;color:root.palette.mid}
                         }
-                        ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||"Album inconnu";elide:Text.ElideRight;Layout.fillWidth:true}
+                        ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||qsTranslate("WapitituneUI", "Album inconnu");elide:Text.ElideRight;Layout.fillWidth:true}
                             Label{text:(artistAlbumRoot.entry.genre||"")+(artistAlbumRoot.entry.year?" · "+artistAlbumRoot.entry.year:"");color:root.palette.mid}}
-                        Label{text:(artistAlbumRoot.entry.count||0)+" morceaux";color:root.palette.mid;rightPadding:8}
+                        Label{text:(artistAlbumRoot.entry.count||0)+qsTranslate("WapitituneUI", " morceaux");color:root.palette.mid;rightPadding:8}
                     }
                 }
                 Component{
@@ -7312,8 +7372,8 @@ ApplicationWindow {
                             width:albumMode?facetGrid.cellWidth:162;height:albumMode?facetGrid.cellHeight:182
                             leftPadding:albumMode?root.albumViewSettings.spacing/2:6;rightPadding:albumMode?root.albumViewSettings.spacing/2:6;topPadding:albumMode?8:6;bottomPadding:albumMode?8:6
                             background:Rectangle{color:facetTile.albumMode?(facetTile.hovered?root.palette.alternateBase:root.palette.base):root.palette.base}
-                            Accessible.name:albumMode?((group.name||"")+" · "+(group.detail||"Artiste inconnu")):(group.name||"")
-                            ToolTip.visible:hovered;ToolTip.delay:700;ToolTip.text:albumMode?((group.name||"")+"\n"+(group.detail||"Artiste inconnu")):(group.name||"")
+                            Accessible.name:albumMode?((group.name||"")+" · "+(group.detail||qsTranslate("WapitituneUI", "Artiste inconnu"))):(group.name||"")
+                            ToolTip.visible:hovered;ToolTip.delay:700;ToolTip.text:albumMode?((group.name||"")+"\n"+(group.detail||qsTranslate("WapitituneUI", "Artiste inconnu"))):(group.name||"")
                             function groupingKey(row){if(!row)return "";return root.albumViewSettings.group==="artist"?String(row.secondary||""):root.albumViewSettings.group==="year"?String(row.year||"0"):""}
                             readonly property bool showGroupLabel:albumMode&&root.albumViewSettings.group!=="none"&&(index===0||groupingKey(root.facetRow(index-1))!==groupingKey(group))
                             readonly property string groupLabel:root.albumViewSettings.group==="year"?(group.year&&group.year!=="0"?group.year:"Année inconnue"):(group.secondary||"Artiste inconnu")
@@ -7336,7 +7396,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     id:albumArtistCaption;width:facetTile.albumMode?parent.width:145;height:facetTile.albumMode?17:implicitHeight
-                                    text:facetTile.albumMode?(root.albumViewSettings.group==="year"?(group.year&&group.year!=="0"?group.year+" · ":"Année inconnue · "):"")+(group.detail||"Artiste inconnu"):((group.detail||"").length?group.detail+" · ":"")+(group.count||0)+" morceaux"
+                                    text:facetTile.albumMode?(root.albumViewSettings.group==="year"?(group.year&&group.year!=="0"?group.year+" · ":qsTranslate("WapitituneUI", "Année inconnue · ")):"")+(group.detail||qsTranslate("WapitituneUI", "Artiste inconnu")):((group.detail||"").length?group.detail+" · ":"")+(group.count||0)+qsTranslate("WapitituneUI", " morceaux")
                                     elide:Text.ElideRight;wrapMode:Text.NoWrap;maximumLineCount:1;font.bold:false;font.pixelSize:facetTile.albumMode?12:root.font.pixelSize
                                     color:facetTile.albumMode?root.palette.text:root.palette.mid;opacity:facetTile.albumMode?0.76:1;verticalAlignment:Text.AlignVCenter
                                 }
@@ -7381,7 +7441,7 @@ ApplicationWindow {
                             Component.onCompleted:reload()
                             ColumnLayout {
                                 anchors.fill:parent;spacing:2
-                                ItemDelegate {text:"Tous";Layout.fillWidth:true;implicitHeight:24;highlighted:!root.columnFilters.hasOwnProperty(columnPane.modelData.key);onClicked:root.pickColumn(columnPane.modelData.key,null)}
+                                ItemDelegate {text:qsTranslate("WapitituneUI", "Tous");Layout.fillWidth:true;implicitHeight:24;highlighted:!root.columnFilters.hasOwnProperty(columnPane.modelData.key);onClicked:root.pickColumn(columnPane.modelData.key,null)}
                                 ListView {
                                     id:columnList;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:Number(columnPane.dataPage.count||0)
                                     cacheBuffer:80;onContentYChanged:columnLoad.restart();onHeightChanged:columnLoad.restart()
@@ -7450,8 +7510,8 @@ ApplicationWindow {
                                         Label{anchors.centerIn:parent;text:"♫";visible:rowArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:18}
                                     }
                                     ColumnLayout{visible:root.groupedArtworkMode;Layout.fillWidth:true;spacing:1
-                                        Label{text:rowItem.rowData.album||"Album inconnu";font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;color:rowItem.color===root.palette.highlight?root.palette.highlightedText:root.palette.text}
-                                        Label{text:rowItem.rowData.album_artist||rowItem.rowData.artist||"Artiste inconnu";Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11;color:root.palette.mid}
+                                        Label{text:rowItem.rowData.album||qsTranslate("WapitituneUI", "Album inconnu");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;color:rowItem.color===root.palette.highlight?root.palette.highlightedText:root.palette.text}
+                                        Label{text:rowItem.rowData.album_artist||rowItem.rowData.artist||qsTranslate("WapitituneUI", "Artiste inconnu");Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11;color:root.palette.mid}
                                     }
                                 }
                             }
@@ -7498,7 +7558,7 @@ ApplicationWindow {
                             Drag.keys:["rockdock-track"]
                             Drag.source:trackDrag
                             Drag.hotSpot.x:10;Drag.hotSpot.y:10
-                            Label{anchors.centerIn:parent;text:trackDrag.trackIds.length>1?trackDrag.trackIds.length+" morceaux":rowData.title;color:root.palette.highlightedText;elide:Text.ElideRight;width:parent.width-8}
+                            Label{anchors.centerIn:parent;text:trackDrag.trackIds.length>1?trackDrag.trackIds.length+qsTranslate("WapitituneUI", " morceaux"):rowData.title;color:root.palette.highlightedText;elide:Text.ElideRight;width:parent.width-8}
                         }
                         DragHandler {
                             id:dragHandler;target:trackDrag;enabled:rowItem.loaded&&root.editablePlaylists.length>0;acceptedButtons:Qt.LeftButton
@@ -7523,7 +7583,7 @@ ApplicationWindow {
                     Layout.fillWidth: true; Layout.margins: root.continuousTracks?0:12
                     visible:!backend.catalog.length
                     Item { Layout.fillWidth: true }
-                    Label { text: backend.catalog.length ? "" : "Ajoutez de la musique via le menu Fichier."; color: root.palette.mid }
+                    Label { text: backend.catalog.length ? "" : qsTranslate("WapitituneUI", "Ajoutez de la musique via le menu Fichier."); color: root.palette.mid }
                 }
                 }
                 DropArea{
@@ -7545,7 +7605,7 @@ ApplicationWindow {
                         color:"transparent";border.width:3;border.color:root.palette.highlight
                         Label{
                             anchors.centerIn:parent;padding:12
-                            text:backend.nativeEditable&&backend.copyMode?"Déposer pour confirmer les copies ITL":backend.copyMode?"Déposer pour copier dans la bibliothèque":"Déposer pour référencer dans la bibliothèque"
+                            text:backend.nativeEditable&&backend.copyMode?qsTranslate("WapitituneUI", "Déposer pour confirmer les copies ITL"):backend.copyMode?qsTranslate("WapitituneUI", "Déposer pour copier dans la bibliothèque"):qsTranslate("WapitituneUI", "Déposer pour référencer dans la bibliothèque")
                             color:root.palette.highlightedText
                             background:Rectangle{color:root.palette.highlight;radius:5}
                         }
@@ -7574,7 +7634,7 @@ ApplicationWindow {
                     anchors.fill:parent; spacing:12
                     RowLayout {
                         Layout.fillWidth:true
-                        Label { text:"Gestion des appareils"; font.pixelSize:24; font.bold:true }
+                        Label { text:qsTranslate("WapitituneUI", "Gestion des appareils"); font.pixelSize:24; font.bold:true }
                         Item { Layout.fillWidth:true }
                         Label { text:"●  "+root.usbStatus; color: root.palette.mid }
                     }
@@ -7582,17 +7642,17 @@ ApplicationWindow {
                         Layout.fillWidth:true;Layout.fillHeight:true; spacing:18
                         ColumnLayout {
                             Layout.preferredWidth:190;Layout.alignment:Qt.AlignTop
-                            Label { text:"RÉGLAGES"; font.bold:true }
+                            Label { text:qsTranslate("WapitituneUI", "RÉGLAGES"); font.bold:true }
                             Repeater {
-                                model:[{label:"Résumé",key:"summary"},{label:"Musique",key:"music"},{label:"Films"},{label:"Séries TV"},{label:"Podcasts"},{label:"Livres audio"},{label:"Photos"},{label:"Infos"},{label:"Partage de fichiers"}]
+                                model:[{label:qsTranslate("WapitituneUI", "Résumé"),key:"summary"},{label:qsTranslate("WapitituneUI", "Musique"),key:"music"},{label:qsTranslate("WapitituneUI", "Films")},{label:qsTranslate("WapitituneUI", "Séries TV")},{label:qsTranslate("WapitituneUI", "Podcasts")},{label:qsTranslate("WapitituneUI", "Livres audio")},{label:qsTranslate("WapitituneUI", "Photos")},{label:qsTranslate("WapitituneUI", "Infos")},{label:qsTranslate("WapitituneUI", "Partage de fichiers")}]
                                 delegate: ItemDelegate { required property var modelData; text:modelData.label; enabled:!!modelData.key; highlighted:root.deviceSection===modelData.key; Layout.fillWidth:true; onClicked:root.deviceSection=modelData.key }
                             }
-                            ItemDelegate { text:"Importer un CD audio"; Layout.fillWidth:true; highlighted:root.deviceSection==="cdimport"; onClicked:root.deviceSection="cdimport" }
-                            ItemDelegate { text:"Android / Musicolet"; Layout.fillWidth:true; highlighted:root.deviceSection==="android"; onClicked:root.deviceSection="android" }
-                            Label { text:"PARCOURS HORS LIGNE"; font.bold:true }
-                            ItemDelegate { text:"Copie Music iOS (expérimental)";Layout.fillWidth:true;highlighted:root.deviceSection==="iossnapshot";onClicked:root.deviceSection="iossnapshot" }
-                            ItemDelegate { text:"Import des listes iPad";Layout.fillWidth:true; highlighted:root.deviceSection==="bridge";onClicked:root.deviceSection="bridge" }
-                            ItemDelegate { text:"Laboratoire (simulation)";Layout.fillWidth:true; highlighted:root.deviceSection==="lab";onClicked:root.deviceSection="lab" }
+                            ItemDelegate { text:qsTranslate("WapitituneUI", "Importer un CD audio"); Layout.fillWidth:true; highlighted:root.deviceSection==="cdimport"; onClicked:root.deviceSection="cdimport" }
+                            ItemDelegate { text:qsTranslate("WapitituneUI", "Android / Musicolet"); Layout.fillWidth:true; highlighted:root.deviceSection==="android"; onClicked:root.deviceSection="android" }
+                            Label { text:qsTranslate("WapitituneUI", "PARCOURS HORS LIGNE"); font.bold:true }
+                            ItemDelegate { text:qsTranslate("WapitituneUI", "Copie Music iOS (expérimental)");Layout.fillWidth:true;highlighted:root.deviceSection==="iossnapshot";onClicked:root.deviceSection="iossnapshot" }
+                            ItemDelegate { text:qsTranslate("WapitituneUI", "Import des listes iPad");Layout.fillWidth:true; highlighted:root.deviceSection==="bridge";onClicked:root.deviceSection="bridge" }
+                            ItemDelegate { text:qsTranslate("WapitituneUI", "Laboratoire (simulation)");Layout.fillWidth:true; highlighted:root.deviceSection==="lab";onClicked:root.deviceSection="lab" }
                             Item {Layout.fillHeight:true}
                         }
                         ScrollView {
@@ -7601,9 +7661,9 @@ ApplicationWindow {
                                 width:parent.width; spacing:14
                                 ColumnLayout {
                                     visible:root.deviceSection==="summary";Layout.fillWidth:true
-                                    Label { text:"Résumé";font.bold:true;font.pixelSize:22 }
-                                    Label { Layout.fillWidth:true; text:"Détection USB explicite, sans appairage ni session. Les options de synchronisation restent bloquées."; wrapMode:Text.WordWrap }
-                                    Button {text:"Rechercher les appareils USB";enabled:!backend.busy;onClicked:backend.discoverUsb()}
+                                    Label { text:qsTranslate("WapitituneUI", "Résumé");font.bold:true;font.pixelSize:22 }
+                                    Label { Layout.fillWidth:true; text:qsTranslate("WapitituneUI", "Détection USB explicite, sans appairage ni session. Les options de synchronisation restent bloquées."); wrapMode:Text.WordWrap }
+                                    Button {text:qsTranslate("WapitituneUI", "Rechercher les appareils USB");enabled:!backend.busy;onClicked:backend.discoverUsb()}
                                     Label{text:root.usbStatus;Layout.fillWidth:true}
                                     Label{text:root.usbReport.reason||"";visible:root.usbReport.status==="unavailable";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                     Repeater {
@@ -7611,54 +7671,54 @@ ApplicationWindow {
                                         delegate:RowLayout{
                                             required property var modelData
                                             Label{text:modelData.label}
-                                            Button{text:"Lire modèle et version";enabled:!backend.busy;onClicked:backend.inspectUsb(modelData.fingerprint)}
+                                            Button{text:qsTranslate("WapitituneUI", "Lire modèle et version");enabled:!backend.busy;onClicked:backend.inspectUsb(modelData.fingerprint)}
                                         }
                                     }
                                     GroupBox {
-                                        title:"Informations de l’appareil";Layout.fillWidth:true
+                                        title:qsTranslate("WapitituneUI", "Informations de l’appareil");Layout.fillWidth:true
                                         ColumnLayout {anchors.fill:parent
-                                            Label{text:"Modèle : "+(root.usbModel.product_type||"non disponible")}
-                                            Label{text:"Version du système : "+(root.usbModel.os_version||"non disponible")}
-                                            Label{text:root.usbModel.test_gate==="target_ipod_touch_ios15_unverified"?"iPod touch iOS 15 : cible de test prioritaire, compatibilité non validée":root.usbModel.test_gate==="new_ios_schema_unverified"?"iOS récent : compatibilité native non validée":root.usbModel.test_gate?"Ce modèle et cette version restent à valider":"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Label{text:"Capacité : non disponible"}
-                                            Label{text:"Batterie : non disponible"}
-                                            Button{text:"Éjecter";enabled:false}
+                                            Label{text:qsTranslate("WapitituneUI", "Modèle : ")+(root.usbModel.product_type||qsTranslate("WapitituneUI", "non disponible"))}
+                                            Label{text:qsTranslate("WapitituneUI", "Version du système : ")+(root.usbModel.os_version||qsTranslate("WapitituneUI", "non disponible"))}
+                                            Label{text:root.usbModel.test_gate==="target_ipod_touch_ios15_unverified"?qsTranslate("WapitituneUI", "iPod touch iOS 15 : cible de test prioritaire, compatibilité non validée"):root.usbModel.test_gate==="new_ios_schema_unverified"?qsTranslate("WapitituneUI", "iOS récent : compatibilité native non validée"):root.usbModel.test_gate?qsTranslate("WapitituneUI", "Ce modèle et cette version restent à valider"):"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:qsTranslate("WapitituneUI", "Capacité : non disponible")}
+                                            Label{text:qsTranslate("WapitituneUI", "Batterie : non disponible")}
+                                            Button{text:qsTranslate("WapitituneUI", "Éjecter");enabled:false}
                                         }
                                     }
-                                    CheckBox {text:"Synchroniser par Wi-Fi";enabled:false}
-                                    CheckBox {text:"Sauvegarde locale de l’appareil";enabled:false}
-                                    Label {text:"Informations sans appairage selon le modèle. Synchronisation réelle non validée.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                    CheckBox {text:qsTranslate("WapitituneUI", "Synchroniser par Wi-Fi");enabled:false}
+                                    CheckBox {text:qsTranslate("WapitituneUI", "Sauvegarde locale de l’appareil");enabled:false}
+                                    Label {text:qsTranslate("WapitituneUI", "Informations sans appairage selon le modèle. Synchronisation réelle non validée.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                                     GroupBox {
-                                        title:"Parcours iPad → ordinateur → iPod";Layout.fillWidth:true
+                                        title:qsTranslate("WapitituneUI", "Parcours iPad → ordinateur → iPod");Layout.fillWidth:true
                                         ColumnLayout{anchors.fill:parent
-                                            Label{text:"1. Détecter et identifier par USB (lecture seule, sans appairage).";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Label{text:"2. Examiner les copies Music et leur WAL (schéma récent expérimental seulement).";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Label{text:"3. Comparer à la bibliothèque ; importer localement après vérification indépendante.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Label{text:"4. Comparer la copie de l’iPod : aperçu uniquement. Aucune écriture matérielle disponible.";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Button{text:"Examiner les copies Music…";enabled:!backend.busy;onClicked:root.deviceSection="iossnapshot"}
+                                            Label{text:qsTranslate("WapitituneUI", "1. Détecter et identifier par USB (lecture seule, sans appairage).");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:qsTranslate("WapitituneUI", "2. Examiner les copies Music et leur WAL (schéma récent expérimental seulement).");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:qsTranslate("WapitituneUI", "3. Comparer à la bibliothèque ; importer localement après vérification indépendante.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:qsTranslate("WapitituneUI", "4. Comparer la copie de l’iPod : aperçu uniquement. Aucune écriture matérielle disponible.");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Button{text:qsTranslate("WapitituneUI", "Examiner les copies Music…");enabled:!backend.busy;onClicked:root.deviceSection="iossnapshot"}
                                         }
                                     }
                                 }
                                 ColumnLayout {
                                     visible:root.deviceSection==="music";Layout.fillWidth:true
-                                    Label {text:"Musique · préparation locale";font.bold:true;font.pixelSize:22}
-                                    Label {text:"Choisissez les listes de votre bibliothèque pour préparer une sélection. Aucun appareil cible ni capacité n’est connu.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                                    RadioButton {text:"Toute la bibliothèque musicale";checked:root.syncAll;onClicked:{root.syncAll=true;root.syncDirty=true}}
-                                    RadioButton {text:"Listes, artistes, albums et genres sélectionnés";checked:!root.syncAll;onClicked:{root.syncAll=false;root.syncDirty=true}}
+                                    Label {text:qsTranslate("WapitituneUI", "Musique · préparation locale");font.bold:true;font.pixelSize:22}
+                                    Label {text:qsTranslate("WapitituneUI", "Choisissez les listes de votre bibliothèque pour préparer une sélection. Aucun appareil cible ni capacité n’est connu.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                    RadioButton {text:qsTranslate("WapitituneUI", "Toute la bibliothèque musicale");checked:root.syncAll;onClicked:{root.syncAll=true;root.syncDirty=true}}
+                                    RadioButton {text:qsTranslate("WapitituneUI", "Listes, artistes, albums et genres sélectionnés");checked:!root.syncAll;onClicked:{root.syncAll=false;root.syncDirty=true}}
                                     GroupBox {
-                                        title:"Aperçu local · pas un transfert";Layout.fillWidth:true;visible:!!root.syncPreview.local_only&&!root.syncDirty
+                                        title:qsTranslate("WapitituneUI", "Aperçu local · pas un transfert");Layout.fillWidth:true;visible:!!root.syncPreview.local_only&&!root.syncDirty
                                         ColumnLayout{
                                             anchors.fill:parent
-                                            Label{text:root.syncPreview.unique_tracks+" morceaux uniques · "+root.syncPreview.playlist_member_count+" entrées de listes"}
-                                            Label{text:"Taille connue dans le catalogue : "+(Number(root.syncPreview.known_catalog_bytes)/1048576).toFixed(2)+" Mio"}
-                                            Label{text:(root.syncPreview.unknown_size_tracks||0)+" tailles inconnues · "+(root.syncPreview.unresolved_playlist_tracks||0)+" références non résolues"}
-                                            Label{text:"Capacité et espace réellement nécessaire : inconnus sans appareil cible";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                            Label{text:root.syncPreview.unique_tracks+qsTranslate("WapitituneUI", " morceaux uniques · ")+root.syncPreview.playlist_member_count+qsTranslate("WapitituneUI", " entrées de listes")}
+                                            Label{text:qsTranslate("WapitituneUI", "Taille connue dans le catalogue : ")+(Number(root.syncPreview.known_catalog_bytes)/1048576).toFixed(2)+qsTranslate("WapitituneUI", " Mio")}
+                                            Label{text:(root.syncPreview.unknown_size_tracks||0)+qsTranslate("WapitituneUI", " tailles inconnues · ")+(root.syncPreview.unresolved_playlist_tracks||0)+qsTranslate("WapitituneUI", " références non résolues")}
+                                            Label{text:qsTranslate("WapitituneUI", "Capacité et espace réellement nécessaire : inconnus sans appareil cible");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                                         }
                                     }
                                     GridLayout {
                                         Layout.fillWidth:true;columns:2;rowSpacing:8;columnSpacing:8;enabled:!root.syncAll&&!backend.busy
                                         GroupBox {
-                                            title:"Listes de lecture";Layout.fillWidth:true;Layout.preferredHeight:151
+                                            title:qsTranslate("WapitituneUI", "Listes de lecture");Layout.fillWidth:true;Layout.preferredHeight:151
                                             ListView {
                                                 anchors.fill:parent;clip:true;model:root.playlistRows.filter(p=>!p.folder&&p.visible!==false)
                                                 delegate:CheckBox {
@@ -7671,11 +7731,11 @@ ApplicationWindow {
                                         }
                                         Repeater {
                                             id:syncFacetGroups
-                                            model:[{kind:"artists",title:"Artistes"},{kind:"genres",title:"Genres"},{kind:"albums",title:"Albums"}]
+                                            model:[{kind:"artists",title:"Artistes",display:qsTranslate("WapitituneUI", "Artistes")},{kind:"genres",title:"Genres",display:qsTranslate("WapitituneUI", "Genres")},{kind:"albums",title:"Albums",display:qsTranslate("WapitituneUI", "Albums")}]
                                             delegate:GroupBox {
                                                 id:syncGroup
                                                 required property var modelData
-                                                title:modelData.title;Layout.fillWidth:true;Layout.preferredHeight:151
+                                                title:modelData.display||modelData.title;Layout.fillWidth:true;Layout.preferredHeight:151
                                                 property var dataPage:({})
                                                 property alias groupList:syncFacetList
                                                 property var windows:({})
@@ -7701,7 +7761,7 @@ ApplicationWindow {
                                                 Connections {target:backend;function onCatalogChanged(){syncGroup.reload()}}
                                                 ColumnLayout {
                                                     anchors.fill:parent;spacing:2
-                                                    TextField {id:facetSearch;Layout.fillWidth:true;placeholderText:"Filtrer…";onTextChanged:{facetDebounce.restart()}}
+                                                    TextField {id:facetSearch;Layout.fillWidth:true;placeholderText:qsTranslate("WapitituneUI", "Filtrer…");onTextChanged:{facetDebounce.restart()}}
                                                     Timer{id:facetDebounce;interval:180;onTriggered:syncGroup.reload()}
                                                     ListView {
                                                         id:syncFacetList;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:Number(syncGroup.dataPage.count||0)
@@ -7717,12 +7777,12 @@ ApplicationWindow {
                                                         }
                                                         ScrollBar.vertical:ScrollBar{}
                                                     }
-                                                    Label{text:(syncGroup.dataPage.count||0)+" résultat(s)";Layout.fillWidth:true}
+                                                    Label{text:(syncGroup.dataPage.count||0)+qsTranslate("WapitituneUI", " résultat(s)");Layout.fillWidth:true}
                                                 }
                                             }
                                         }
                                     }
-                                    Button{text:"Calculer l’aperçu local";enabled:!backend.busy&&backend.catalog.length>0;onClicked:root.previewSyncSelection()}
+                                    Button{text:qsTranslate("WapitituneUI", "Calculer l’aperçu local");enabled:!backend.busy&&backend.catalog.length>0;onClicked:root.previewSyncSelection()}
 
                                 }
                                 AndroidSync {
@@ -7739,127 +7799,127 @@ ApplicationWindow {
                                 }
                                 ColumnLayout {
                                     visible:root.deviceSection==="iossnapshot";Layout.fillWidth:true
-                                    Label{text:"Copie Music iOS · expérimental";font.bold:true;font.pixelSize:22}
-                                    Label{text:"Fournissez uniquement une copie SQLite et son WAL cohérent. Pas d’accès au téléphone. Les identités de morceaux ne sont pas encore vérifiées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    Label{text:qsTranslate("WapitituneUI", "Copie Music iOS · expérimental");font.bold:true;font.pixelSize:22}
+                                    Label{text:qsTranslate("WapitituneUI", "Fournissez uniquement une copie SQLite et son WAL cohérent. Pas d’accès au téléphone. Les identités de morceaux ne sont pas encore vérifiées.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                     RowLayout{
-                                        Button{text:"Choisir la base de l’iPad…";enabled:!backend.busy;onClicked:iosDbPicker.open()}
-                                        Button{text:"Choisir le WAL…";enabled:root.iosDbPath.length>0&&!backend.busy;onClicked:iosWalPicker.open()}
+                                        Button{text:qsTranslate("WapitituneUI", "Choisir la base de l’iPad…");enabled:!backend.busy;onClicked:iosDbPicker.open()}
+                                        Button{text:qsTranslate("WapitituneUI", "Choisir le WAL…");enabled:root.iosDbPath.length>0&&!backend.busy;onClicked:iosWalPicker.open()}
                                     }
-                                    Label{text:root.iosDbPath.length?"Base choisie":"Aucune base";Layout.fillWidth:true}
-                                    Label{text:root.iosWalPath.length?"WAL choisi":"Aucun WAL choisi";Layout.fillWidth:true}
-                                    CheckBox{id:iosCheckpoint;text:"La copie est checkpointée et ne nécessite pas de WAL";enabled:!root.iosWalPath.length&&!backend.busy;onCheckedChanged:{root.iosExaminedSource="";root.iosRouteCurrent=false;root.iosReviewCurrent=false}}
-                                    Button{text:"Examiner la copie";enabled:root.iosDbPath.length>0&&(iosCheckpoint.checked||root.iosWalPath.length>0)&&!backend.busy;onClicked:{root.iosExaminedSource=root.iosDbPath;root.iosRouteCurrent=false;root.iosReviewCurrent=false;backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,"")}}
-                                    Label{text:root.iosReport.status==="unsupported_schema"?"Version ou schéma non pris en charge : "+root.iosReport.user_version:root.iosReport.status==="experimental_readonly"?"Version "+root.iosReport.user_version+" · "+root.iosReport.track_rows+" lignes · copie cohérente, lecture expérimentale":"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    Label{text:root.iosDbPath.length?qsTranslate("WapitituneUI", "Base choisie"):qsTranslate("WapitituneUI", "Aucune base");Layout.fillWidth:true}
+                                    Label{text:root.iosWalPath.length?qsTranslate("WapitituneUI", "WAL choisi"):qsTranslate("WapitituneUI", "Aucun WAL choisi");Layout.fillWidth:true}
+                                    CheckBox{id:iosCheckpoint;text:qsTranslate("WapitituneUI", "La copie est checkpointée et ne nécessite pas de WAL");enabled:!root.iosWalPath.length&&!backend.busy;onCheckedChanged:{root.iosExaminedSource="";root.iosRouteCurrent=false;root.iosReviewCurrent=false}}
+                                    Button{text:qsTranslate("WapitituneUI", "Examiner la copie");enabled:root.iosDbPath.length>0&&(iosCheckpoint.checked||root.iosWalPath.length>0)&&!backend.busy;onClicked:{root.iosExaminedSource=root.iosDbPath;root.iosRouteCurrent=false;root.iosReviewCurrent=false;backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,"")}}
+                                    Label{text:root.iosReport.status==="unsupported_schema"?qsTranslate("WapitituneUI", "Version ou schéma non pris en charge : ")+root.iosReport.user_version:root.iosReport.status==="experimental_readonly"?qsTranslate("WapitituneUI", "Version ")+root.iosReport.user_version+" · "+root.iosReport.track_rows+qsTranslate("WapitituneUI", " lignes · copie cohérente, lecture expérimentale"):"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                     Label{text:(root.iosReport.missing_fields||[]).join(", ");visible:root.iosReport.status==="unsupported_schema";Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                     ComboBox{id:iosCandidate;Layout.fillWidth:true;model:(root.iosReport.containers||[]).filter(p=>p.ordinary_candidate);textRole:"name";valueRole:"native_container_pid";visible:root.iosReport.status==="experimental_readonly"}
-                                    Button{text:"Voir l’ordre de la liste sélectionnée";enabled:iosCandidate.currentIndex>=0&&!backend.busy;visible:root.iosReport.status==="experimental_readonly";onClicked:{root.iosExaminedSource=root.iosDbPath;root.iosRouteCurrent=false;root.iosReviewCurrent=false;backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,iosCandidate.currentValue)}}
+                                    Button{text:qsTranslate("WapitituneUI", "Voir l’ordre de la liste sélectionnée");enabled:iosCandidate.currentIndex>=0&&!backend.busy;visible:root.iosReport.status==="experimental_readonly";onClicked:{root.iosExaminedSource=root.iosDbPath;root.iosRouteCurrent=false;root.iosReviewCurrent=false;backend.inspectIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,iosCandidate.currentValue)}}
                                     GroupBox{
-                                        title:"Membres de la liste · correspondances à confirmer";Layout.fillWidth:true;visible:!!root.iosReport.selected_playlist;Layout.preferredHeight:205
+                                        title:qsTranslate("WapitituneUI", "Membres de la liste · correspondances à confirmer");Layout.fillWidth:true;visible:!!root.iosReport.selected_playlist;Layout.preferredHeight:205
                                         ListView{
                                             anchors.fill:parent;clip:true;model:root.iosReport.selected_playlist?root.iosReport.selected_playlist.members:[]
-                                            delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.position+" · "+modelData.title+" — "+modelData.artist+" · "+(modelData.host_pid_candidate?"identité candidate":"sans identité hôte");elide:Text.ElideRight}
+                                            delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.position+" · "+modelData.title+" — "+modelData.artist+" · "+(modelData.host_pid_candidate?qsTranslate("WapitituneUI", "identité candidate"):qsTranslate("WapitituneUI", "sans identité hôte"));elide:Text.ElideRight}
                                             ScrollBar.vertical:ScrollBar{}
                                         }
                                     }
-                                    Label{text:"Nom de la nouvelle liste dans la copie ITL éditable";visible:backend.nativeEditable&&!!root.iosReport.selected_playlist;Layout.fillWidth:true}
+                                    Label{text:qsTranslate("WapitituneUI", "Nom de la nouvelle liste dans la copie ITL éditable");visible:backend.nativeEditable&&!!root.iosReport.selected_playlist;Layout.fillWidth:true}
                                     TextField{id:iosNativeName;visible:backend.nativeEditable&&!!root.iosReport.selected_playlist;enabled:!backend.busy;Layout.fillWidth:true;text:root.iosReport.selected_playlist?root.iosReport.selected_playlist.identity.name:"";onTextEdited:root.iosReviewCurrent=false}
-                                    Button{text:backend.nativeEditable?"Comparer et préparer l’import dans la copie ITL":"Comparer à la bibliothèque locale ouverte";enabled:!!root.iosReport.selected_playlist&&root.iosExaminedSource===root.iosDbPath&&root.iosExaminedSource.length>0&&backend.catalog.length>0&&!backend.busy&&(!backend.nativeEditable||iosNativeName.text.trim().length>0);onClicked:{
+                                    Button{text:backend.nativeEditable?qsTranslate("WapitituneUI", "Comparer et préparer l’import dans la copie ITL"):qsTranslate("WapitituneUI", "Comparer à la bibliothèque locale ouverte");enabled:!!root.iosReport.selected_playlist&&root.iosExaminedSource===root.iosDbPath&&root.iosExaminedSource.length>0&&backend.catalog.length>0&&!backend.busy&&(!backend.nativeEditable||iosNativeName.text.trim().length>0);onClicked:{
                                         root.iosReviewCurrent=true;
                                         if(backend.nativeEditable)backend.reviewOwnedIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReport.selected_playlist.identity.native_container_pid,iosNativeName.text)
                                         else backend.reviewIosSnapshot(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReport.selected_playlist.identity.native_container_pid)
                                     }}
                                     GroupBox{
-                                        title:"Rapprochement candidat · vérification requise";Layout.fillWidth:true;visible:root.iosReviewCurrent&&!!root.iosReview.format
+                                        title:qsTranslate("WapitituneUI", "Rapprochement candidat · vérification requise");Layout.fillWidth:true;visible:root.iosReviewCurrent&&!!root.iosReview.format
                                         ColumnLayout{anchors.fill:parent
-                                            Label{text:(root.iosReview.matching_candidates||0)+" correspondances concordantes · "+(root.iosReview.unresolved||0)+" non résolues"}
-                                            Label{text:root.iosReview.host_owned_itl?"Copie ITL d’essai et révision contrôlées. PID + titre + artiste + album + durée (±2 ms) ; identités à vérifier indépendamment.":root.iosReview.host_experimental_itl?"Import bloqué : fidélité ITL non certifiée.":"PID + titre + artiste + album + durée (±2 ms). Aucune identité automatiquement certifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                            Label{visible:root.iosReview.host_owned_itl===true&&((root.iosReview.playlist_conflicts||[]).length>0);text:"Conflit de liste dans l’ITL : "+(root.iosReview.playlist_conflicts||[]).map(p=>p.name).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:(root.iosReview.matching_candidates||0)+qsTranslate("WapitituneUI", " correspondances concordantes · ")+(root.iosReview.unresolved||0)+qsTranslate("WapitituneUI", " non résolues")}
+                                            Label{text:root.iosReview.host_owned_itl?qsTranslate("WapitituneUI", "Copie ITL d’essai et révision contrôlées. PID + titre + artiste + album + durée (±2 ms) ; identités à vérifier indépendamment."):root.iosReview.host_experimental_itl?qsTranslate("WapitituneUI", "Import bloqué : fidélité ITL non certifiée."):qsTranslate("WapitituneUI", "PID + titre + artiste + album + durée (±2 ms). Aucune identité automatiquement certifiée.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{visible:root.iosReview.host_owned_itl===true&&((root.iosReview.playlist_conflicts||[]).length>0);text:qsTranslate("WapitituneUI", "Conflit de liste dans l’ITL : ")+(root.iosReview.playlist_conflicts||[]).map(p=>p.name).join(", ");Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                             ListView {
                                                 Layout.fillWidth:true;Layout.preferredHeight:100;clip:true;model:root.iosReview.rows||[]
-                                                delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.title+" → "+(modelData.host_title||"non résolu")+" · "+modelData.review_status;elide:Text.ElideRight}
+                                                delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.title+" → "+(modelData.host_title||qsTranslate("WapitituneUI", "non résolu"))+" · "+modelData.review_status;elide:Text.ElideRight}
                                                 ScrollBar.vertical:ScrollBar{}
                                             }
-                                            Button{text:root.iosReview.host_owned_itl?"Créer la liste dans l’ITL après vérification…":"Créer une copie locale après vérification…";enabled:root.iosReview.local_import_eligible_after_independent_review===true&&!backend.busy&&(root.iosReview.host_owned_itl?backend.nativeEditable:!backend.directReadonly);onClicked:confirmIosImport.open()}
+                                            Button{text:root.iosReview.host_owned_itl?qsTranslate("WapitituneUI", "Créer la liste dans l’ITL après vérification…"):qsTranslate("WapitituneUI", "Créer une copie locale après vérification…");enabled:root.iosReview.local_import_eligible_after_independent_review===true&&!backend.busy&&(root.iosReview.host_owned_itl?backend.nativeEditable:!backend.directReadonly);onClicked:confirmIosImport.open()}
                                         }
                                     }
                                     GroupBox{
-                                        title:"Préparer la liste pour l’iPod · deuxième copie";Layout.fillWidth:true;visible:!!root.iosReport.selected_playlist
+                                        title:qsTranslate("WapitituneUI", "Préparer la liste pour l’iPod · deuxième copie");Layout.fillWidth:true;visible:!!root.iosReport.selected_playlist
                                         ColumnLayout{anchors.fill:parent
-                                            Label{text:"Comparer les deux instantanés et la bibliothèque. Les correspondances ne sont que des candidates, et les fichiers éventuellement absents ne sont jamais transférés.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                            Label{text:qsTranslate("WapitituneUI", "Comparer les deux instantanés et la bibliothèque. Les correspondances ne sont que des candidates, et les fichiers éventuellement absents ne sont jamais transférés.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                             RowLayout{
-                                                Button{text:"Choisir la copie iPod…";enabled:!backend.busy;onClicked:iosTargetDbPicker.open()}
-                                                Button{text:"Choisir le WAL…";enabled:root.iosTargetDbPath.length>0&&!backend.busy;onClicked:iosTargetWalPicker.open()}
+                                                Button{text:qsTranslate("WapitituneUI", "Choisir la copie iPod…");enabled:!backend.busy;onClicked:iosTargetDbPicker.open()}
+                                                Button{text:qsTranslate("WapitituneUI", "Choisir le WAL…");enabled:root.iosTargetDbPath.length>0&&!backend.busy;onClicked:iosTargetWalPicker.open()}
                                             }
-                                            Label{text:root.iosTargetDbPath.length?"Copie iPod choisie":"Aucune copie iPod"}
-                                            Label{text:root.iosTargetWalPath.length?"WAL iPod choisi":"Aucun WAL iPod"}
-                                            CheckBox{id:iosTargetCheckpoint;text:"Copie iPod checkpointée (sans WAL)";enabled:!root.iosTargetWalPath.length&&!backend.busy;onCheckedChanged:root.iosRouteCurrent=false}
-                                            Button{text:"Comparer le parcours iPad → iPod";enabled:!backend.busy&&root.iosExaminedSource===root.iosDbPath&&root.iosExaminedSource.length>0&&!!root.iosReport.selected_playlist&&backend.catalog.length>0&&root.iosTargetDbPath.length>0&&(iosTargetCheckpoint.checked||root.iosTargetWalPath.length>0)
+                                            Label{text:root.iosTargetDbPath.length?qsTranslate("WapitituneUI", "Copie iPod choisie"):qsTranslate("WapitituneUI", "Aucune copie iPod")}
+                                            Label{text:root.iosTargetWalPath.length?qsTranslate("WapitituneUI", "WAL iPod choisi"):qsTranslate("WapitituneUI", "Aucun WAL iPod")}
+                                            CheckBox{id:iosTargetCheckpoint;text:qsTranslate("WapitituneUI", "Copie iPod checkpointée (sans WAL)");enabled:!root.iosTargetWalPath.length&&!backend.busy;onCheckedChanged:root.iosRouteCurrent=false}
+                                            Button{text:qsTranslate("WapitituneUI", "Comparer le parcours iPad → iPod");enabled:!backend.busy&&root.iosExaminedSource===root.iosDbPath&&root.iosExaminedSource.length>0&&!!root.iosReport.selected_playlist&&backend.catalog.length>0&&root.iosTargetDbPath.length>0&&(iosTargetCheckpoint.checked||root.iosTargetWalPath.length>0)
                                                 onClicked:{root.iosRouteCurrent=true;backend.previewIosRoute(root.iosDbPath,root.iosWalPath,iosCheckpoint.checked,root.iosReport.selected_playlist.identity.native_container_pid,root.iosTargetDbPath,root.iosTargetWalPath,iosTargetCheckpoint.checked)}}
                                             ColumnLayout{visible:root.iosRouteCurrent&&!!root.iosRoute.format;Layout.fillWidth:true
-                                                Label{text:(root.iosRoute.already_present_occurrences||0)+" entrées présentes (candidates) · "+(root.iosRoute.not_observed_distinct_candidates||0)+" morceaux non observés · "+(root.iosRoute.blocked_occurrences||0)+" bloqués";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                                Label{text:"Taille source indicative : "+(Number(root.iosRoute.possible_source_bytes||0)/1048576).toFixed(2)+" Mio · "+(root.iosRoute.not_observed_unknown_source_size||0)+" tailles inconnues. Capacité cible non vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                                                Label{text:(root.iosRoute.target_playlist_conflicts||[]).length+" conflit(s) de liste cible · "+(root.iosRoute.distinct_db_candidates?"Identités distinctes candidates":"Identités distinctes non établies");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                                Label{text:(root.iosRoute.already_present_occurrences||0)+qsTranslate("WapitituneUI", " entrées présentes (candidates) · ")+(root.iosRoute.not_observed_distinct_candidates||0)+qsTranslate("WapitituneUI", " morceaux non observés · ")+(root.iosRoute.blocked_occurrences||0)+qsTranslate("WapitituneUI", " bloqués");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                                Label{text:qsTranslate("WapitituneUI", "Taille source indicative : ")+(Number(root.iosRoute.possible_source_bytes||0)/1048576).toFixed(2)+qsTranslate("WapitituneUI", " Mio · ")+(root.iosRoute.not_observed_unknown_source_size||0)+qsTranslate("WapitituneUI", " tailles inconnues. Capacité cible non vérifiée.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                                Label{text:(root.iosRoute.target_playlist_conflicts||[]).length+qsTranslate("WapitituneUI", " conflit(s) de liste cible · ")+(root.iosRoute.distinct_db_candidates?qsTranslate("WapitituneUI", "Identités distinctes candidates"):qsTranslate("WapitituneUI", "Identités distinctes non établies"));Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                                 ListView{Layout.fillWidth:true;Layout.preferredHeight:130;clip:true;model:root.iosRoute.rows||[]
                                                     delegate:Label{required property var modelData;width:ListView.view.width;text:modelData.position+" · "+modelData.title+" — "+modelData.target_review_status;elide:Text.ElideRight}
                                                     ScrollBar.vertical:ScrollBar{}
                                                 }
-                                                Label{text:"Aperçu seulement. Aucune synchronisation ni modification de l’appareil.";font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                                Label{text:qsTranslate("WapitituneUI", "Aperçu seulement. Aucune synchronisation ni modification de l’appareil.");font.bold:true;Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                             }
                                         }
                                     }
-                                    Label{text:"La synchronisation matérielle reste bloquée. L’import local n’est jamais automatique.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                                    Label{text:qsTranslate("WapitituneUI", "La synchronisation matérielle reste bloquée. L’import local n’est jamais automatique.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
                                 }
                                 ColumnLayout {
                                     visible:root.deviceSection==="bridge";Layout.fillWidth:true
-                                    Label {text:"Import des listes iPad · hors ligne";font.bold:true;font.pixelSize:22}
-                                    Label {Layout.fillWidth:true;text:"Copie XML + instantané normalisé. Aucun accès à un iPad réel.";wrapMode:Text.WordWrap}
-                                    Button {text:"1. Choisir la copie XML";onClicked:bridgeXml.open()}
-                                    Button {text:"2. Choisir l’instantané JSON hors ligne";onClicked:bridgeJson.open()}
-                                    Button {text:"3. Prévisualiser";enabled:!backend.busy&&root.bridgeSource.length&&root.bridgeSnapshot.length;onClicked:backend.bridgePreview(root.bridgeSource,root.bridgeSnapshot)}
-                                    Button {text:"4. Importer vers un nouveau catalogue";enabled:!backend.busy&&backend.canImportBridge;onClicked:{root.operation="bridge";saveCatalog.open()}}
-                                    Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.preview.playlist_title?"Liste : "+root.preview.playlist_title+"\nMembres : "+root.preview.member_count+"\nImport : "+root.preview.local_import+"\nMorceaux à transférer (prévision) : "+root.preview.unique_host_tracks_requiring_transfer+"\nAction cible : "+root.preview.target_playlist_action:"Aucun aperçu."}
+                                    Label {text:qsTranslate("WapitituneUI", "Import des listes iPad · hors ligne");font.bold:true;font.pixelSize:22}
+                                    Label {Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Copie XML + instantané normalisé. Aucun accès à un iPad réel.");wrapMode:Text.WordWrap}
+                                    Button {text:qsTranslate("WapitituneUI", "1. Choisir la copie XML");onClicked:bridgeXml.open()}
+                                    Button {text:qsTranslate("WapitituneUI", "2. Choisir l’instantané JSON hors ligne");onClicked:bridgeJson.open()}
+                                    Button {text:qsTranslate("WapitituneUI", "3. Prévisualiser");enabled:!backend.busy&&root.bridgeSource.length&&root.bridgeSnapshot.length;onClicked:backend.bridgePreview(root.bridgeSource,root.bridgeSnapshot)}
+                                    Button {text:qsTranslate("WapitituneUI", "4. Importer vers un nouveau catalogue");enabled:!backend.busy&&backend.canImportBridge;onClicked:{root.operation="bridge";saveCatalog.open()}}
+                                    Label {Layout.fillWidth:true;wrapMode:Text.WordWrap;text:root.preview.playlist_title?qsTranslate("WapitituneUI", "Liste : ")+root.preview.playlist_title+qsTranslate("WapitituneUI", "\nMembres : ")+root.preview.member_count+qsTranslate("WapitituneUI", "\nImport : ")+root.preview.local_import+qsTranslate("WapitituneUI", "\nMorceaux à transférer (prévision) : ")+root.preview.unique_host_tracks_requiring_transfer+qsTranslate("WapitituneUI", "\nAction cible : ")+root.preview.target_playlist_action:qsTranslate("WapitituneUI", "Aucun aperçu.")}
                                 }
                                 ColumnLayout {
                                     visible:root.deviceSection==="lab";Layout.fillWidth:true
-                                    Label { text:"Laboratoire de synchronisation";font.bold:true;font.pixelSize:22 }
-                                    Label { text:"SIMULATION UNIQUEMENT · aucun appareil réel";font.bold:true;color:root.palette.text }
-                                    Label { Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Ce banc d’essai utilise des octets générés en mémoire, pas votre musique. Vérifie capacité, réutilisation, ordre, coupure et reprise." }
+                                    Label { text:qsTranslate("WapitituneUI", "Laboratoire de synchronisation");font.bold:true;font.pixelSize:22 }
+                                    Label { text:qsTranslate("WapitituneUI", "SIMULATION UNIQUEMENT · aucun appareil réel");font.bold:true;color:root.palette.text }
+                                    Label { Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Ce banc d’essai utilise des octets générés en mémoire, pas votre musique. Vérifie capacité, réutilisation, ordre, coupure et reprise.") }
                                     GridLayout{
                                         columns:2;Layout.fillWidth:true;enabled:!backend.busy
-                                        Label{text:"Profil cible fictif"}
-                                        ComboBox{id:labTarget;Layout.fillWidth:true;textRole:"label";valueRole:"key";model:[{label:"iPod touch (simulation)",key:"ipod-touch"},{label:"iPad (simulation)",key:"ipad"},{label:"iPhone (simulation)",key:"iphone"}]}
-                                        Label{text:"Capacité miniature du laboratoire"}
-                                        ComboBox{id:labCapacity;Layout.fillWidth:true;textRole:"label";valueRole:"bytes";model:[{label:"Confortable · 4096 octets fictifs",bytes:4096},{label:"Juste suffisante · 768 octets fictifs",bytes:768},{label:"Insuffisante · 512 octets fictifs",bytes:512}]}
-                                        Label{text:"Interruption volontaire"}
-                                        ComboBox{id:labFault;Layout.fillWidth:true;textRole:"label";valueRole:"key";currentIndex:1;model:[{label:"Aucune interruption",key:"none"},{label:"Pendant la préparation",key:"staging"},{label:"Pendant la publication",key:"publication"},{label:"Après validation de la transaction",key:"after_commit"}]}
+                                        Label{text:qsTranslate("WapitituneUI", "Profil cible fictif")}
+                                        ComboBox{id:labTarget;Layout.fillWidth:true;textRole:"label";valueRole:"key";model:[{label:qsTranslate("WapitituneUI", "iPod touch (simulation)"),key:"ipod-touch"},{label:qsTranslate("WapitituneUI", "iPad (simulation)"),key:"ipad"},{label:qsTranslate("WapitituneUI", "iPhone (simulation)"),key:"iphone"}]}
+                                        Label{text:qsTranslate("WapitituneUI", "Capacité miniature du laboratoire")}
+                                        ComboBox{id:labCapacity;Layout.fillWidth:true;textRole:"label";valueRole:"bytes";model:[{label:qsTranslate("WapitituneUI", "Confortable · 4096 octets fictifs"),bytes:4096},{label:qsTranslate("WapitituneUI", "Juste suffisante · 768 octets fictifs"),bytes:768},{label:qsTranslate("WapitituneUI", "Insuffisante · 512 octets fictifs"),bytes:512}]}
+                                        Label{text:qsTranslate("WapitituneUI", "Interruption volontaire")}
+                                        ComboBox{id:labFault;Layout.fillWidth:true;textRole:"label";valueRole:"key";currentIndex:1;model:[{label:qsTranslate("WapitituneUI", "Aucune interruption"),key:"none"},{label:qsTranslate("WapitituneUI", "Pendant la préparation"),key:"staging"},{label:qsTranslate("WapitituneUI", "Pendant la publication"),key:"publication"},{label:qsTranslate("WapitituneUI", "Après validation de la transaction"),key:"after_commit"}]}
                                     }
-                                    Label{text:"Ces volumes réduits ne représentent ni les capacités ni les protocoles d’appareils Apple réels.";Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
-                                    Button {text:"Exécuter le scénario de transfert";enabled:!backend.busy;onClicked:backend.runLabProfile(labTarget.currentValue,labCapacity.currentValue,labFault.currentValue)}
-                                    GroupBox {title:root.labReport.status==="blocked_capacity"?"Blocage attendu : espace insuffisant (fictionnel)":"Résultat vérifié (fictionnel)";Layout.fillWidth:true;visible:!!root.labReport.lab_only
+                                    Label{text:qsTranslate("WapitituneUI", "Ces volumes réduits ne représentent ni les capacités ni les protocoles d’appareils Apple réels.");Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:0.8}
+                                    Button {text:qsTranslate("WapitituneUI", "Exécuter le scénario de transfert");enabled:!backend.busy;onClicked:backend.runLabProfile(labTarget.currentValue,labCapacity.currentValue,labFault.currentValue)}
+                                    GroupBox {title:root.labReport.status==="blocked_capacity"?qsTranslate("WapitituneUI", "Blocage attendu : espace insuffisant (fictionnel)"):qsTranslate("WapitituneUI", "Résultat vérifié (fictionnel)");Layout.fillWidth:true;visible:!!root.labReport.lab_only
                                         ColumnLayout {anchors.fill:parent;spacing:8
-                                            Label{text:"Profil LAB : "+(root.labReport.simulated_device||"")}
-                                            Label{text:root.labReport.verified_tracks+" pistes vérifiées · "+root.labReport.new_unique_tracks+" nouvelles copies"}
-                                            Label{text:"Besoin : "+(root.labReport.bytes_required||0)+" octets · libres au départ : "+(root.labReport.free_before||0)}
-                                            Label{visible:root.labReport.status==="blocked_capacity";text:"Aucun nouveau transfert tenté, aucune révision supplémentaire. Liste existante conservée.";Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
-                                            Label{visible:root.labReport.status!=="blocked_capacity";text:(root.labReport.playlist_members||[]).length+" entrées · ordre et répétitions conservés"}
-                                            Label{visible:root.labReport.status!=="blocked_capacity";text:"Reprise : "+(root.labReport.resumed==="AlreadyCommitted"?"transaction déjà validée, aucune duplication":root.labReport.resumed==="Committed"?"transaction reprise et validée":"non requise")}
-                                            Label{text:"Révision au point de contrôle : "+root.labReport.revision_while_interrupted+" → "+root.labReport.final_revision}
-                                            Label{text:"Liste indépendante conservée : "+(root.labReport.unrelated_playlist_preserved?"oui":"non")}
+                                            Label{text:qsTranslate("WapitituneUI", "Profil LAB : ")+(root.labReport.simulated_device||"")}
+                                            Label{text:root.labReport.verified_tracks+qsTranslate("WapitituneUI", " pistes vérifiées · ")+root.labReport.new_unique_tracks+qsTranslate("WapitituneUI", " nouvelles copies")}
+                                            Label{text:qsTranslate("WapitituneUI", "Besoin : ")+(root.labReport.bytes_required||0)+qsTranslate("WapitituneUI", " octets · libres au départ : ")+(root.labReport.free_before||0)}
+                                            Label{visible:root.labReport.status==="blocked_capacity";text:qsTranslate("WapitituneUI", "Aucun nouveau transfert tenté, aucune révision supplémentaire. Liste existante conservée.");Layout.fillWidth:true;wrapMode:Text.WordWrap;font.bold:true}
+                                            Label{visible:root.labReport.status!=="blocked_capacity";text:(root.labReport.playlist_members||[]).length+qsTranslate("WapitituneUI", " entrées · ordre et répétitions conservés")}
+                                            Label{visible:root.labReport.status!=="blocked_capacity";text:qsTranslate("WapitituneUI", "Reprise : ")+(root.labReport.resumed==="AlreadyCommitted"?qsTranslate("WapitituneUI", "transaction déjà validée, aucune duplication"):root.labReport.resumed==="Committed"?qsTranslate("WapitituneUI", "transaction reprise et validée"):qsTranslate("WapitituneUI", "non requise"))}
+                                            Label{text:qsTranslate("WapitituneUI", "Révision au point de contrôle : ")+root.labReport.revision_while_interrupted+" → "+root.labReport.final_revision}
+                                            Label{text:qsTranslate("WapitituneUI", "Liste indépendante conservée : ")+(root.labReport.unrelated_playlist_preserved?"oui":"non")}
                                             ProgressBar {Layout.fillWidth:true;from:0;to:root.labReport.capacity||1;value:root.labReport.used||0}
-                                            Label{text:root.labReport.used+" / "+root.labReport.capacity+" octets fictifs"}
+                                            Label{text:root.labReport.used+" / "+root.labReport.capacity+qsTranslate("WapitituneUI", " octets fictifs")}
                                         }
                                     }
-                                    Label {text:"Le résultat ne valide pas les protocoles Apple.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                                    Label {text:qsTranslate("WapitituneUI", "Le résultat ne valide pas les protocoles Apple.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                                 }
                             }
                         }
                     }
                     RowLayout {
                         Layout.fillWidth:true
-                        Label {text:"Espace appareil : non disponible";color:root.palette.mid}
+                        Label {text:qsTranslate("WapitituneUI", "Espace appareil : non disponible");color:root.palette.mid}
                         Item {Layout.fillWidth:true}
-                        Button {text:"Synchroniser";enabled:false}
-                        Button {text:"Terminé";onClicked:root.openLibrary()}
+                        Button {text:qsTranslate("WapitituneUI", "Synchroniser");enabled:false}
+                        Button {text:qsTranslate("WapitituneUI", "Terminé");onClicked:root.openLibrary()}
                     }
                 }
             }
@@ -7961,15 +8021,15 @@ ApplicationWindow {
             anchors.fill:parent;anchors.margins:18;spacing:8
             RowLayout{Layout.fillWidth:true
                 ColumnLayout{Layout.fillWidth:true;spacing:2
-                    Label{text:"Aide IA";font.pixelSize:24;font.bold:true}
-                    Label{Layout.fillWidth:true;elide:Text.ElideRight;text:siwcPlaylist.authorized?(siwcModel.currentIndex>=0?siwcPlaylist.models[siwcModel.currentIndex].name:"ChatGPT · modèle en attente")+(siwcWeb.checked?" · Web":""):"ChatGPT · compte à connecter";color:root.palette.text;opacity:.68}
+                    Label{text:qsTranslate("WapitituneUI", "Aide IA");font.pixelSize:24;font.bold:true}
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;text:siwcPlaylist.authorized?(siwcModel.currentIndex>=0?siwcPlaylist.models[siwcModel.currentIndex].name:qsTranslate("WapitituneUI", "ChatGPT · modèle en attente"))+(siwcWeb.checked?qsTranslate("WapitituneUI", " · Web"):""):qsTranslate("WapitituneUI", "ChatGPT · compte à connecter");color:root.palette.text;opacity:.68}
                 }
-                Button{text:"Nouvelle discussion";enabled:!siwcPlaylist.engaged;onClicked:siwcPlaylist.reset()}
-                ToolButton{text:"⚙";Accessible.name:"Préférences Aide IA";onClicked:root.openAiPreferences()}
+                Button{text:qsTranslate("WapitituneUI", "Nouvelle discussion");enabled:!siwcPlaylist.engaged;onClicked:siwcPlaylist.reset()}
+                ToolButton{text:"⚙";Accessible.name:qsTranslate("WapitituneUI", "Préférences Aide IA");onClicked:root.openAiPreferences()}
             }
             Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.palette.mid;opacity:.35}
             // Keep the original mode ID for the guarded internal logic; normal chat always uses /playlist.
-            Button{visible:!siwcPlaylist.authorized;Layout.alignment:Qt.AlignHCenter;text:backend.aiOptIn?"Connecter mon compte ChatGPT":"Activer l’Aide IA";onClicked:root.openAiPreferences()}
+            Button{visible:!siwcPlaylist.authorized;Layout.alignment:Qt.AlignHCenter;text:backend.aiOptIn?qsTranslate("WapitituneUI", "Connecter mon compte ChatGPT"):qsTranslate("WapitituneUI", "Activer l’Aide IA");onClicked:root.openAiPreferences()}
             ListView{
                 id:chatMessages;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:80;clip:true;spacing:14
                 model:siwcPlaylist.conversation.concat(siwcPlaylist.pendingPrompt.length?[{role:"user",content:siwcPlaylist.pendingPrompt}]:[]).concat(siwcPlaylist.answerText.length?[{role:"assistant",content:siwcPlaylist.answerText}]:[])
@@ -7996,42 +8056,42 @@ ApplicationWindow {
                 }
                 Column{
                     anchors.centerIn:parent;width:Math.min(parent.width-32,490);spacing:10;visible:chatMessages.count===0
-                    Label{width:parent.width;text:"Que veux-tu écouter ?";font.pixelSize:26;font.bold:true;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap}
-                    Label{width:parent.width;text:"Parlons de musique, de tes goûts et de ta collection. Quand une idée te plaît, écris /playlist pour préparer une liste.";horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;color:root.palette.text;opacity:.72;font.pixelSize:14}
+                    Label{width:parent.width;text:qsTranslate("WapitituneUI", "Que veux-tu écouter ?");font.pixelSize:26;font.bold:true;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap}
+                    Label{width:parent.width;text:qsTranslate("WapitituneUI", "Parlons de musique, de tes goûts et de ta collection. Quand une idée te plaît, écris /playlist pour préparer une liste.");horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;color:root.palette.text;opacity:.72;font.pixelSize:14}
                 }
             }
             RowLayout{visible:siwcPlaylist.sources.length>0;Layout.fillWidth:true
-                Label{text:"Sources citées :";font.bold:true}
+                Label{text:qsTranslate("WapitituneUI", "Sources citées :");font.bold:true}
                 ComboBox{id:sourcePicker;Layout.fillWidth:true;model:siwcPlaylist.sources;enabled:siwcPlaylist.sources.length>0}
-                Button{text:"Ouvrir la source";enabled:sourcePicker.currentIndex>=0;onClicked:Qt.openUrlExternally(siwcPlaylist.sources[sourcePicker.currentIndex])}
+                Button{text:qsTranslate("WapitituneUI", "Ouvrir la source");enabled:sourcePicker.currentIndex>=0;onClicked:Qt.openUrlExternally(siwcPlaylist.sources[sourcePicker.currentIndex])}
             }
-            Label{visible:siwcPlaylist.candidates;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.candidates?siwcPlaylist.catalogueReview.tracks.length+" candidats sur "+siwcPlaylist.catalogueReview.matched_count+" correspondances locales. "+(siwcPlaylist.catalogueReview.web_completed?"Sources citées, pas d’analyse audio. ":"Métadonnées seules : structure musicale non vérifiée. "):""}
+            Label{visible:siwcPlaylist.candidates;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.candidates?siwcPlaylist.catalogueReview.tracks.length+qsTranslate("WapitituneUI", " candidats sur ")+siwcPlaylist.catalogueReview.matched_count+qsTranslate("WapitituneUI", " correspondances locales. ")+(siwcPlaylist.catalogueReview.web_completed?qsTranslate("WapitituneUI", "Sources citées, pas d’analyse audio. "):qsTranslate("WapitituneUI", "Métadonnées seules : structure musicale non vérifiée. ")):""}
             ListView{visible:siwcPlaylist.candidates;Layout.fillWidth:true;Layout.preferredHeight:Math.min(140,Math.max(55,model.length*30));clip:true
                 model:siwcPlaylist.catalogueReview.tracks||[]
                 delegate:RowLayout{required property var modelData;width:ListView.view.width;height:30
                     Label{Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;text:modelData.title+" — "+modelData.artist}
-                    Button{visible:!!siwcPlaylist.sourceFor(modelData.id);text:"Source";onClicked:{const e=siwcPlaylist.sourceFor(modelData.id);if(e)Qt.openUrlExternally(e.url)} ToolTip.visible:hovered;ToolTip.text:siwcPlaylist.sourceFor(modelData.id)?siwcPlaylist.sourceFor(modelData.id).evidence:""}
+                    Button{visible:!!siwcPlaylist.sourceFor(modelData.id);text:qsTranslate("WapitituneUI", "Source");onClicked:{const e=siwcPlaylist.sourceFor(modelData.id);if(e)Qt.openUrlExternally(e.url)} ToolTip.visible:hovered;ToolTip.text:siwcPlaylist.sourceFor(modelData.id)?siwcPlaylist.sourceFor(modelData.id).evidence:""}
                 }
             }
-            CheckBox{id:siwcCatalogueConsent;visible:siwcPlaylist.candidates;text:"J’autorise l’envoi de ces métadonnées et de la discussion pour proposer une liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.candidates}
-            Button{id:siwcCatalogueSend;visible:siwcPlaylist.candidates;text:"Préparer la proposition";enabled:siwcCatalogueConsent.enabled&&siwcCatalogueConsent.checked&&!backend.busy;onClicked:{const r=JSON.parse(backend.siwcCatalogueSend(siwcCatalogueConsent.checked));siwcCatalogueConsent.checked=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Proposition en cours…"}}
+            CheckBox{id:siwcCatalogueConsent;visible:siwcPlaylist.candidates;text:qsTranslate("WapitituneUI", "J’autorise l’envoi de ces métadonnées et de la discussion pour proposer une liste.");enabled:siwcPlaylist.authorized&&siwcPlaylist.candidates}
+            Button{id:siwcCatalogueSend;visible:siwcPlaylist.candidates;text:qsTranslate("WapitituneUI", "Préparer la proposition");enabled:siwcCatalogueConsent.enabled&&siwcCatalogueConsent.checked&&!backend.busy;onClicked:{const r=JSON.parse(backend.siwcCatalogueSend(siwcCatalogueConsent.checked));siwcCatalogueConsent.checked=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Proposition en cours…"}}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.message}
             RowLayout{Layout.fillWidth:true;visible:siwcPlaylist.engaged&&!siwcPlaylist.loadingModels
-                Button{text:siwcPlaylist.candidates||siwcPlaylist.proposed?"Affiner":"Annuler";onClicked:{siwcPlaylist.clearProposal();siwcPlaylist.waiting=false;siwcPlaylist.discovering=false;siwcPlaylist.pendingPrompt="";siwcPlaylist.message="Demande ignorée."}}
+                Button{text:siwcPlaylist.candidates||siwcPlaylist.proposed?"Affiner":qsTranslate("WapitituneUI", "Annuler");onClicked:{siwcPlaylist.clearProposal();siwcPlaylist.waiting=false;siwcPlaylist.discovering=false;siwcPlaylist.pendingPrompt="";siwcPlaylist.message="Demande ignorée."}}
                 Item{Layout.fillWidth:true}
             }
             Rectangle{
                 Layout.fillWidth:true;implicitHeight:110;radius:15;color:root.palette.base;border.width:1;border.color:root.palette.mid
                 ColumnLayout{anchors.fill:parent;anchors.margins:9;spacing:3
                     ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true
-                        TextArea{id:siwcPrompt;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;placeholderText:"Écris un message…";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;selectByMouse:true;background:Rectangle{color:"transparent"}
+                        TextArea{id:siwcPrompt;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;placeholderText:qsTranslate("WapitituneUI", "Écris un message…");wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;selectByMouse:true;background:Rectangle{color:"transparent"}
                             Keys.onPressed:event=>{if((event.key===Qt.Key_Return||event.key===Qt.Key_Enter)&&(event.modifiers&Qt.ControlModifier)&&siwcSend.enabled){event.accepted=true;siwcSend.clicked()}}
                         }
                     }
                     RowLayout{Layout.fillWidth:true
-                        ToolButton{text:"/playlist";enabled:siwcPrompt.enabled;onClicked:{if(!siwcPrompt.text.trim().startsWith("/playlist"))siwcPrompt.text="/playlist "+siwcPrompt.text.trim();siwcPrompt.forceActiveFocus()}}
+                        ToolButton{text:qsTranslate("WapitituneUI", "/playlist");enabled:siwcPrompt.enabled;onClicked:{if(!siwcPrompt.text.trim().startsWith("/playlist"))siwcPrompt.text="/playlist "+siwcPrompt.text.trim();siwcPrompt.forceActiveFocus()}}
                         Item{Layout.fillWidth:true}
-                        Button{id:siwcSend;text:"Envoyer ↑";highlighted:true;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged&&siwcModel.currentIndex>=0&&siwcPrompt.text.trim().length>0&&siwcPrompt.text.length<=8192&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
+                        Button{id:siwcSend;text:qsTranslate("WapitituneUI", "Envoyer ↑");highlighted:true;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged&&siwcModel.currentIndex>=0&&siwcPrompt.text.trim().length>0&&siwcPrompt.text.length<=8192&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
                             siwcPlaylist.review=({});siwcPlaylist.answerText="";const prompt=siwcPrompt.text.trim();siwcPlaylist.pendingPrompt=prompt
                             const model=siwcPlaylist.models[siwcModel.currentIndex].slug
                             const r=JSON.parse(backend.siwcDiscover(prompt,model,JSON.stringify(siwcPlaylist.conversation),siwcWeb.checked,true))
@@ -8041,7 +8101,7 @@ ApplicationWindow {
                     }
                 }
             }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11;color:root.palette.text;opacity:.72;text:"Envoyer autorise la demande et jusqu’aux quatre derniers échanges affichés"+(siwcWeb.checked?", avec recherche Web.":".")+" Les demandes utilisent le forfait ChatGPT éligible. /playlist ne crée rien sans confirmation."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11;color:root.palette.text;opacity:.72;text:qsTranslate("WapitituneUI", "Envoyer autorise la demande et jusqu’aux quatre derniers échanges affichés")+(siwcWeb.checked?qsTranslate("WapitituneUI", ", avec recherche Web."):".")+qsTranslate("WapitituneUI", " Les demandes utilisent le forfait ChatGPT éligible. /playlist ne crée rien sans confirmation.")}
 
         }
     }
@@ -8057,28 +8117,28 @@ ApplicationWindow {
         onOpenedChanged:if(opened){root.refreshRemoteDrafts();selectedId="";inboxConfirm.checked=false;message=""}
         ColumnLayout{
             anchors.fill:parent;anchors.margins:18;spacing:8
-            RowLayout{Layout.fillWidth:true;Label{text:"Boîte de propositions";font.pixelSize:24;font.bold:true;Layout.fillWidth:true} Label{text:root.remoteLease.active?"● Distant actif":"Distant inactif";color:root.palette.mid} ToolButton{text:"⚙";Accessible.name:"Paramètres de l’Aide IA";onClicked:root.openAiPreferences()}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les propositions sont conservées sur cet ordinateur. Une approbation crée une nouvelle liste dans la bibliothèque; vous pouvez aussi les retirer."}
-            Label{visible:root.remoteDrafts.length===0;text:"Aucune proposition en attente.";font.bold:true}
+            RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Boîte de propositions");font.pixelSize:24;font.bold:true;Layout.fillWidth:true} Label{text:root.remoteLease.active?qsTranslate("WapitituneUI", "● Distant actif"):qsTranslate("WapitituneUI", "Distant inactif");color:root.palette.mid} ToolButton{text:"⚙";Accessible.name:qsTranslate("WapitituneUI", "Paramètres de l’Aide IA");onClicked:root.openAiPreferences()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les propositions sont conservées sur cet ordinateur. Une approbation crée une nouvelle liste dans la bibliothèque; vous pouvez aussi les retirer.")}
+            Label{visible:root.remoteDrafts.length===0;text:qsTranslate("WapitituneUI", "Aucune proposition en attente.");font.bold:true}
             RowLayout{Layout.fillWidth:true;Layout.fillHeight:true
                 ListView{Layout.preferredWidth:Math.min(260,Math.max(145,remoteInbox.width*.33));Layout.fillHeight:true;clip:true;model:root.remoteDrafts
                     delegate:ItemDelegate{required property var modelData;width:ListView.view.width;text:modelData.name+" · "+modelData.tracks.length;highlighted:remoteInbox.selectedId===modelData.id;onClicked:{remoteInbox.selectedId=modelData.id;inboxConfirm.checked=false;remoteInbox.message=""}}
                 }
                 ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true;text:remoteInbox.selected?remoteInbox.selected.name:"Choisissez une proposition"}
-                    Label{Layout.fillWidth:true;visible:remoteInbox.selected&&remoteInbox.selected.status!=="pending";wrapMode:Text.WordWrap;color:"#b07020";text:"Vérification nécessaire : cette liste a déjà été soumise. Vérifiez la bibliothèque avant de retirer la proposition."}
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true;text:remoteInbox.selected?remoteInbox.selected.name:qsTranslate("WapitituneUI", "Choisissez une proposition")}
+                    Label{Layout.fillWidth:true;visible:remoteInbox.selected&&remoteInbox.selected.status!=="pending";wrapMode:Text.WordWrap;color:"#b07020";text:qsTranslate("WapitituneUI", "Vérification nécessaire : cette liste a déjà été soumise. Vérifiez la bibliothèque avant de retirer la proposition.")}
                     ListView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:remoteInbox.selected?remoteInbox.selected.tracks:[]
                         delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:27;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
                     }
-                    CheckBox{id:inboxConfirm;Layout.fillWidth:true;text:"J’approuve la création de cette nouvelle liste.";enabled:!!remoteInbox.selected&&remoteInbox.selected.status==="pending"&&!backend.busy&&backend.nativeEditable}
+                    CheckBox{id:inboxConfirm;Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "J’approuve la création de cette nouvelle liste.");enabled:!!remoteInbox.selected&&remoteInbox.selected.status==="pending"&&!backend.busy&&backend.nativeEditable}
                     RowLayout{Layout.fillWidth:true
-                        Button{id:inboxApprove;text:"Approuver";highlighted:true;enabled:inboxConfirm.checked&&inboxConfirm.enabled;onClicked:{const r=JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,true));inboxConfirm.checked=false;remoteInbox.message=r.error||"Création demandée.";root.refreshRemoteDrafts()}}
-                        Button{id:inboxReject;text:"Retirer la proposition";enabled:!!remoteInbox.selected&&!backend.busy;onClicked:{const r=JSON.parse(backend.remoteQueueDiscard(remoteInbox.selectedId,true));remoteInbox.message=r.error||"Proposition retirée; bibliothèque intacte.";if(r.ok)remoteInbox.selectedId="";inboxConfirm.checked=false;root.refreshRemoteDrafts()}}
+                        Button{id:inboxApprove;text:qsTranslate("WapitituneUI", "Approuver");highlighted:true;enabled:inboxConfirm.checked&&inboxConfirm.enabled;onClicked:{const r=JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,true));inboxConfirm.checked=false;remoteInbox.message=r.error||"Création demandée.";root.refreshRemoteDrafts()}}
+                        Button{id:inboxReject;text:qsTranslate("WapitituneUI", "Retirer la proposition");enabled:!!remoteInbox.selected&&!backend.busy;onClicked:{const r=JSON.parse(backend.remoteQueueDiscard(remoteInbox.selectedId,true));remoteInbox.message=r.error||"Proposition retirée; bibliothèque intacte.";if(r.ok)remoteInbox.selectedId="";inboxConfirm.checked=false;root.refreshRemoteDrafts()}}
                     }
                 }
             }
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteInbox.message}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteInbox.close()}
+            Button{text:qsTranslate("WapitituneUI", "Fermer");Layout.alignment:Qt.AlignRight;onClicked:remoteInbox.close()}
         }
     }
 
@@ -8112,21 +8172,21 @@ ApplicationWindow {
         }}
         ColumnLayout{
             anchors.fill:parent;anchors.margins:18;spacing:8
-            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Votre demande musicale":"Aide IA désactivée"}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
-            Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
-            Button{visible:backend.aiOptIn;text:"Compte ChatGPT…";onClicked:{aiHelpDialog.close();siwcAccount.open()}}
-            Button{visible:backend.aiOptIn;text:"Demande via mon compte ChatGPT…";onClicked:{const status=JSON.parse(backend.siwcPoll());aiHelpDialog.close();if(status.account&&status.account.plan)siwcPlaylist.open();else siwcAccount.open()}}
+            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?qsTranslate("WapitituneUI", "Votre demande musicale"):qsTranslate("WapitituneUI", "Aide IA désactivée")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?qsTranslate("WapitituneUI", "Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT."):qsTranslate("WapitituneUI", "Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes.")}
+            Button{visible:!backend.aiOptIn;text:qsTranslate("WapitituneUI", "Ouvrir les préférences Aide IA…");onClicked:aiHelpDialog.openPreferences()}
+            Button{visible:backend.aiOptIn;text:qsTranslate("WapitituneUI", "Compte ChatGPT…");onClicked:{aiHelpDialog.close();siwcAccount.open()}}
+            Button{visible:backend.aiOptIn;text:qsTranslate("WapitituneUI", "Demande via mon compte ChatGPT…");onClicked:{const status=JSON.parse(backend.siwcPoll());aiHelpDialog.close();if(status.account&&status.account.plan)siwcPlaylist.open();else siwcAccount.open()}}
 
 
             ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
-                TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
+                TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:qsTranslate("WapitituneUI", "Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.");wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:qsTranslate("WapitituneUI", "Demande à l’assistant local")}
             }
-            CheckBox{id:aiCatalogMode;visible:backend.aiOptIn;enabled:backend.aiOptIn&&backend.catalog.length>0&&!aiHelpDialog.bridgeDirectory.length;text:"Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)";onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. Autorisez chaque demande en cliquant sur Envoyer.":"Mode sélection uniquement."}}
-            Label{visible:backend.aiOptIn;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:aiCatalogMode.checked?"Catalogue : titre, artiste, album, genre, durée, année, note, nombre d’écoutes et identifiant persistant si disponible. Aucun chemin ni audio.":"Sélection : "+aiHelpDialog.fixtureRows.length+" morceau(x), titre, artiste, album, genre, durée et alias temporaire. Aucun chemin ni audio."}
+            CheckBox{id:aiCatalogMode;visible:backend.aiOptIn;enabled:backend.aiOptIn&&backend.catalog.length>0&&!aiHelpDialog.bridgeDirectory.length;text:qsTranslate("WapitituneUI", "Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)");onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. Autorisez chaque demande en cliquant sur Envoyer.":"Mode sélection uniquement."}}
+            Label{visible:backend.aiOptIn;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:aiCatalogMode.checked?qsTranslate("WapitituneUI", "Catalogue : titre, artiste, album, genre, durée, année, note, nombre d’écoutes et identifiant persistant si disponible. Aucun chemin ni audio."):qsTranslate("WapitituneUI", "Sélection : ")+aiHelpDialog.fixtureRows.length+qsTranslate("WapitituneUI", " morceau(x), titre, artiste, album, genre, durée et alias temporaire. Aucun chemin ni audio.")}
             RowLayout{
                 Layout.fillWidth:true;visible:backend.aiOptIn
-                Button{id:aiSend;text:"Envoyer à l’assistant local (5 min)";highlighted:true
+                Button{id:aiSend;text:qsTranslate("WapitituneUI", "Envoyer à l’assistant local (5 min)");highlighted:true
                     enabled:backend.aiOptIn&&aiPrompt.text.trim().length>0&&aiPrompt.text.length<=8192&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy&&(aiCatalogMode.checked?backend.catalog.length>0:aiHelpDialog.fixtureRows.length>0&&aiHelpDialog.fixtureRows.length<=100)
                     onClicked:{
                         aiHelpDialog.clearSession()
@@ -8134,10 +8194,10 @@ ApplicationWindow {
                         if(result.error){aiHelpDialog.journal=result.error;return}
                         aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="En attente de l’assistant local. Demande préparée, aucune transmission vers Internet."
                     }}
-                Button{id:aiBridgeRevoke;text:"Révoquer";enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué."}}
+                Button{id:aiBridgeRevoke;text:qsTranslate("WapitituneUI", "Révoquer");enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué."}}
             }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;text:"Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:aiHelpDialog.review.tracks?"Proposition reçue : vérifiez la liste avant de la créer.":"Session privée autorisée · 5 minutes maximum. Demandez à votre assistant local de lire la demande Wapititune."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;text:qsTranslate("WapitituneUI", "Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux.")}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:aiHelpDialog.review.tracks?qsTranslate("WapitituneUI", "Proposition reçue : vérifiez la liste avant de la créer."):qsTranslate("WapitituneUI", "Session privée autorisée · 5 minutes maximum. Demandez à votre assistant local de lire la demande Wapititune.")}
             Timer{interval:220;repeat:true;running:aiHelpDialog.opened&&aiHelpDialog.bridgeDirectory.length>0
                 onTriggered:{
                     const result=JSON.parse(backend.aiBridgePoll())
@@ -8145,29 +8205,29 @@ ApplicationWindow {
                     if(result.proposal){aiInput.text=result.proposal;aiReview.clicked();aiConfirm.checked=false;aiHelpDialog.journal="Proposition reçue. Vérifiez le nom et l’ordre avant de confirmer."}
                 }
             }
-            CheckBox{visible:backend.aiOptIn;text:"Détails techniques / copier-coller manuel";checked:aiHelpDialog.expert;onToggled:aiHelpDialog.expert=checked}
+            CheckBox{visible:backend.aiOptIn;text:qsTranslate("WapitituneUI", "Détails techniques / copier-coller manuel");checked:aiHelpDialog.expert;onToggled:aiHelpDialog.expert=checked}
             RowLayout{
                 visible:aiHelpDialog.expert&&backend.aiOptIn;Layout.fillWidth:true
-                Button{id:aiPrepare;text:"Préparer la sélection (JSON)";enabled:backend.aiOptIn&&!aiCatalogMode.checked&&!backend.busy&&aiHelpDialog.fixtureRows.length>0&&aiHelpDialog.fixtureRows.length<=100&&!aiHelpDialog.bridgeDirectory.length;onClicked:{
+                Button{id:aiPrepare;text:qsTranslate("WapitituneUI", "Préparer la sélection (JSON)");enabled:backend.aiOptIn&&!aiCatalogMode.checked&&!backend.busy&&aiHelpDialog.fixtureRows.length>0&&aiHelpDialog.fixtureRows.length<=100&&!aiHelpDialog.bridgeDirectory.length;onClicked:{
                     aiHelpDialog.clearSession()
                     const v=JSON.parse(backend.aiHelpExport(JSON.stringify(aiHelpDialog.fixtureRows.map(r=>String(r.track_id)))))
                     if(v.error){aiHelpDialog.journal=v.error;return}
                     aiExport.text=JSON.stringify(v,null,2);aiHelpDialog.journal=v.tracks.length+" métadonnée(s) préparée(s), aucune transmission."
                 }}
-                Button{id:aiBridgeStart;text:"Autoriser le pont technique (5 min)";enabled:backend.aiOptIn&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
+                Button{id:aiBridgeStart;text:qsTranslate("WapitituneUI", "Autoriser le pont technique (5 min)");enabled:backend.aiOptIn&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
                     const result=JSON.parse(aiCatalogMode.checked?backend.aiBridgeStartCatalog(true):backend.aiBridgeStart())
                     if(result.error){aiHelpDialog.journal=result.error;return}
                     aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="Pont local autorisé. La création reste à confirmer ici."
                 }}
             }
-            Label{visible:aiHelpDialog.expert&&aiHelpDialog.bridgeDirectory.length>0;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;text:"Session privée : "+aiHelpDialog.bridgeDirectory}
+            Label{visible:aiHelpDialog.expert&&aiHelpDialog.bridgeDirectory.length>0;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;text:qsTranslate("WapitituneUI", "Session privée : ")+aiHelpDialog.bridgeDirectory}
             ScrollView{visible:aiHelpDialog.expert&&!aiCatalogMode.checked;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
-                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Sélection JSON. Identifiants temporaires ; aucun chemin."}
+                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:qsTranslate("WapitituneUI", "Sélection JSON. Identifiants temporaires ; aucun chemin.")}
             }
             ScrollView{visible:aiHelpDialog.expert;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
-                TextArea{id:aiInput;enabled:backend.aiOptIn&&(aiExport.text.length>0||aiHelpDialog.bridgeDirectory.length>0);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Proposition JSON (session, name, tracks)";onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
+                TextArea{id:aiInput;enabled:backend.aiOptIn&&(aiExport.text.length>0||aiHelpDialog.bridgeDirectory.length>0);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:qsTranslate("WapitituneUI", "Proposition JSON (session, name, tracks)");onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
             }
-            Button{id:aiReview;visible:aiHelpDialog.expert;text:"Vérifier la proposition JSON";enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
+            Button{id:aiReview;visible:aiHelpDialog.expert;text:qsTranslate("WapitituneUI", "Vérifier la proposition JSON");enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
                 aiConfirm.checked=false
                 const v=JSON.parse(backend.aiHelpReview(aiInput.text))
                 aiHelpDialog.review=v.error?({}):v
@@ -8177,12 +8237,12 @@ ApplicationWindow {
                 TextArea{id:aiOrder;readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap;text:aiHelpDialog.review.tracks?aiHelpDialog.review.name+"\n"+aiHelpDialog.review.tracks.map((r,i)=>(i+1)+". "+r.title+" — "+r.artist).join("\n"):""}
             }
             Item{Layout.fillHeight:true;visible:!aiHelpDialog.expert&&!aiHelpDialog.review.tracks}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.directReadonly&&!backend.nativeEditable;text:"ITL historique : consultation seulement. Créez une copie modifiable pour enregistrer une liste."}
-            CheckBox{id:aiConfirm;visible:!!aiHelpDialog.review.tracks;text:"J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement";enabled:backend.aiOptIn&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.directReadonly&&!backend.nativeEditable;text:qsTranslate("WapitituneUI", "ITL historique : consultation seulement. Créez une copie modifiable pour enregistrer une liste.")}
+            CheckBox{id:aiConfirm;visible:!!aiHelpDialog.review.tracks;text:qsTranslate("WapitituneUI", "J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement");enabled:backend.aiOptIn&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
             Label{Layout.fillWidth:true;textFormat:Text.PlainText;wrapMode:Text.WordWrap;text:aiHelpDialog.journal}
             RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{id:aiClose;text:"Fermer";onClicked:aiHelpDialog.close()}
-                Button{id:aiCreate;visible:!!aiHelpDialog.review.tracks;text:"Créer la liste";highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
+                Button{id:aiClose;text:qsTranslate("WapitituneUI", "Fermer");onClicked:aiHelpDialog.close()}
+                Button{id:aiCreate;visible:!!aiHelpDialog.review.tracks;text:qsTranslate("WapitituneUI", "Créer la liste");highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
                     const accepted=backend.aiHelpApply(aiConfirm.checked)
                     aiHelpDialog.clearSession()
                     aiHelpDialog.journal=accepted?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
@@ -8209,8 +8269,8 @@ ApplicationWindow {
         RowLayout {
             id:footerContents;anchors.fill: parent; anchors.leftMargin:8;anchors.rightMargin:8;anchors.topMargin:6;anchors.bottomMargin:6;spacing:10
             BusyIndicator { running: backend.busy; visible: backend.busy; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
-            Label {Layout.fillWidth:true;text:backend.status;elide:Text.ElideRight;ToolTip.visible:statusHover.hovered;ToolTip.text:backend.status;HoverHandler{id:statusHover}}
-            Button {id:cancelScanButton; text: "Annuler"; visible: backend.busy; onClicked: backend.cancel() }
+            Label {Layout.fillWidth:true;text:root.displayStatus;elide:Text.ElideRight;ToolTip.visible:statusHover.hovered;ToolTip.text:root.displayStatus;HoverHandler{id:statusHover}}
+            Button {id:cancelScanButton; text: qsTranslate("WapitituneUI", "Annuler"); visible: backend.busy; onClicked: backend.cancel() }
         }
     }
 }

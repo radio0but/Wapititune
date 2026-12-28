@@ -150,28 +150,28 @@ ColumnLayout {
     }
     Timer{interval:100;running:controller.busy;repeat:true;onTriggered:controller.poll()}
     Timer{id:searchDebounce;interval:160;onTriggered:page.reloadTracks()}
-    FolderDialog{id:folderPicker;title:page.exportOnly?"Choisir un dossier local pour l’export":"Choisir le dossier Musique monté";onAccepted:page.selectDestination(selectedFolder.toString())}
-    Label{text:"Android · Musicolet";font.bold:true;font.pixelSize:22}
-    Label{text:"Sélectionnez les morceaux et listes, puis choisissez comment les transférer. Le mode synchronisation exige un dossier Linux monté prenant en charge la publication atomique; il ne gère que « Wapititune Sync ».";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-    RadioButton{text:"Synchroniser un dossier Linux monté (géré)";checked:!page.exportOnly;enabled:!controller.busy
+    FolderDialog{id:folderPicker;title:page.exportOnly?qsTranslate("WapitituneUI", "Choisir un dossier local pour l’export"):qsTranslate("WapitituneUI", "Choisir le dossier Musique monté");onAccepted:page.selectDestination(selectedFolder.toString())}
+    Label{text:qsTranslate("WapitituneUI", "Android · Musicolet");font.bold:true;font.pixelSize:22}
+    Label{text:qsTranslate("WapitituneUI", "Sélectionnez les morceaux et listes, puis choisissez comment les transférer. Le mode synchronisation exige un dossier Linux monté prenant en charge la publication atomique; il ne gère que « Wapititune Sync ».");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+    RadioButton{text:qsTranslate("WapitituneUI", "Synchroniser un dossier Linux monté (géré)");checked:!page.exportOnly;enabled:!controller.busy
         onClicked:{if(page.exportOnly){page.exportOnly=false;page.destination="";page.destinationError="";page.change()}}}
-    RadioButton{id:portableChoice;text:"Exporter localement (MTP / FAT / exFAT)";checked:page.exportOnly;enabled:!controller.busy
+    RadioButton{id:portableChoice;text:qsTranslate("WapitituneUI", "Exporter localement (MTP / FAT / exFAT)");checked:page.exportOnly;enabled:!controller.busy
         onClicked:{if(!page.exportOnly){page.exportOnly=true;page.destination="";page.destinationError="";page.change()}}}
-    Label{visible:page.exportOnly;text:"Choisissez un dossier de l’ordinateur distinct de la bibliothèque. Un nouveau dossier d’export sera créé, sans lire ni modifier le téléphone ou une ancienne synchronisation.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+    Label{visible:page.exportOnly;text:qsTranslate("WapitituneUI", "Choisissez un dossier de l’ordinateur distinct de la bibliothèque. Un nouveau dossier d’export sera créé, sans lire ni modifier le téléphone ou une ancienne synchronisation.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
     RowLayout{
         Layout.fillWidth:true
-        Button{text:page.exportOnly?"Choisir le dossier local…":"Choisir le dossier…";enabled:!controller.busy;onClicked:folderPicker.open()}
-        TextField{Layout.fillWidth:true;readOnly:true;text:page.destination;placeholderText:"Dossier cible non sélectionné"}
+        Button{text:page.exportOnly?qsTranslate("WapitituneUI", "Choisir le dossier local…"):qsTranslate("WapitituneUI", "Choisir le dossier…");enabled:!controller.busy;onClicked:folderPicker.open()}
+        TextField{Layout.fillWidth:true;readOnly:true;text:page.destination;placeholderText:qsTranslate("WapitituneUI", "Dossier cible non sélectionné")}
     }
     Label{visible:page.destinationError.length>0;text:page.destinationError;wrapMode:Text.WordWrap;Layout.fillWidth:true;color:"#b24040"}
-    CheckBox{text:"Toute la bibliothèque musicale";enabled:!controller.busy;checked:page.allTracks;onToggled:{page.allTracks=checked;page.selectedTracks={};page.excludedTracks={};page.change()}}
+    CheckBox{text:qsTranslate("WapitituneUI", "Toute la bibliothèque musicale");enabled:!controller.busy;checked:page.allTracks;onToggled:{page.allTracks=checked;page.selectedTracks={};page.excludedTracks={};page.change()}}
     RowLayout{
         Layout.fillWidth:true
         GroupBox{
-            title:"Morceaux";Layout.fillWidth:true;Layout.preferredHeight:320
+            title:qsTranslate("WapitituneUI", "Morceaux");Layout.fillWidth:true;Layout.preferredHeight:320
             ColumnLayout{
                 anchors.fill:parent
-                TextField{id:search;Layout.fillWidth:true;placeholderText:"Rechercher un titre ou artiste…";onTextChanged:searchDebounce.restart()}
+                TextField{id:search;Layout.fillWidth:true;placeholderText:qsTranslate("WapitituneUI", "Rechercher un titre ou artiste…");onTextChanged:searchDebounce.restart()}
                 ListView{
                     id:songSelection
                     Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:Number(page.trackPage.count||0)
@@ -193,11 +193,11 @@ ColumnLayout {
                     }
                     ScrollBar.vertical:ScrollBar{}
                 }
-                Label{Layout.fillWidth:true;text:(page.trackPage.count||0)+" résultat(s)"}
+                Label{Layout.fillWidth:true;text:(page.trackPage.count||0)+qsTranslate("WapitituneUI", " résultat(s)")}
             }
         }
         GroupBox{
-            title:"Listes de lecture";Layout.fillWidth:true;Layout.preferredHeight:320
+            title:qsTranslate("WapitituneUI", "Listes de lecture");Layout.fillWidth:true;Layout.preferredHeight:320
             ListView{
                 id:playlistSelection
                 anchors.fill:parent;clip:true;model:page.lists
@@ -213,43 +213,43 @@ ColumnLayout {
     }
     RowLayout{
         Layout.fillWidth:true
-        Button{id:previewButton;text:"Calculer l’aperçu";enabled:!controller.busy&&page.destination.length>0&&page.catalogPath.length>0
+        Button{id:previewButton;text:qsTranslate("WapitituneUI", "Calculer l’aperçu");enabled:!controller.busy&&page.destination.length>0&&page.catalogPath.length>0
             onClicked:{
                 const s=JSON.stringify({all_tracks:page.allTracks,tracks:Object.keys(page.selectedTracks),excluded_tracks:Object.keys(page.excludedTracks),playlists:Object.keys(page.selectedLists)})
                 if(page.exportOnly)controller.preparePortableExport(page.destination,s)
                 else controller.preparePreview(page.destination,s)
             }}
-        Button{id:cancelButton;text:"Annuler";enabled:controller.busy;onClicked:controller.cancel()}
-        Button{text:"Actualiser la bibliothèque";enabled:!controller.busy&&page.catalogPath.length>0;onClicked:{page.loadedPath="";page.refreshCatalog()}}
+        Button{id:cancelButton;text:qsTranslate("WapitituneUI", "Annuler");enabled:controller.busy;onClicked:controller.cancel()}
+        Button{text:qsTranslate("WapitituneUI", "Actualiser la bibliothèque");enabled:!controller.busy&&page.catalogPath.length>0;onClicked:{page.loadedPath="";page.refreshCatalog()}}
     }
     BusyIndicator{running:controller.busy;visible:running}
-    Label{text:controller.status;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+    Label{text:qsTranslate("WapitituneStatus",controller.status);Layout.fillWidth:true;wrapMode:Text.WordWrap}
     GroupBox{
-        title:page.preview.export_only?(page.preview.applied?"Export local prêt à copier":"Aperçu de l’export local"):page.preview.applied?"Synchronisation terminée":"Aperçu à confirmer"
+        title:page.preview.export_only?(page.preview.applied?qsTranslate("WapitituneUI", "Export local prêt à copier"):qsTranslate("WapitituneUI", "Aperçu de l’export local")):page.preview.applied?qsTranslate("WapitituneUI", "Synchronisation terminée"):qsTranslate("WapitituneUI", "Aperçu à confirmer")
         visible:!!page.preview.token;Layout.fillWidth:true
         ColumnLayout{
             anchors.fill:parent
-            Label{text:page.preview.tracks+" morceaux · "+page.preview.playlists+" listes M3U8"}
-            Label{text:page.preview.adds+" ajouts · "+page.preview.updates+" modifications · "+page.preview.removes+" retraits gérés · "+page.preview.unchanged+" inchangés"}
-            Label{text:"Taille de la sélection : "+(Number(page.preview.total_bytes||0)/1048576).toFixed(1)+" Mio";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{visible:!!page.preview.export_only;text:"Nouveau dossier d’export";font.bold:true}
+            Label{text:page.preview.tracks+qsTranslate("WapitituneUI", " morceaux · ")+page.preview.playlists+qsTranslate("WapitituneUI", " listes M3U8")}
+            Label{text:page.preview.adds+qsTranslate("WapitituneUI", " ajouts · ")+page.preview.updates+qsTranslate("WapitituneUI", " modifications · ")+page.preview.removes+qsTranslate("WapitituneUI", " retraits gérés · ")+page.preview.unchanged+qsTranslate("WapitituneUI", " inchangés")}
+            Label{text:qsTranslate("WapitituneUI", "Taille de la sélection : ")+(Number(page.preview.total_bytes||0)/1048576).toFixed(1)+qsTranslate("WapitituneUI", " Mio");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!page.preview.export_only;text:qsTranslate("WapitituneUI", "Nouveau dossier d’export");font.bold:true}
             TextField{visible:!!page.preview.export_only;text:page.preview.export_directory||"";readOnly:true;selectByMouse:true;Layout.fillWidth:true}
-            Label{visible:(page.preview.fat32_oversized_files||0)>0;text:page.preview.fat32_oversized_files+" fichier(s) dépassent la limite de 4 Gio par fichier de FAT32. Ne les copiez pas sur un volume FAT32.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            Label{visible:!!page.preview.export_only&&!!page.preview.applied;text:"Ouvrez le dossier local dans Dolphin, puis copiez le dossier d’export complet vers Musique sur le téléphone. S’il existe déjà, annulez toute demande de fusion/remplacement. Importez les fichiers M3U8 dans Musicolet. SHA256SUMS permet de contrôler l’intégrité. Aucun ancien dossier n’a été supprimé et aucun transfert n’a été lancé par Wapititune.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Label{visible:(page.preview.fat32_oversized_files||0)>0;text:page.preview.fat32_oversized_files+qsTranslate("WapitituneUI", " fichier(s) dépassent la limite de 4 Gio par fichier de FAT32. Ne les copiez pas sur un volume FAT32.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            Label{visible:!!page.preview.export_only&&!!page.preview.applied;text:qsTranslate("WapitituneUI", "Ouvrez le dossier local dans Dolphin, puis copiez le dossier d’export complet vers Musique sur le téléphone. S’il existe déjà, annulez toute demande de fusion/remplacement. Importez les fichiers M3U8 dans Musicolet. SHA256SUMS permet de contrôler l’intégrité. Aucun ancien dossier n’a été supprimé et aucun transfert n’a été lancé par Wapititune.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
 
             ListView{
                 clip:true;Layout.fillWidth:true;Layout.preferredHeight:120;model:page.preview.changes||[]
-                delegate:Label{required property var modelData;width:ListView.view.width;elide:Text.ElideRight;text:({add:"Ajouter",update:"Modifier",remove:"Retirer"}[modelData.operation]||modelData.operation)+" · "+modelData.path}
+                delegate:Label{required property var modelData;width:ListView.view.width;elide:Text.ElideRight;text:({add:"Ajouter",update:"Modifier",remove:qsTranslate("WapitituneUI", "Retirer")}[modelData.operation]||modelData.operation)+" · "+modelData.path}
                 ScrollBar.vertical:ScrollBar{}
             }
-            Label{visible:(page.preview.change_count||0)>150;text:"150 premières modifications affichées sur "+page.preview.change_count}
-            Button{id:applyButton;text:page.preview.export_only?"Créer l’export…":"Appliquer…";visible:!page.preview.applied;enabled:!controller.busy&&!!page.preview.token;onClicked:confirmSync.open()}
+            Label{visible:(page.preview.change_count||0)>150;text:qsTranslate("WapitituneUI", "150 premières modifications affichées sur ")+page.preview.change_count}
+            Button{id:applyButton;text:page.preview.export_only?qsTranslate("WapitituneUI", "Créer l’export…"):qsTranslate("WapitituneUI", "Appliquer…");visible:!page.preview.applied;enabled:!controller.busy&&!!page.preview.token;onClicked:confirmSync.open()}
         }
     }
     Dialog{
-        id:confirmSync;title:page.preview.export_only?"Confirmer l’export portable":"Confirmer la synchronisation Android";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
+        id:confirmSync;title:page.preview.export_only?qsTranslate("WapitituneUI", "Confirmer l’export portable"):qsTranslate("WapitituneUI", "Confirmer la synchronisation Android");modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
         onAccepted:controller.applyPreview(page.preview.token)
-        contentItem:Label{width:390;wrapMode:Text.WordWrap;text:page.preview.export_only?("Créer un nouveau dossier local avec "+(page.preview.tracks||0)+" morceaux, les listes et les empreintes vérifiées ? Aucun appareil, ancien dossier ou fichier existant ne sera modifié. La copie vers le téléphone reste manuelle."):("Écrire "+(page.preview.tracks||0)+" morceaux dans « Wapititune Sync » et retirer les "+(page.preview.removes||0)+" fichiers gérés désélectionnés ? La copie temporaire nécessite de l’espace supplémentaire. Aucun autre fichier ne sera effacé.")}
+        contentItem:Label{width:390;wrapMode:Text.WordWrap;text:page.preview.export_only?("Créer un nouveau dossier local avec "+(page.preview.tracks||0)+qsTranslate("WapitituneUI", " morceaux, les listes et les empreintes vérifiées ? Aucun appareil, ancien dossier ou fichier existant ne sera modifié. La copie vers le téléphone reste manuelle.")):("Écrire "+(page.preview.tracks||0)+qsTranslate("WapitituneUI", " morceaux dans « Wapititune Sync » et retirer les ")+(page.preview.removes||0)+qsTranslate("WapitituneUI", " fichiers gérés désélectionnés ? La copie temporaire nécessite de l’espace supplémentaire. Aucun autre fichier ne sera effacé."))}
     }
-    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:"Adaptateur local expérimental. Android physique, transferts MTP automatiques et import Musicolet non validés. L’export local est une alternative manuelle, pas une synchronisation du téléphone. Les listes utilisent des chemins relatifs."}
+    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;color:palette.mid;text:qsTranslate("WapitituneUI", "Adaptateur local expérimental. Android physique, transferts MTP automatiques et import Musicolet non validés. L’export local est une alternative manuelle, pas une synchronisation du téléphone. Les listes utilisent des chemins relatifs.")}
 }

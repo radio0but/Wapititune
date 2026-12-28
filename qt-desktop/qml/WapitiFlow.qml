@@ -69,9 +69,9 @@ FocusScope {
             anchors.fill:parent;spacing:0
             RowLayout {
                 Layout.fillWidth:true;Layout.leftMargin:16;Layout.rightMargin:16;Layout.topMargin:10
-                Label{text:"WapitiFlow";color:"#dfe9ef";font.pixelSize:17;font.weight:Font.DemiBold;font.letterSpacing:0.6}
+                Label{text:qsTranslate("WapitituneUI", "WapitiFlow");color:"#dfe9ef";font.pixelSize:17;font.weight:Font.DemiBold;font.letterSpacing:0.6}
                 Item{Layout.fillWidth:true}
-                Label{text:flow.albumCount+" albums";color:"#a5b5c4";font.pixelSize:12}
+                Label{text:flow.albumCount+qsTranslate("WapitituneUI", " albums");color:"#a5b5c4";font.pixelSize:12}
             }
             Item {
                 id:stage
@@ -155,7 +155,7 @@ FocusScope {
                             angle:tile.PathView.cardTilt||0
                         }
                         Accessible.role:Accessible.Button
-                        Accessible.name:album?(album.name+" · "+(album.detail||"Artiste inconnu")):"Album en chargement"
+                        Accessible.name:album?(album.name+" · "+(album.detail||qsTranslate("WapitituneUI", "Artiste inconnu"))):qsTranslate("WapitituneUI", "Album en chargement")
                         Component.onCompleted:flow.instantiatedDelegates++
                         Component.onDestruction:flow.instantiatedDelegates--
                         onAlbumChanged:if(album&&flow.visible&&PathView.onPath)flow.requestThumbnail(album)
@@ -215,39 +215,39 @@ FocusScope {
                 }
                 Label{
                     anchors.centerIn:parent;visible:flow.albumCount===0
-                    text:"Aucun album à afficher";color:"#a5b5c4";font.pixelSize:15
+                    text:qsTranslate("WapitituneUI", "Aucun album à afficher");color:"#a5b5c4";font.pixelSize:15
                 }
             }
             ColumnLayout{
                 Layout.fillWidth:true;Layout.leftMargin:12;Layout.rightMargin:12;Layout.bottomMargin:10;spacing:3
                 Label{
                     Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter
-                    text:flow.selectedRow?(flow.selectedRow.name||"Album inconnu"):(flow.albumCount?"Chargement…":"")
+                    text:flow.selectedRow?(flow.selectedRow.name||qsTranslate("WapitituneUI", "Album inconnu")):(flow.albumCount?qsTranslate("WapitituneUI", "Chargement…"):"")
                     color:"#edf4f8";font.pixelSize:21;font.weight:Font.DemiBold;elide:Text.ElideRight
                 }
                 Label{
                     Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter
-                    text:flow.selectedRow?(flow.selectedRow.detail||"Artiste inconnu"):""
+                    text:flow.selectedRow?(flow.selectedRow.detail||qsTranslate("WapitituneUI", "Artiste inconnu")):""
                     color:"#adbfcd";font.pixelSize:13;elide:Text.ElideRight
                 }
                 RowLayout{
                     Layout.fillWidth:true
-                    ToolButton{id:prevCover;text:"‹";enabled:flow.selectedIndex>0;Accessible.name:"Album précédent";contentItem:Label{text:prevCover.text;color:prevCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(-1)}}
+                    ToolButton{id:prevCover;text:"‹";enabled:flow.selectedIndex>0;Accessible.name:qsTranslate("WapitituneUI", "Album précédent");contentItem:Label{text:prevCover.text;color:prevCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(-1)}}
                     Slider{
                         id:seek;Layout.fillWidth:true;from:0;to:Math.max(0,flow.albumCount-1)
                         enabled:flow.albumCount>1;stepSize:1;value:Math.max(0,flow.selectedIndex)
-                        Accessible.name:"Parcourir les albums";onMoved:flow.select(value,false)
+                        Accessible.name:qsTranslate("WapitituneUI", "Parcourir les albums");onMoved:flow.select(value,false)
                     }
-                    ToolButton{id:nextCover;text:"›";enabled:flow.selectedIndex+1<flow.albumCount;Accessible.name:"Album suivant";contentItem:Label{text:nextCover.text;color:nextCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(1)}}
+                    ToolButton{id:nextCover;text:"›";enabled:flow.selectedIndex+1<flow.albumCount;Accessible.name:qsTranslate("WapitituneUI", "Album suivant");contentItem:Label{text:nextCover.text;color:nextCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(1)}}
                     SpinBox{
                         from:1;to:Math.max(1,flow.albumCount);value:Math.max(1,flow.selectedIndex+1);editable:true
-                        enabled:flow.albumCount>0;Accessible.name:"Aller à l’album";onValueModified:flow.select(value-1,false)
+                        enabled:flow.albumCount>0;Accessible.name:qsTranslate("WapitituneUI", "Aller à l’album");onValueModified:flow.select(value-1,false)
                     }
                     Label{text:"/ "+flow.albumCount;color:"#adbfcd";font.pixelSize:12}
-                    Button{text:"Ouvrir";enabled:!!flow.selectedRow;onClicked:flow.activate(flow.selectedIndex)}
+                    Button{text:qsTranslate("WapitituneUI", "Ouvrir");enabled:!!flow.selectedRow;onClicked:flow.activate(flow.selectedIndex)}
                 }
                 Label{
-                    text:"Double-cliquez sur une pochette pour ouvrir l’album."
+                    text:qsTranslate("WapitituneUI", "Double-cliquez sur une pochette pour ouvrir l’album.")
                     color:"#8ba0b2";font.pixelSize:11;horizontalAlignment:Text.AlignHCenter;Layout.fillWidth:true
                 }
             }

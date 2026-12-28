@@ -21,6 +21,10 @@ pub mod qobject {
         type QUrl = cxx_qt_lib::QUrl;
         fn enable_window_alpha();
         fn set_wapititune_application_identity();
+        fn install_wapititune_translations();
+        fn ui_language_preference()->QString;
+        fn ui_languages_json()->QString;
+        fn save_ui_language_preference(language:&QString)->bool;
         fn refresh_native_shadow()->bool;
         fn load_qml_checked(engine:Pin<&mut QQmlApplicationEngine>,url:&QUrl)->bool;
         fn reveal_local_file(uri:&QString,directory:&QString)->bool;
@@ -42,6 +46,7 @@ pub mod qobject {
         #[qproperty(QString, status)]
         #[qproperty(QString, direct_open_failure, cxx_name="directOpenFailure")]
         #[qproperty(QString, heading)]
+        #[qproperty(bool, system_heading, cxx_name="systemHeading")]
         #[qproperty(QString, catalog)]
         #[qproperty(QString, bridge_report, cxx_name = "bridgeReport")]
         #[qproperty(QString, lab_report, cxx_name = "labReport")]
@@ -120,6 +125,15 @@ pub mod qobject {
         #[qproperty(QString, native_undo_review, cxx_name="nativeUndoReview")]
         #[qproperty(QString, native_undo_result, cxx_name="nativeUndoResult")]
         type LibraryController = super::Controller;
+        #[qinvokable]
+        #[cxx_name="uiLanguagePreference"]
+        fn ui_language_preference(&self)->QString;
+        #[qinvokable]
+        #[cxx_name="uiLanguages"]
+        fn ui_languages(&self)->QString;
+        #[qinvokable]
+        #[cxx_name="saveUiLanguagePreference"]
+        fn save_ui_language_preference(&self,language:QString)->bool;
         #[qinvokable]
         fn initialize(self: Pin<&mut Self>);
         #[qinvokable]
@@ -993,6 +1007,7 @@ pub struct Controller {
     status: QString,
     direct_open_failure: QString,
     heading: QString,
+    system_heading:bool,
     catalog: QString,
     bridge_report: QString,
     lab_report: QString,
@@ -1194,7 +1209,7 @@ impl qobject::LibraryController {
         self.as_mut().set_facet_rows(q("[]"));
         self.as_mut().set_rows(q("[]"));
         self.as_mut().set_playlists(q("[]"));
-        self.as_mut().set_heading(q("Tous les médias"));
+        self.as_mut().set_system_heading(true);self.as_mut().set_heading(q("Tous les médias"));
         self.as_mut()
             .set_status(q("Ouvrez un catalogue ou importez un dossier de musique."));
         self.as_mut()
@@ -1484,7 +1499,7 @@ impl qobject::LibraryController {
                 self.as_mut().set_experimental_itl(experimental);
                 self.as_mut().set_catalog(q(&path.to_string_lossy()));
                 self.as_mut().set_playlists(q(&lists.to_string()));
-                self.as_mut().set_heading(q("Tous les médias"));
+                self.as_mut().set_system_heading(true);self.as_mut().set_heading(q("Tous les médias"));
                 self.as_mut().request_playlist_summary();self.as_mut().refresh();
             }
             Err(e) => self.as_mut().set_status(q(&e)),
@@ -1608,7 +1623,7 @@ impl qobject::LibraryController {
         self.as_mut()
             .set_local_editable(editable);
         self.as_mut().set_selected_playlist(ordinal >= 0);self.as_mut().set_selected_ordinal(ordinal);
-        self.as_mut().set_heading(title.clone());
+        self.as_mut().set_system_heading(ordinal < 0);self.as_mut().set_heading(title.clone());
         self.as_mut().update_playlist_presentation();self.as_mut().request_playlist_summary();self.refresh();
     }
     pub fn select_artist(mut self:Pin<&mut Self>,artist:&QString,offset:i32){
@@ -1635,7 +1650,7 @@ impl qobject::LibraryController {
         r.facet_filter = if rockdock::media_categories::is_view_category(&name){Some(("media".into(),name.clone(),"".into()))}else if name=="recent"{Some(("media".into(),"music".into(),"".into()))}else{None};r.column_filter=Default::default();
         self.as_mut().set_sort_key(q("default"));self.as_mut().set_sort_descending(false);
         self.as_mut().set_media_category(kind.clone());
-        self.as_mut().set_heading(title.clone());
+        self.as_mut().set_system_heading(true);self.as_mut().set_heading(title.clone());
         self.as_mut().set_selected_playlist(false);self.as_mut().set_selected_ordinal(-1);
         self.as_mut().set_local_editable(false);
         self.as_mut().request_playlist_summary();self.refresh();
@@ -1658,7 +1673,7 @@ impl qobject::LibraryController {
         r.offset = 0;
         r.ordinal = None;
         self.as_mut().set_media_category(q("music"));
-        self.as_mut().set_heading(title.clone());
+        self.as_mut().set_system_heading(false);self.as_mut().set_heading(title.clone());
         self.as_mut().set_selected_playlist(false);self.as_mut().set_selected_ordinal(-1);self.as_mut().set_local_editable(false);
         self.as_mut().request_playlist_summary();self.refresh();
     }
@@ -1721,7 +1736,7 @@ impl qobject::LibraryController {
         let r=self.as_mut().rust_mut().get_mut();
         r.query=v.query;r.ordinal=v.ordinal;r.offset=v.offset;r.facet_filter=v.facet;r.column_filter=v.filters;
         self.as_mut().set_sort_key(q(&v.sort));self.as_mut().set_sort_descending(v.descending);
-        self.as_mut().set_media_category(q(&v.category));self.as_mut().set_heading(q(&v.heading));
+        self.as_mut().set_media_category(q(&v.category));let is_system=v.ordinal.is_none()&&self.rust().facet_filter.as_ref().is_none_or(|(kind,_,_)|kind=="media");self.as_mut().set_system_heading(is_system);self.as_mut().set_heading(q(&v.heading));
         self.as_mut().set_selected_playlist(v.ordinal.is_some());self.as_mut().set_selected_ordinal(v.ordinal.and_then(|n|i32::try_from(n).ok()).unwrap_or(-1));
         let editable=v.ordinal.zip(self.rust().path.as_ref()).is_some_and(|(n,path)|rockdock::catalog::playlist_editable(path,n).unwrap_or(false));
         self.as_mut().set_local_editable(editable);
@@ -3256,6 +3271,9 @@ impl qobject::LibraryController {
     pub fn display_local_path(&self,path:&QString)->QString{
         q(&local_path(path).to_string_lossy())
     }
+    pub fn ui_languages(&self)->QString{qobject::ui_languages_json()}
+    pub fn ui_language_preference(&self)->QString{qobject::ui_language_preference()}
+    pub fn save_ui_language_preference(&self,language:QString)->bool{qobject::save_ui_language_preference(&language)}
     pub fn native_window_shadow(&self)->bool{qobject::refresh_native_shadow()}
     pub fn startup_library_modifier(&self)->bool{qobject::startup_library_modifier_pressed()}
     pub fn dismiss_library_chooser(mut self:Pin<&mut Self>){
