@@ -4,6 +4,7 @@
 No upload, install, tag, or repository creation; generated files are staged
 outside the checkout. The public manifest is a draft until the exact source
 archive is published and the English UI, screenshots and runtime are validated.
+The download manifest is for our own distribution, not a Flathub submission.
 """
 import argparse, hashlib, json, pathlib, re, subprocess, tarfile, tomllib
 ROOT=pathlib.Path(__file__).resolve().parents[2]
@@ -43,7 +44,7 @@ for local in (True,False):
     else:
         source["url"]=f"https://github.com/radio0but/Wapititune/releases/download/v{version}/{name}"
     m["modules"][-1]["sources"][0]=source
-    out=dest/("io.github.radio0but.Wapititune.json" if local else "submission-draft.json")
+    out=dest/("io.github.radio0but.Wapititune.json" if local else "independent-download-manifest.json")
     out.write_text(json.dumps(m,indent=2)+"\n")
 aur=dest/"aur";aur.mkdir()
 recipe=git("show",f"{commit}:packaging/aur/PKGBUILD.in").decode()

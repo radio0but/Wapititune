@@ -1,9 +1,17 @@
 # Wapititune distribution / Distribution Wapititune
 
-Flathub is the preferred distribution channel. The package must be compiled in
-the matching KDE SDK (not a binary taken from the developer's host), with both
-Cargo lockfiles and SHA-256-pinned registry archives. The native packages remain
-separate follow-up work.
+Flatpak is the preferred cross-distribution package format. Wapititune is
+conceived by Marc-André Legault and developed with OpenAI AI assistance,
+including generated code, documentation, translations and packaging.
+The local build recipes here are for independent distribution, **not for
+a Flathub submission**: Flathub's current AI policy prohibits AI-assisted
+manifests and automated submissions or generated review interactions and
+requires disclosure and discretionary review of AI-generated upstream material.
+See https://docs.flathub.org/docs/for-app-authors/requirements#generative-ai-policy.
+An owner-authored, policy-compliant future submission is a separate matter.
+The package must be compiled in the matching KDE SDK (not a binary copied
+from the developer's host), with both Cargo lockfiles and SHA-256-pinned
+registry archives. Native packages remain separate follow-up work.
 
 ## Local preview — not a published release
 
@@ -20,12 +28,14 @@ Flatpak Builder uses pinned crates and an offline Cargo configuration. Regenerat
 `cargo-sources.json` with `python3 packaging/flatpak/generate-sources.py`
 after updating either lockfile.
 
-The public manifest is a draft pointing at the exact future GitHub release
-archive. Do not submit it to Flathub until the archive is reachable and its
-hash matches, all Flathub checks pass, the English and French UI is complete,
-and representative screenshots of synthetic, rights-cleared content are
-published at immutable URLs. The application is independent of Apple;
-Apple-device synchronization is not available yet.
+The independent download manifest points at the exact future GitHub release
+archive. It is not a Flathub submission artifact. A publicly distributed
+Flatpak repository must be signed by its maintainer and hosted on a reliable
+HTTPS endpoint, with a matching .flatpakrepo/.flatpakref and public key;
+do not distribute an unsigned test repository. Verify the archive and
+hash, review English and French UI, and include representative screenshots
+using synthetic, rights-cleared content. The application is independent
+of Apple; Apple-device synchronization is not available yet.
 
 ## Sandbox scope
 
@@ -53,6 +63,6 @@ review in both languages before a Flathub submission.
 
 After the Flatpak is proven, prepare AUR PKGBUILD and .SRCINFO from the same
 source archive and hash, then distribution-native Debian/Ubuntu, Fedora/openSUSE
-and portable packages. AUR and Flathub submissions require maintainer accounts
-and their own approvals. No unsigned package should pretend to belong to a
-distribution's official repository.
+and portable packages. AUR requires a maintainer account, review of the package and its own submission
+process. No unsigned package should pretend to belong to a distribution's
+official repository. No AI-assisted Flathub manifest or PR will be submitted.
