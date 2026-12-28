@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Actual offscreen opt-in AI helper; synthetic local data only, no network."""
-import hashlib,json,os,plistlib,subprocess,tempfile
+import hashlib,json,os,plistlib,subprocess,tempfile,shutil
 from pathlib import Path
 from smoke import ROOT,BIN,fixture
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -22,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     marker=owned.with_name(".owned.itl.wapititune-edit-owner.json");marker_before=sha(marker)
     (d/"runtime").mkdir(mode=0o700);(d/"cache").mkdir(mode=0o700)
     env=os.environ|{"HOME":str(d),"XDG_CONFIG_HOME":str(d/"config"),"XDG_CACHE_HOME":str(d/"cache"),"XDG_RUNTIME_DIR":str(d/"runtime"),"QT_QPA_PLATFORM":"offscreen","QT_QUICK_BACKEND":"software","QT_QUICK_CONTROLS_STYLE":"Fusion","ROCKDOCK_QT_CAPTURE_MODE":"siwc-browser","ROCKDOCK_QT_CAPTURE":str(d/"capture.png"),"ROCKDOCK_QT_TEST_APPEND":str(target)}
+    preview=os.environ.get("WAPITITUNE_CENTRAL_AI_CAPTURE")
+    if preview: env["ROCKDOCK_QT_FOLDER_CHOICE"]=json.dumps({"preview":True})
     result=subprocess.run([str(BIN),str(owned)],env=env,capture_output=True,text=True,timeout=45)
     assert result.returncode==0,(result.returncode,result.stderr)
     assert "SIWC_BROWSER_LOCAL_ONLY_PASS" in result.stderr
@@ -31,4 +33,7 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     profiles=config/"siwc/profiles.json";data=json.loads(profiles.read_text());assert data["registrations"]==[] and data["host"].startswith("urn:uuid:")
     assert profiles.stat().st_mode&0o777==0o600 and profiles.parent.stat().st_mode&0o777==0o700
     assert not any("token" in p.name for p in profiles.parent.iterdir())
+    if preview:
+        assert (d/"capture.png").is_file()
+        shutil.copyfile(d/"capture.png",preview)
     print("Actual Qt SIWC consent, real loopback startup, cancel and opt-out; no browser launched, account/ITL/media unchanged PASS")

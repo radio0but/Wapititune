@@ -446,7 +446,7 @@ ApplicationWindow {
         target:backend
         function onCatalogChanged(){
             root.columnBrowser=false;root.columnFilters={};root.selectedSyncPlaylists={};root.selectedSyncFacets={};root.syncDirty=true
-            root.resetPlayback();root.navBack=[];root.navForward=[];root.collapsedPlaylistFolders={};root.centralView="library";root.currentPlaylistFolder=""
+            root.resetPlayback();root.navBack=[];root.navForward=[];root.collapsedPlaylistFolders={};root.centralView="library";root.currentPlaylistFolder="";siwcPlaylist.reset()
         }
     }
     property bool locationReviewAfterOpen:false
@@ -718,6 +718,12 @@ ApplicationWindow {
     function trackAlbumGroup(row){return row&&row.track_id?JSON.stringify([row.album_artist||row.artist||"",row.album||""]):""}
     function groupStarts(index,row){if(index===0)return true;const prev=root.continuousTracks?root.virtualRow(index-1):root.trackRows[index-1];return !prev||root.trackAlbumGroup(prev)!==root.trackAlbumGroup(row)}
     property string centralView:"library"
+    function openCentralPane(key){
+        if(root.centralView!==key||root.deviceView)rememberNavigation()
+        root.deviceView=false;root.centralView=key
+        searchBox.text="";debounce.stop()
+    }
+    function openAiPreferences(){preferences.requestedTab=4;preferences.open()}
     onCentralViewChanged:if(centralView!=="visual"&&wapitiVisual&&wapitiVisual.visible)wapitiVisual.hide()
     readonly property bool libraryContentActive:centralView==="library"&&!root.deviceView
     property string currentPlaylistFolder:""
@@ -3610,8 +3616,20 @@ ApplicationWindow {
             else if(phase===1&&siwcAccount.opened){if(!JSON.parse(backend.siwcStart(-1,false,false)).error||!siwcContinue.enabled){fail("explicit gate");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
             else if(phase===2){backend.siwcCancel();siwcAccount.refresh();if(siwcAccount.accountState.pending||siwcAccount.accountState.has_session||siwcAccount.accountState.account.connected){fail("cancel gate");return}phase=3}
             else if(phase===3){siwcPlan.checked=true;siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("plan scope gate");return}backend.siwcCancel();siwcAccount.close();phase=4}
-            else if(phase===4){if(!JSON.parse(backend.siwcLoadModels(true)).error||!JSON.parse(backend.siwcPropose("fictional","fake","[]",true)).error||!JSON.parse(backend.siwcDiscover("fictional","fake","[]",false,true)).error||!JSON.parse(backend.siwcCatalogueSend(true)).error){fail("unverified plan denial");return}siwcPlaylist.open();phase=5}
-            else if(phase===5&&siwcPlaylist.opened){if(siwcLoad.enabled||siwcSend.enabled||siwcCatalogueSend.enabled||siwcCreate.enabled){fail("unverified prompt UI enabled");return}siwcPlaylist.close();backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("revocation gate");return}backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();root.endSmoke()}
+            else if(phase===4){if(!JSON.parse(backend.siwcLoadModels(true)).error||!JSON.parse(backend.siwcPropose("fictional","fake","[]",true)).error||!JSON.parse(backend.siwcDiscover("fictional","fake","[]",false,true)).error||!JSON.parse(backend.siwcCatalogueSend(true)).error){fail("unverified plan denial");return}aiHelpButton.clicked();phase=5}
+            else if(phase===5&&siwcPlaylist.opened){
+                if(root.centralView!=="ai-chat"||!siwcPlaylist.visible||libraryMediaPane.visible||siwcLoad.enabled||siwcSend.enabled||siwcCatalogueSend.enabled||siwcCreate.enabled){fail("unverified prompt UI or central routing");return}
+                if(JSON.parse(backend.smokeFolderChoice()||"{}").preview===true&&backend.aiHelpSmokeAllowed()){
+                    root.width=1100;root.height=820;siwcPlaylist.conversation=[{role:"user",content:"Propose-moi une liste pour un jam de blues."},{role:"assistant",content:"On peut partir sur un shuffle dynamique, quelques slow blues et des standards à huit mesures. Tu veux une vingtaine de morceaux ou davantage ?"},{role:"user",content:"Une vingtaine, avec des solos de guitare."},{role:"assistant",content:"D’accord. Je privilégierais le blues électrique et des titres qui laissent de la place à l’improvisation. Écris /playlist quand tu veux préparer la liste."}]
+                    phase=6
+                }else phase=7
+            }else if(phase===6){
+                if(chatMessages.count!==4||!siwcPrompt.visible||!backend.captureSmoke()){fail("central bubble screenshot");return}
+                phase=7
+            }else if(phase===7){
+                siwcPlaylist.close();backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("revocation gate");return}
+                backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();if(JSON.parse(backend.smokeFolderChoice()||"{}").preview===true)Qt.quit();else root.endSmoke()
+            }
         }
     }
     Timer{
@@ -3624,7 +3642,7 @@ ApplicationWindow {
             if(phase===0){scenario=JSON.parse(backend.smokeFolderChoice()||"{}").remote||"normal";if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn!==!(scenario==="normal"||scenario==="queue"||scenario==="queue-live")||JSON.parse(backend.remotePoll()).active||!JSON.parse(backend.remoteEnable(false)).error){fail("default/restart gate");return}if(scenario==="normal"||scenario==="queue"||scenario==="queue-live"){if(!JSON.parse(backend.remoteEnable(true)).error){fail("default gate");return}backend.saveAiOptIn(true)}if(!backend.nativeEditable){if(!JSON.parse(backend.remoteEnable(true)).error){fail("historical gate");return}backend.smokeLog("REMOTE_HISTORICAL_DENIED");stop();root.endSmoke();return}prior=root.playlistRows.length;if(scenario==="queue-resume"){root.refreshRemoteDrafts();if(root.remoteDrafts.length!==2){fail("persistent queue");return}remoteInbox.open();phase=20}else{remoteControl.open();phase=1}}
             else if(phase===1&&remoteControl.opened){remoteConsent.checked=true;if(!remoteEnableButton.enabled){fail("activation");return}if(scenario==="queue"||scenario==="queue-live")remoteDeferredEnableButton.clicked();else remoteEnableButton.clicked();if(!root.remoteLease.active){fail("listener");return}remoteControl.close();backend.smokeLog("REMOTE_LEASE_READY");phase=2}
             else if(phase===2&&(scenario==="queue"||scenario==="queue-live")){root.refreshRemoteDrafts();if(root.remoteDrafts.length===2){if(root.playlistRows.length!==prior||root.remoteLease.status!=="queued"){fail("staged only");return}backend.smokeLog("REMOTE_QUEUE_STAGED");if(scenario==="queue-live"){remoteInbox.open();phase=20}else{stop();root.close()}}}
-            else if(phase===20&&remoteInbox.opened){remoteInbox.selectedId=root.remoteDrafts[0].id;if(!JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,false)).error){fail("local approval gate");return}inboxConfirm.checked=true;inboxApprove.clicked();phase=21}
+            else if(phase===20&&remoteInbox.opened){if(root.centralView!=="ai-inbox"||libraryMediaPane.visible){fail("inbox main pane");return}remoteInbox.selectedId=root.remoteDrafts[0].id;if(!JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,false)).error){fail("local approval gate");return}inboxConfirm.checked=true;inboxApprove.clicked();phase=21}
             else if(phase===21&&!backend.busy){root.refreshRemoteDrafts();if(root.remoteDrafts.length===1&&root.playlistRows.length===prior+1){remoteInbox.selectedId=root.remoteDrafts[0].id;inboxConfirm.checked=true;inboxApprove.clicked();phase=22}}
             else if(phase===22&&!backend.busy){root.refreshRemoteDrafts();if(root.remoteDrafts.length===0&&root.playlistRows.length===prior+2){if(scenario==="queue-live"){const v=JSON.parse(backend.remotePoll());if(!v.active||!v.deferred){fail("active hook not preserved");return}backend.smokeLog("REMOTE_QUEUE_LIVE_APPROVED")}else backend.smokeLog("REMOTE_QUEUE_APPROVED");stop();root.endSmoke()}}
             else if(phase===2&&scenario==="switch"){if(!backend.aiBridgeSmokeSwitch(false)){fail("switch fixture");return}phase=3}
@@ -3648,7 +3666,7 @@ ApplicationWindow {
             if(backend.busy||!backend.catalog.length)return
             if(phase===0){
                 if(!backend.aiHelpSmokeAllowed()){fail("fixture guard");return}
-                root.browse("music","Morceaux");root.applySelection([]);prior=root.playlistRows.length;aiHelpButton.clicked();phase=1
+                root.browse("music","Morceaux");root.applySelection([]);prior=root.playlistRows.length;aiHelpDialog.open();phase=1
             }else if(phase===1&&aiHelpDialog.opened){
                 if(backend.aiOptIn||aiCatalogMode.checked||aiBridgeStart.enabled||!JSON.parse(backend.aiBridgeStartCatalog(true)).error){fail("default denied");return}
                 backend.saveAiOptIn(true);backend.aiHelpEnable(true)
@@ -3690,7 +3708,7 @@ ApplicationWindow {
                 root.browse("music","Morceaux");oldCatalog=backend.catalog;phase=1
             }else if(phase===1&&root.trackRows.length===3){
                 prior=root.playlistRows.length;root.selectDisplayed();expected=root.selectedRows().map(r=>String(r.track_id))
-                aiHelpButton.clicked();phase=2
+                aiHelpDialog.open();phase=2
             }else if(phase===2&&aiHelpDialog.opened){
                 if(aiBridgeStart.enabled||!JSON.parse(backend.aiBridgeStart()).error){fail("disabled gate");return}
                 if(!prepare()){fail("first authorize");return}
@@ -3711,7 +3729,7 @@ ApplicationWindow {
                 aiClose.clicked();backend.smokeLog("LOCAL_BRIDGE_SWITCH_REVOKED");if(!backend.aiBridgeSmokeSwitch(true)){fail("restore fixture");return}
                 phase=7
             }else if(phase===7&&backend.catalog===oldCatalog&&!aiHelpDialog.opened){
-                root.browse("music","Morceaux");aiHelpButton.clicked();phase=8
+                root.browse("music","Morceaux");aiHelpDialog.open();phase=8
             }else if(phase===8&&aiHelpDialog.opened&&root.trackRows.length===3){
                 if(!prepare()){fail("third authorize");return}
                 backend.smokeLog("LOCAL_BRIDGE_READY_3");phase=9
@@ -3736,7 +3754,7 @@ ApplicationWindow {
         property int ticks:0
         property int prior:0
         property var expected:[]
-        function fail(s){stop();backend.smokeLog("AI help smoke: "+s);Qt.exit(208)}
+        function fail(s){stop();backend.smokeLog("AI help smoke: "+s+" central="+root.centralView+" fixture="+aiHelpDialog.opened+" prefs="+preferences.opened+" allowed="+backend.aiHelpSmokeAllowed());Qt.exit(208)}
         onTriggered:{
             if(++ticks>200){fail("timeout "+phase);return}
             if(backend.busy||!backend.catalog.length)return
@@ -3747,7 +3765,7 @@ ApplicationWindow {
                 root.selectDisplayed();expected=root.selectedRows().map(r=>String(r.track_id))
                 prior=root.playlistRows.length
                 if(expected.length!==3){fail("selection");return}
-                aiHelpButton.clicked();phase=2
+                aiHelpDialog.open();phase=2
             }else if(phase===2&&aiHelpDialog.opened){
                 const persisted=JSON.parse(backend.smokeFolderChoice()||"{}").persisted===true
                 if(backend.aiOptIn!==persisted||JSON.parse(backend.aiBridgePoll()).active||!JSON.parse(backend.aiBridgeStartPrompt("fictional",true,"[]",false)).error||(!persisted&&(aiPrepare.enabled||!JSON.parse(backend.aiHelpExport(JSON.stringify(expected))).error))){fail("opt-in or persistence");return}
@@ -3759,10 +3777,11 @@ ApplicationWindow {
                 if(!backend.aiOptIn||!prefAiOptIn.checked||JSON.parse(backend.aiBridgePoll()).active){fail("preference falsely authorized");return}
                 preferences.close();phase=22
             }else if(phase===22&&!preferences.opened&&!aiHelpDialog.opened){
-                aiHelpButton.clicked();phase=23
+                aiHelpDialog.open();phase=23
             }else if(phase===23&&aiHelpDialog.opened){
                 if(!backend.aiOptIn||aiPrompt.text.length||aiHelpDialog.bridgeDirectory.length||JSON.parse(backend.aiBridgePoll()).active){fail("inactive prompt on opening");return}
                 aiHelpDialog.expert=true;aiPrepare.clicked()
+                if(!aiExport.text.length){fail("fixture selection export "+aiHelpDialog.journal);return}
                 const data=JSON.parse(aiExport.text)
                 if(data.tracks.length!==3||data.session.length!==48||aiExport.text.includes("file:")||aiExport.text.includes("/tmp/")||Object.keys(data.tracks[0]).sort().join(",")!=="album,artist,duration_ms,genre,id,title"){fail("export scope");return}
                 const p={session:data.session,name:"Synthetic AI playlist",tracks:["t3","t1","t3"]}
@@ -3781,9 +3800,10 @@ ApplicationWindow {
                 aiClose.clicked();phase=3
             }else if(phase===3&&!aiHelpDialog.opened){
                 if(root.playlistRows.length!==prior||backend.aiHelpApply(true)){fail("cancel");return}
-                aiHelpButton.clicked();phase=4
+                aiHelpDialog.open();phase=4
             }else if(phase===4&&aiHelpDialog.opened){
                 backend.saveAiOptIn(true);backend.aiHelpEnable(true);aiHelpDialog.expert=true;aiPrepare.clicked()
+                if(!aiExport.text.length){fail("fixture selection export "+aiHelpDialog.journal);return}
                 const data=JSON.parse(aiExport.text)
                 aiInput.text=JSON.stringify({session:data.session,name:"Synthetic AI playlist",tracks:["t3","t1","t3"]});aiReview.clicked()
                 if(aiCreate.enabled||!aiConfirm.enabled||!aiHelpDialog.review.tracks){fail("second review");return}
@@ -6433,439 +6453,6 @@ ApplicationWindow {
         onAccepted: root.bridgeSnapshot = selectedFile.toString()
     }
 
-    Dialog{
-        id:aiHelpDialog;title:"Aide IA";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(760,root.width-24);height:Math.min(690,root.height-24)
-        property var review:({})
-        property string journal:""
-        property string bridgeDirectory:""
-        property bool expert:false
-        function clearSession(){
-            backend.aiHelpCancel();bridgeDirectory="";aiExport.text="";aiInput.text="";review=({});aiConfirm.checked=false
-        }
-        function openPreferences(){aiHelpDialog.close();preferences.requestedTab=4;preferences.open()}
-        onOpened:{
-            backend.aiHelpEnable(backend.aiOptIn);clearSession();aiCatalogMode.checked=false;aiPrompt.text="";expert=false
-            journal=backend.aiOptIn?"Préparez une demande locale. Aucun accès actif.":"Aide IA désactivée dans les préférences."
-            if(backend.aiOptIn)aiPrompt.forceActiveFocus()
-        }
-        onClosed:{backend.aiHelpEnable(false);clearSession();aiPrompt.text="";journal=""}
-        Connections{target:backend;function onAiOptInChanged(){
-            if(aiHelpDialog.opened){aiHelpDialog.bridgeDirectory="";aiExport.text="";aiInput.text="";aiHelpDialog.review=({});aiConfirm.checked=false;aiHelpDialog.journal=backend.aiOptIn?"Préparez une demande locale.":"Accès révoqué : Aide IA désactivée."}
-        }}
-        ColumnLayout{
-            anchors.fill:parent;spacing:8
-            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Votre demande musicale":"Aide IA désactivée"}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
-            Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
-            Button{visible:backend.aiOptIn;text:"Compte ChatGPT…";onClicked:{aiHelpDialog.close();siwcAccount.open()}}
-            Button{visible:backend.aiOptIn;text:"Demande via mon compte ChatGPT…";onClicked:{const status=JSON.parse(backend.siwcPoll());aiHelpDialog.close();if(status.account&&status.account.plan)siwcPlaylist.open();else siwcAccount.open()}}
-
-
-            ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
-                TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
-            }
-            CheckBox{id:aiCatalogMode;visible:backend.aiOptIn;enabled:backend.aiOptIn&&backend.catalog.length>0&&!aiHelpDialog.bridgeDirectory.length;text:"Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)";onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. Autorisez chaque demande en cliquant sur Envoyer.":"Mode sélection uniquement."}}
-            Label{visible:backend.aiOptIn;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:aiCatalogMode.checked?"Catalogue : titre, artiste, album, genre, durée, année, note, nombre d’écoutes et identifiant persistant si disponible. Aucun chemin ni audio.":"Sélection : "+root.selectedRows().length+" morceau(x), titre, artiste, album, genre, durée et alias temporaire. Aucun chemin ni audio."}
-            RowLayout{
-                Layout.fillWidth:true;visible:backend.aiOptIn
-                Button{id:aiSend;text:"Envoyer à l’assistant local (5 min)";highlighted:true
-                    enabled:backend.aiOptIn&&aiPrompt.text.trim().length>0&&aiPrompt.text.length<=8192&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy&&(aiCatalogMode.checked?backend.catalog.length>0:root.selectedRows().length>0&&root.selectedRows().length<=100)
-                    onClicked:{
-                        aiHelpDialog.clearSession()
-                        const result=JSON.parse(backend.aiBridgeStartPrompt(aiPrompt.text,aiCatalogMode.checked,JSON.stringify(root.selectedRows().map(r=>String(r.track_id))),true))
-                        if(result.error){aiHelpDialog.journal=result.error;return}
-                        aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="En attente de l’assistant local. Demande préparée, aucune transmission vers Internet."
-                    }}
-                Button{id:aiBridgeRevoke;text:"Révoquer";enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué."}}
-            }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;text:"Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:aiHelpDialog.review.tracks?"Proposition reçue : vérifiez la liste avant de la créer.":"Session privée autorisée · 5 minutes maximum. Demandez à votre assistant local de lire la demande Wapititune."}
-            Timer{interval:220;repeat:true;running:aiHelpDialog.opened&&aiHelpDialog.bridgeDirectory.length>0
-                onTriggered:{
-                    const result=JSON.parse(backend.aiBridgePoll())
-                    if(!result.active){aiHelpDialog.clearSession();aiHelpDialog.journal="Autorisation locale expirée ou révoquée.";return}
-                    if(result.proposal){aiInput.text=result.proposal;aiReview.clicked();aiConfirm.checked=false;aiHelpDialog.journal="Proposition reçue. Vérifiez le nom et l’ordre avant de confirmer."}
-                }
-            }
-            CheckBox{visible:backend.aiOptIn;text:"Détails techniques / copier-coller manuel";checked:aiHelpDialog.expert;onToggled:aiHelpDialog.expert=checked}
-            RowLayout{
-                visible:aiHelpDialog.expert&&backend.aiOptIn;Layout.fillWidth:true
-                Button{id:aiPrepare;text:"Préparer la sélection (JSON)";enabled:backend.aiOptIn&&!aiCatalogMode.checked&&!backend.busy&&root.selectedRows().length>0&&root.selectedRows().length<=100&&!aiHelpDialog.bridgeDirectory.length;onClicked:{
-                    aiHelpDialog.clearSession()
-                    const v=JSON.parse(backend.aiHelpExport(JSON.stringify(root.selectedRows().map(r=>String(r.track_id)))))
-                    if(v.error){aiHelpDialog.journal=v.error;return}
-                    aiExport.text=JSON.stringify(v,null,2);aiHelpDialog.journal=v.tracks.length+" métadonnée(s) préparée(s), aucune transmission."
-                }}
-                Button{id:aiBridgeStart;text:"Autoriser le pont technique (5 min)";enabled:backend.aiOptIn&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
-                    const result=JSON.parse(aiCatalogMode.checked?backend.aiBridgeStartCatalog(true):backend.aiBridgeStart())
-                    if(result.error){aiHelpDialog.journal=result.error;return}
-                    aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="Pont local autorisé. La création reste à confirmer ici."
-                }}
-            }
-            Label{visible:aiHelpDialog.expert&&aiHelpDialog.bridgeDirectory.length>0;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;text:"Session privée : "+aiHelpDialog.bridgeDirectory}
-            ScrollView{visible:aiHelpDialog.expert&&!aiCatalogMode.checked;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
-                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Sélection JSON. Identifiants temporaires ; aucun chemin."}
-            }
-            ScrollView{visible:aiHelpDialog.expert;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
-                TextArea{id:aiInput;enabled:backend.aiOptIn&&(aiExport.text.length>0||aiHelpDialog.bridgeDirectory.length>0);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Proposition JSON (session, name, tracks)";onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
-            }
-            Button{id:aiReview;visible:aiHelpDialog.expert;text:"Vérifier la proposition JSON";enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
-                aiConfirm.checked=false
-                const v=JSON.parse(backend.aiHelpReview(aiInput.text))
-                aiHelpDialog.review=v.error?({}):v
-                aiHelpDialog.journal=v.error||("Proposition vérifiée : "+v.tracks.length+" occurrence(s). Aucun changement.")
-            }}
-            ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true;visible:!!aiHelpDialog.review.tracks
-                TextArea{id:aiOrder;readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap;text:aiHelpDialog.review.tracks?aiHelpDialog.review.name+"\n"+aiHelpDialog.review.tracks.map((r,i)=>(i+1)+". "+r.title+" — "+r.artist).join("\n"):""}
-            }
-            Item{Layout.fillHeight:true;visible:!aiHelpDialog.expert&&!aiHelpDialog.review.tracks}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.directReadonly&&!backend.nativeEditable;text:"ITL historique : consultation seulement. Créez une copie modifiable pour enregistrer une liste."}
-            CheckBox{id:aiConfirm;visible:!!aiHelpDialog.review.tracks;text:"J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement";enabled:backend.aiOptIn&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
-            Label{Layout.fillWidth:true;textFormat:Text.PlainText;wrapMode:Text.WordWrap;text:aiHelpDialog.journal}
-            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{id:aiClose;text:"Fermer";onClicked:aiHelpDialog.close()}
-                Button{id:aiCreate;visible:!!aiHelpDialog.review.tracks;text:"Créer la liste";highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
-                    const accepted=backend.aiHelpApply(aiConfirm.checked)
-                    aiHelpDialog.clearSession()
-                    aiHelpDialog.journal=accepted?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
-                }}
-            }
-        }
-    }
-
-    Dialog {
-        id:siwcAccount;title:"Compte ChatGPT";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,660);height:Math.min(root.height-40,510)
-        property var accountState:({})
-        property string message:""
-        property var accounts:[]
-        property bool smokeValid:false
-        function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
-        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=accounts.length>1?1:0;}
-        onOpened:{message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()}
-        onClosed:{backend.siwcCancel();smokeValid=false}
-        Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
-        ColumnLayout{
-            anchors.fill:parent;spacing:10
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
-            ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
-            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
-            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
-            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
-                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
-                // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
-                if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
-                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&(siwcPlan.checked?(result.url.includes("offline_access")&&result.url.includes("resource.invoke")&&result.url.includes("chatgpt.tokens.use.direct")):!result.url.includes("offline_access"))
-                }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
-                siwcAccount.refresh()
-            }}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
-            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
-            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcAccount.refresh()}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
-            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:{siwcAccount.close();siwcPlaylist.open()}}
-
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
-            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
-            Item{Layout.fillHeight:true}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:siwcAccount.close()}
-        }
-    }
-    Dialog {
-        id:siwcPlaylist;title:"Discuter avec ChatGPT";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,820);height:Math.min(root.height-30,760)
-        property var ids:[]
-        property var models:[]
-        property var review:({})
-        property string message:""
-        property bool loadingModels:false
-        property bool waiting:false
-        property bool authorized:false
-        property bool discovering:false
-        property var catalogueReview:({})
-        property var conversation:[]
-        property var sources:[]
-        property var evidence:({})
-        property string pendingPrompt:""
-        property string answerText:""
-        readonly property bool candidates:!!(catalogueReview.tracks&&catalogueReview.tracks.length)
-        readonly property bool proposed:!!(review.tracks&&review.tracks.length)
-        readonly property bool engaged:waiting||discovering||loadingModels||candidates||proposed
-        function addTurn(prompt,answer){
-            let h=conversation.concat([{role:"user",content:prompt},{role:"assistant",content:answer}])
-            while(h.length>8||JSON.stringify(h).length>14000){h=h.slice(2)}
-            conversation=h
-        }
-        function appendAnswer(answer){
-            if(!answer)return
-            if(conversation.length){let h=conversation.slice();let t=h[h.length-1];h[h.length-1]={role:"assistant",content:(t.content+"\n"+answer).slice(0,4000)};conversation=h}
-            else answerText=answer
-        }
-        function clearProposal(){
-            backend.aiHelpCancel();review=({});catalogueReview=({});evidence=({});siwcCatalogueConsent.checked=false;siwcConfirm.checked=false;siwcConsent.checked=false
-        }
-        function reset(){
-            clearProposal();conversation=[];sources=[];pendingPrompt="";answerText="";siwcPrompt.text="";message=""
-        }
-        function sourceFor(id){return evidence[String(id)]||null}
-        onOpened:{backend.aiHelpEnable(backend.aiOptIn);ids=root.selectedRows().map(r=>String(r.track_id));models=[];loadingModels=false;waiting=false;discovering=false;reset();siwcCatalogMode.checked=true;siwcWeb.checked=false;const s=JSON.parse(backend.siwcPoll());authorized=!!(s.account&&s.account.plan)}
-        onClosed:{backend.aiHelpEnable(false);ids=[];models=[];waiting=false;loadingModels=false;discovering=false;reset();siwcWeb.checked=false}
-        Timer{interval:180;repeat:true;running:siwcPlaylist.opened;onTriggered:{
-            const account=JSON.parse(backend.siwcPoll());siwcPlaylist.authorized=!!(account.account&&account.account.plan)
-            if(!siwcPlaylist.authorized){backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.loadingModels=false;siwcPlaylist.discovering=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.review=({});siwcPlaylist.message="Forfait non autorisé ou session expirée.";return}
-            if(siwcPlaylist.loadingModels){const r=JSON.parse(backend.siwcModelsPoll());if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.loadingModels=false}else if(!r.pending){siwcPlaylist.models=r.models||[];siwcModel.currentIndex=siwcPlaylist.models.length?0:-1;siwcPlaylist.loadingModels=false;siwcPlaylist.message="Choisissez un modèle."}}
-            if(siwcPlaylist.discovering){
-                const r=JSON.parse(backend.siwcDiscoverPoll())
-                if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.discovering=false}
-                else if(r.preview){
-                    siwcPlaylist.discovering=false
-                    const answer=r.preview.answer||"Recherche locale terminée."
-                    siwcPlaylist.addTurn(siwcPlaylist.pendingPrompt,answer)
-                    siwcPlaylist.sources=r.preview.sources||[]
-                    let e=({});for(const item of (r.preview.evidence||[]))e[String(item.id)]=item
-                    siwcPlaylist.evidence=e
-                    siwcPlaylist.catalogueReview=(r.preview.tracks&&r.preview.tracks.length)?r.preview:({})
-                    siwcCatalogueConsent.checked=false;siwcPrompt.text=""
-                    siwcPlaylist.message=siwcPlaylist.candidates?"Candidats locaux. Vérifiez avant l’envoi.":(r.preview.web_completed?"Recherche Web effectuée. Aucune liste créée.":"Réponse reçue. Aucune liste créée.")
-                }
-            }
-            if(siwcPlaylist.waiting){
-                const r=JSON.parse(backend.siwcProposalPoll())
-                if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.waiting=false}
-                else if(!r.pending){
-                    siwcPlaylist.waiting=false;siwcPlaylist.appendAnswer(r.answer||"")
-                    if(r.proposal){const v=JSON.parse(backend.aiHelpReview(r.proposal));if(v.error)siwcPlaylist.message=v.error;else{siwcPlaylist.review=v;siwcConfirm.checked=false;siwcPlaylist.message="Proposition reçue. Rien n’a été créé."}}
-                    else{siwcPlaylist.message="Aucune liste proposée.";backend.aiHelpCancel()}
-                }
-            }
-        }}
-        ColumnLayout{
-            anchors.fill:parent;spacing:6
-            CheckBox{id:siwcCatalogMode;Layout.fillWidth:true;text:"Discussion et recherche dans toute ma bibliothèque avec /playlist";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;onToggled:{siwcPlaylist.clearProposal();siwcConsent.checked=false}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:siwcCatalogMode.checked?"Discutez librement, puis écrivez /playlist pour préparer une seule liste. Rien n’est créé sans confirmation. La discussion ne lit pas la bibliothèque.":"Sélection actuelle : "+siwcPlaylist.ids.length+" morceau(x) (1–100 autorisés). La demande et les métadonnées sont transmises uniquement après votre confirmation. Aucun chemin ni audio."}
-            CheckBox{id:siwcWeb;Layout.fillWidth:true;visible:siwcCatalogMode.checked;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;text:"Autoriser la recherche Web (selon modèle et compte)";onToggled:siwcConsent.checked=false}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les demandes utilisent votre forfait ou crédits éligibles. Aucun historique externe ni catalogue envoyé automatiquement. Ne saisissez pas de secrets."}
-            RowLayout{Layout.fillWidth:true
-                Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:{const r=JSON.parse(backend.siwcLoadModels(true));siwcPlaylist.loadingModels=!!r.pending;siwcPlaylist.message=r.error||"Chargement des modèles…"}}
-                ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;onCurrentIndexChanged:siwcConsent.checked=false}
-            }
-            ScrollView{
-                visible:siwcPlaylist.conversation.length>0||siwcPlaylist.answerText.length>0
-                Layout.fillWidth:true;Layout.preferredHeight:siwcPlaylist.candidates||siwcPlaylist.proposed?100:175;clip:true
-                TextArea{readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap
-                    text:siwcPlaylist.conversation.map(t=>(t.role==="user"?"Vous : ":"ChatGPT : ")+t.content).join("\n\n")+(siwcPlaylist.answerText.length?"\nChatGPT : "+siwcPlaylist.answerText:"")
-                }
-            }
-            RowLayout{visible:siwcPlaylist.sources.length>0;Layout.fillWidth:true
-                Label{text:"Sources citées :";font.bold:true}
-                ComboBox{id:sourcePicker;Layout.fillWidth:true;model:siwcPlaylist.sources;enabled:siwcPlaylist.sources.length>0}
-                Button{text:"Ouvrir la source";enabled:sourcePicker.currentIndex>=0;onClicked:Qt.openUrlExternally(siwcPlaylist.sources[sourcePicker.currentIndex])}
-            }
-            ScrollView{Layout.fillWidth:true;Layout.preferredHeight:62;clip:true;TextArea{id:siwcPrompt;enabled:!siwcPlaylist.engaged;placeholderText:"Posez une question, précisez vos goûts, ou écrivez /playlist…";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;onTextChanged:siwcConsent.checked=false}}
-            CheckBox{id:siwcConsent;Layout.fillWidth:true;text:siwcCatalogMode.checked?"J’autorise l’envoi de la demande et des échanges affichés"+(siwcWeb.checked?" avec recherche Web.":"."):"J’autorise cet envoi des métadonnées et l’utilisation de mon forfait ou crédits ChatGPT.";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged&&siwcModel.currentIndex>=0&&(siwcCatalogMode.checked||(siwcPlaylist.ids.length>0&&siwcPlaylist.ids.length<=100))&&siwcPrompt.text.trim().length>0}
-            RowLayout{Layout.fillWidth:true
-                Button{id:siwcSend;text:siwcCatalogMode.checked?"Envoyer":"Proposer une liste";highlighted:true;enabled:siwcConsent.enabled&&siwcConsent.checked&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
-                    siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.answerText="";siwcPlaylist.pendingPrompt=siwcPrompt.text;const model=siwcPlaylist.models[siwcModel.currentIndex].slug
-                    const r=JSON.parse(siwcCatalogMode.checked?backend.siwcDiscover(siwcPrompt.text,model,JSON.stringify(siwcPlaylist.conversation),siwcWeb.checked,siwcConsent.checked):backend.siwcPropose(siwcPrompt.text,model,JSON.stringify(siwcPlaylist.ids),siwcConsent.checked));siwcConsent.checked=false
-                    siwcPlaylist.discovering=siwcCatalogMode.checked&&!!r.pending;siwcPlaylist.waiting=!siwcCatalogMode.checked&&!!r.pending;siwcPlaylist.message=r.error||(siwcWeb.checked?"Recherche et réponse en cours…":"Réponse en cours…")
-                }}
-                Button{text:"/playlist";visible:siwcCatalogMode.checked;enabled:!siwcPlaylist.engaged;onClicked:{if(!siwcPrompt.text.trim().startsWith("/playlist"))siwcPrompt.text="/playlist "+siwcPrompt.text.trim();siwcPrompt.forceActiveFocus()}}
-                Button{text:siwcPlaylist.candidates||siwcPlaylist.proposed?"Affiner":"Annuler / ignorer";enabled:siwcPlaylist.engaged&&!siwcPlaylist.loadingModels;onClicked:{siwcPlaylist.clearProposal();siwcPlaylist.waiting=false;siwcPlaylist.discovering=false;siwcPlaylist.message="Demande ignorée; un envoi déjà commencé peut compter dans votre usage."}}
-                Button{text:"Nouvelle discussion";visible:siwcCatalogMode.checked;enabled:!siwcPlaylist.engaged;onClicked:siwcPlaylist.reset()}
-            }
-            Label{visible:siwcPlaylist.candidates;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.candidates?siwcPlaylist.catalogueReview.tracks.length+" candidats sur "+siwcPlaylist.catalogueReview.matched_count+" correspondances locales. "+(siwcPlaylist.catalogueReview.web_completed?"Sources citées, pas d’analyse audio. ":"Métadonnées seules : structure musicale non vérifiée. "):""}
-            ListView{visible:siwcPlaylist.candidates||siwcPlaylist.proposed;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
-                model:siwcPlaylist.proposed?siwcPlaylist.review.tracks:(siwcPlaylist.catalogueReview.tracks||[])
-                delegate:RowLayout{required property var modelData;width:ListView.view.width;height:30
-                    Label{Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;text:modelData.title+" — "+modelData.artist}
-                    Button{visible:!!siwcPlaylist.sourceFor(modelData.id);text:"Source";onClicked:{const e=siwcPlaylist.sourceFor(modelData.id);if(e)Qt.openUrlExternally(e.url)} ToolTip.visible:hovered;ToolTip.text:siwcPlaylist.sourceFor(modelData.id)?siwcPlaylist.sourceFor(modelData.id).evidence:""}
-                }
-            }
-            CheckBox{id:siwcCatalogueConsent;visible:siwcPlaylist.candidates;text:"J’autorise l’envoi de ces métadonnées et de la discussion pour proposer une liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.candidates}
-            Button{id:siwcCatalogueSend;visible:siwcPlaylist.candidates;text:"Préparer la proposition";enabled:siwcCatalogueConsent.enabled&&siwcCatalogueConsent.checked&&!backend.busy;onClicked:{const r=JSON.parse(backend.siwcCatalogueSend(siwcCatalogueConsent.checked));siwcCatalogueConsent.checked=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Proposition en cours…"}}
-            Label{visible:siwcPlaylist.proposed;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
-            CheckBox{id:siwcConfirm;visible:siwcPlaylist.proposed;text:"Je confirme ce nom et cet ordre pour une nouvelle liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.proposed&&(!backend.directReadonly||backend.nativeEditable)}
-            Item{Layout.fillHeight:true;visible:!siwcPlaylist.proposed&&!siwcPlaylist.candidates}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.message}
-            RowLayout{Layout.fillWidth:true;Button{text:"Gérer l’usage";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")} Item{Layout.fillWidth:true} Button{text:"Fermer";onClicked:siwcPlaylist.close()} Button{id:siwcCreate;text:"Créer la liste";visible:siwcPlaylist.proposed;enabled:siwcConfirm.enabled&&siwcConfirm.checked&&!backend.busy;onClicked:{const ok=backend.aiHelpApply(siwcConfirm.checked);siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status}}}
-        }
-    }
-    Dialog {
-        id:remoteControl;title:"Commande distante locale";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,680);height:Math.min(root.height-40,570)
-        property string message:""
-        onOpened:{root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
-        ColumnLayout{
-            anchors.fill:parent;spacing:9
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
-            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
-            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
-            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
-            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
-            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:{remoteControl.close();remoteInbox.open()}}
-            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
-            Item{Layout.fillHeight:true}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteControl.close()}
-        }
-    }
-    Dialog{
-        id:remoteInbox;title:"Listes proposées par Dot";modal:true;focus:true;popupType:Popup.Item;anchors.centerIn:parent
-        width:Math.min(root.width-40,810);height:Math.min(root.height-40,570)
-        property string selectedId:""
-        property string message:""
-        readonly property var selected:root.remoteDrafts.find(d=>d.id===selectedId)||null
-        onOpened:{root.refreshRemoteDrafts();selectedId="";inboxConfirm.checked=false;message=""}
-        ColumnLayout{
-            anchors.fill:parent;spacing:8
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les propositions sont conservées sur cet ordinateur. Seule une approbation dans cette fenêtre crée une liste dans la bibliothèque. Vous pouvez vérifier et rejeter chacune d’elles."}
-            Label{visible:root.remoteDrafts.length===0;text:"Aucune proposition en attente.";font.bold:true}
-            RowLayout{Layout.fillWidth:true;Layout.fillHeight:true
-                ListView{Layout.preferredWidth:235;Layout.fillHeight:true;clip:true;model:root.remoteDrafts
-                    delegate:ItemDelegate{required property var modelData;width:ListView.view.width;text:modelData.name+" · "+modelData.tracks.length;highlighted:remoteInbox.selectedId===modelData.id;onClicked:{remoteInbox.selectedId=modelData.id;inboxConfirm.checked=false;remoteInbox.message=""}}
-                }
-                ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true;text:remoteInbox.selected?remoteInbox.selected.name:"Choisissez une proposition"}
-                    Label{Layout.fillWidth:true;visible:remoteInbox.selected&&remoteInbox.selected.status!=="pending";wrapMode:Text.WordWrap;color:"#b07020";text:"Vérification nécessaire : cette liste a déjà été soumise. Vérifiez la bibliothèque avant de retirer la proposition."}
-                    ListView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:remoteInbox.selected?remoteInbox.selected.tracks:[]
-                        delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:27;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
-                    }
-                    CheckBox{id:inboxConfirm;text:"J’approuve la création de cette nouvelle liste.";enabled:!!remoteInbox.selected&&remoteInbox.selected.status==="pending"&&!backend.busy&&backend.nativeEditable}
-                    RowLayout{Layout.fillWidth:true
-                        Button{id:inboxApprove;text:"Approuver";highlighted:true;enabled:inboxConfirm.checked&&inboxConfirm.enabled;onClicked:{const r=JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,true));inboxConfirm.checked=false;remoteInbox.message=r.error||"Création demandée.";root.refreshRemoteDrafts()}}
-                        Button{id:inboxReject;text:"Retirer la proposition";enabled:!!remoteInbox.selected&&!backend.busy;onClicked:{const r=JSON.parse(backend.remoteQueueDiscard(remoteInbox.selectedId,true));remoteInbox.message=r.error||"Proposition retirée; bibliothèque intacte.";if(r.ok)remoteInbox.selectedId="";inboxConfirm.checked=false;root.refreshRemoteDrafts()}}
-                    }
-                }
-            }
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteInbox.message}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteInbox.close()}
-        }
-    }
-    Dialog {
-        id:preferences;popupType:Popup.Item;width:Math.min(root.width-40,730);height:Math.min(root.height-40,540)
-        anchors.centerIn:parent;title:"Préférences";modal:true
-        property int requestedTab:0
-        onOpened:{
-            root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
-            root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
-            root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
-            prefsTabs.currentIndex=requestedTab;requestedTab=0
-        }
-        ColumnLayout{
-            anchors.fill:parent;spacing:8
-            TabBar{
-                id:prefsTabs;Layout.fillWidth:true
-                TabButton{text:"Général";icon.name:"preferences-system"}
-                TabButton{text:"Lecture";icon.name:"media-playback-start"}
-                TabButton{text:"Partage";enabled:false}
-                TabButton{text:"Télécharg.";enabled:false}
-                TabButton{text:"Aide IA"}
-                TabButton{text:"Restrictions"}
-                TabButton{text:"Appareils"}
-                TabButton{text:"Avancé"}
-            }
-            StackLayout{
-                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
-                ColumnLayout{
-                    Layout.fillWidth:true;Layout.fillHeight:true
-                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
-                        TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
-                    Item{Layout.preferredHeight:8}
-                    Label{text:"Affichage de la bibliothèque";font.bold:true}
-                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
-                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
-                    RowLayout{
-                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
-                        ComboBox{
-                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
-                            textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
-                            onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
-                        }
-                    }
-                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Lecture de la musique locale";font.bold:true}
-                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
-                        Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
-                        Label{text:Math.round(root.prefVolume*100)+" %"}}
-                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
-                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
-                    CheckBox{text:"Fondu enchaîné";enabled:false}
-                    CheckBox{text:"Amélioration du son";enabled:false}
-                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
-                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                    Item{Layout.fillHeight:true}
-                }
-                Label{text:"Partage Apple non pris en charge"}
-                Label{text:"Téléchargements automatiques non pris en charge"}
-                ColumnLayout{
-                    Label{text:"Aide IA locale";font.bold:true}
-                    Label{text:"Désactivée par défaut. Activez la fonctionnalité si vous souhaitez utiliser un assistant local. Ce réglage est mémorisé immédiatement, mais ne donne aucun accès permanent : chaque demande nécessite une autorisation de 5 minutes. Le compte ChatGPT est une connexion distincte; aucune clé API requise.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA locale";checked:backend.aiOptIn;onClicked:{
-                        const requested=checked
-                        if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}
-                        else root.prefError=""
-                    }}
-                    Label{text:backend.aiOptIn?"Fonctionnalité activée. Aucun accès actif n’est autorisé par ce réglage.":"Désactivée. Les sessions éventuelles sont révoquées.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Button{text:"Ouvrir Aide IA…";enabled:backend.aiOptIn;onClicked:{preferences.close();aiHelpDialog.open()}}
-                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:{preferences.close();siwcAccount.open()}}
-                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:{preferences.close();remoteControl.open()}}
-
-
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Restrictions";font.bold:true}
-                    CheckBox{text:"Contrôle parental par classification";enabled:false}
-                    CheckBox{text:"Aucun transfert IA automatique";checked:true;enabled:false}
-                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Appareils et sécurité";font.bold:true}
-                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
-                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
-                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
-                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
-                    RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
-                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
-                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
-                        TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
-                    ButtonGroup{id:prefMode}
-                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
-                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
-                    Label{text:backend.nativeEditable?"Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé.":"Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
-                    Item{Layout.fillHeight:true}
-                    Label{text:"Bibliothèque actuelle";font.bold:true}
-                    TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
-                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
-                }
-            }
-            Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            RowLayout{
-                Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:preferences.close()}
-                Button{text:"OK";onClicked:{
-                    if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
-                        root.masterVolume=root.prefVolume;preferences.close()
-                    }else root.prefError=backend.status
-                }}
-            }
-        }
-    }
     header: Item {
         id:chromeHeader
         visible:!root.miniPlayer
@@ -7192,9 +6779,8 @@ ApplicationWindow {
                 Item { Layout.fillWidth:true }
                 ToolButton { text:"Bibliothèque"; checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
                 ToolButton { text:"Listes de lecture";checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
-                ToolButton {id:aiHelpButton;text:"Aide IA";enabled:!backend.busy;onClicked:aiHelpDialog.open()}
-                ToolButton{visible:!!root.remoteLease.active;text:"Distant actif";onClicked:remoteControl.open();ToolTip.visible:hovered;ToolTip.text:"Autorisation locale active; cliquez pour la révoquer"}
-                ToolButton{visible:root.remoteDrafts.length>0;text:"Propositions ("+root.remoteDrafts.length+")";onClicked:remoteInbox.open()}
+                ToolButton {id:aiHelpButton;text:"Aide IA";checkable:true;checked:root.centralView==="ai-chat";enabled:!backend.busy;onClicked:siwcPlaylist.open()}
+                ToolButton{id:remoteInboxTab;visible:!!root.remoteLease.active||root.remoteDrafts.length>0;text:(root.remoteLease.active?"Distant actif":"Propositions")+(root.remoteDrafts.length?" ("+root.remoteDrafts.length+")":"");checkable:true;checked:root.centralView==="ai-inbox";onClicked:remoteInbox.open()}
 
                 Item { Layout.fillWidth:true }
             }
@@ -7263,7 +6849,7 @@ ApplicationWindow {
         Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.palette.mid }
         StackLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
-            currentIndex: root.deviceView ? 3 : root.centralView==="playlists"?1:root.centralView==="visual"?2:0
+            currentIndex: root.deviceView?3:({"library":0,"playlists":1,"visual":2,"ai-chat":4,"ai-inbox":5,"preferences":6,"ai-account":7,"ai-remote-settings":8,"ai-fixture":9}[root.centralView]||0)
             Item {
                 id:libraryMediaPane
                 Layout.fillWidth: true; Layout.fillHeight: true
@@ -8017,6 +7603,530 @@ ApplicationWindow {
                     }
                 }
             }
+            Item {
+                id:siwcPlaylist;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="ai-chat"&&!root.deviceView
+                function open(){root.openCentralPane("ai-chat")}
+                function close(){if(opened)root.closeCentralView()}
+                property var ids:[]
+        property var models:[]
+        property var review:({})
+        property string message:""
+        property bool loadingModels:false
+        property bool waiting:false
+        property bool authorized:false
+        property string accountKey:""
+        property bool discovering:false
+        property var catalogueReview:({})
+        property var conversation:[]
+        property var sources:[]
+        property var evidence:({})
+        property string pendingPrompt:""
+        property string answerText:""
+        readonly property bool candidates:!!(catalogueReview.tracks&&catalogueReview.tracks.length)
+        readonly property bool proposed:!!(review.tracks&&review.tracks.length)
+        readonly property bool engaged:waiting||discovering||loadingModels||candidates||proposed
+        function addTurn(prompt,answer){
+            let h=conversation.concat([{role:"user",content:prompt},{role:"assistant",content:answer}])
+            while(h.length>8||JSON.stringify(h).length>14000){h=h.slice(2)}
+            conversation=h
+        }
+        function appendAnswer(answer){
+            if(!answer)return
+            if(conversation.length){let h=conversation.slice();let t=h[h.length-1];h[h.length-1]={role:"assistant",content:(t.content+"\n"+answer).slice(0,4000)};conversation=h}
+            else answerText=answer
+        }
+        function clearProposal(){
+            backend.aiHelpCancel();review=({});catalogueReview=({});evidence=({});siwcCatalogueConsent.checked=false;siwcConfirm.checked=false
+        }
+        function reset(){
+            clearProposal();conversation=[];sources=[];pendingPrompt="";answerText="";siwcPrompt.text="";message=""
+        }
+        function sourceFor(id){return evidence[String(id)]||null}
+        function loadModels(){
+            if(!authorized||loadingModels)return
+            const r=JSON.parse(backend.siwcLoadModels(true))
+            loadingModels=!!r.pending;message=r.error||"Chargement des modèles…"
+        }
+        function refreshAccount(){
+            const account=JSON.parse(backend.siwcPoll())
+            const allowed=backend.aiOptIn&&!!(account.account&&account.account.plan)
+            const identity=allowed?String(account.account.email||""):""
+            if((authorized&&!allowed)||(accountKey.length&&accountKey!==identity)){reset();models=[];loadingModels=false;waiting=false;discovering=false}
+            accountKey=identity;authorized=allowed
+        }
+        onOpenedChanged:if(opened){
+            backend.aiHelpEnable(backend.aiOptIn);ids=root.selectedRows().map(r=>String(r.track_id))
+            refreshAccount()
+            if(authorized&&!models.length&&!loadingModels)loadModels()
+            Qt.callLater(()=>siwcPrompt.forceActiveFocus())
+        }else{
+            backend.aiHelpEnable(false);ids=[];waiting=false;discovering=false
+            clearProposal();pendingPrompt=""
+        }
+        Connections{target:backend;function onAiOptInChanged(){if(!backend.aiOptIn){siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.loadingModels=false;siwcPlaylist.waiting=false;siwcPlaylist.discovering=false}}}
+        onConversationChanged:if(opened)Qt.callLater(()=>chatMessages.positionViewAtEnd())
+        onPendingPromptChanged:if(opened)Qt.callLater(()=>chatMessages.positionViewAtEnd())
+        Timer{interval:180;repeat:true;running:siwcPlaylist.opened||preferences.opened||siwcPlaylist.loadingModels;onTriggered:{
+            siwcPlaylist.refreshAccount()
+            if(!siwcPlaylist.authorized){backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.loadingModels=false;siwcPlaylist.discovering=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.review=({});siwcPlaylist.message="Forfait non autorisé ou session expirée.";return}
+            if(siwcPlaylist.loadingModels){const r=JSON.parse(backend.siwcModelsPoll());if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.loadingModels=false}else if(!r.pending){siwcPlaylist.models=r.models||[];siwcModel.currentIndex=siwcPlaylist.models.length?0:-1;siwcPlaylist.loadingModels=false;siwcPlaylist.message="Choisissez un modèle."}}
+            if(siwcPlaylist.discovering){
+                const r=JSON.parse(backend.siwcDiscoverPoll())
+                if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.discovering=false;siwcPlaylist.pendingPrompt=""}
+                else if(r.preview){
+                    siwcPlaylist.discovering=false
+                    const answer=r.preview.answer||"Recherche locale terminée."
+                    siwcPlaylist.addTurn(siwcPlaylist.pendingPrompt,answer);siwcPlaylist.pendingPrompt=""
+                    siwcPlaylist.sources=r.preview.sources||[]
+                    let e=({});for(const item of (r.preview.evidence||[]))e[String(item.id)]=item
+                    siwcPlaylist.evidence=e
+                    siwcPlaylist.catalogueReview=(r.preview.tracks&&r.preview.tracks.length)?r.preview:({})
+                    siwcCatalogueConsent.checked=false;siwcPrompt.text=""
+                    siwcPlaylist.message=siwcPlaylist.candidates?"Candidats locaux. Vérifiez avant l’envoi.":(r.preview.web_completed?"Recherche Web effectuée. Aucune liste créée.":"Réponse reçue. Aucune liste créée.")
+                }
+            }
+            if(siwcPlaylist.waiting){
+                const r=JSON.parse(backend.siwcProposalPoll())
+                if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.waiting=false;siwcPlaylist.pendingPrompt=""}
+                else if(!r.pending){
+                    siwcPlaylist.waiting=false;siwcPlaylist.appendAnswer(r.answer||"");siwcPlaylist.pendingPrompt=""
+                    if(r.proposal){const v=JSON.parse(backend.aiHelpReview(r.proposal));if(v.error)siwcPlaylist.message=v.error;else{siwcPlaylist.review=v;siwcConfirm.checked=false;siwcPlaylist.message="Proposition reçue. Rien n’a été créé."}}
+                    else{siwcPlaylist.message="Aucune liste proposée.";backend.aiHelpCancel()}
+                }
+            }
+        }}
+        ColumnLayout {
+            anchors.fill:parent;anchors.margins:18;spacing:8
+            RowLayout{Layout.fillWidth:true
+                ColumnLayout{Layout.fillWidth:true;spacing:2
+                    Label{text:"Aide IA";font.pixelSize:24;font.bold:true}
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;text:siwcPlaylist.authorized?(siwcModel.currentIndex>=0?siwcPlaylist.models[siwcModel.currentIndex].name:"ChatGPT · modèle en attente")+(siwcWeb.checked?" · Web":""):"ChatGPT · compte à connecter";color:root.palette.text;opacity:.68}
+                }
+                Button{text:"Nouvelle discussion";enabled:!siwcPlaylist.engaged;onClicked:siwcPlaylist.reset()}
+                ToolButton{text:"⚙";Accessible.name:"Préférences Aide IA";onClicked:root.openAiPreferences()}
+            }
+            Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.palette.mid;opacity:.35}
+            // Keep the original mode ID for the guarded internal logic; normal chat always uses /playlist.
+            Button{visible:!siwcPlaylist.authorized;Layout.alignment:Qt.AlignHCenter;text:backend.aiOptIn?"Connecter mon compte ChatGPT":"Activer l’Aide IA";onClicked:root.openAiPreferences()}
+            ListView{
+                id:chatMessages;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:80;clip:true;spacing:14
+                model:siwcPlaylist.conversation.concat(siwcPlaylist.pendingPrompt.length?[{role:"user",content:siwcPlaylist.pendingPrompt}]:[]).concat(siwcPlaylist.answerText.length?[{role:"assistant",content:siwcPlaylist.answerText}]:[])
+                onCountChanged:Qt.callLater(()=>positionViewAtEnd())
+                ScrollBar.vertical:ScrollBar{}
+                delegate:Item{
+                    id:turn;required property var modelData
+                    width:ListView.view.width;height:bubble.height+4
+                    readonly property bool fromUser:modelData.role==="user"
+                    TextMetrics{id:measure;text:turn.modelData.content;font.pixelSize:14}
+                    Rectangle{
+                        id:bubble;width:Math.min(turn.width-28,Math.max(Math.min(150,turn.width-28),Math.min(turn.width*.82,760,measure.advanceWidth+32)))
+                        height:turnContent.implicitHeight+26;radius:16
+                        anchors.right:turn.fromUser?parent.right:undefined;anchors.left:turn.fromUser?undefined:parent.left
+                        anchors.rightMargin:12;anchors.leftMargin:12
+                        color:turn.fromUser?Qt.tint(root.palette.base,Qt.rgba(root.palette.highlight.r,root.palette.highlight.g,root.palette.highlight.b,.18)):root.palette.alternateBase
+                        border.width:1;border.color:Qt.tint(root.palette.base,Qt.rgba(root.palette.mid.r,root.palette.mid.g,root.palette.mid.b,.25))
+                        ColumnLayout{
+                            id:turnContent;anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:13;spacing:6
+                            Label{text:turn.fromUser?"Vous":"ChatGPT";font.bold:true;font.pixelSize:12;color:root.palette.text;opacity:.68}
+                            TextEdit{Layout.fillWidth:true;readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap;color:root.palette.text;font.pixelSize:14;text:turn.modelData.content}
+                        }
+                    }
+                }
+                Column{
+                    anchors.centerIn:parent;width:Math.min(parent.width-32,490);spacing:10;visible:chatMessages.count===0
+                    Label{width:parent.width;text:"Que veux-tu écouter ?";font.pixelSize:26;font.bold:true;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap}
+                    Label{width:parent.width;text:"Parlons de musique, de tes goûts et de ta collection. Quand une idée te plaît, écris /playlist pour préparer une liste.";horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;color:root.palette.text;opacity:.72;font.pixelSize:14}
+                }
+            }
+            RowLayout{visible:siwcPlaylist.sources.length>0;Layout.fillWidth:true
+                Label{text:"Sources citées :";font.bold:true}
+                ComboBox{id:sourcePicker;Layout.fillWidth:true;model:siwcPlaylist.sources;enabled:siwcPlaylist.sources.length>0}
+                Button{text:"Ouvrir la source";enabled:sourcePicker.currentIndex>=0;onClicked:Qt.openUrlExternally(siwcPlaylist.sources[sourcePicker.currentIndex])}
+            }
+            Label{visible:siwcPlaylist.candidates;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.candidates?siwcPlaylist.catalogueReview.tracks.length+" candidats sur "+siwcPlaylist.catalogueReview.matched_count+" correspondances locales. "+(siwcPlaylist.catalogueReview.web_completed?"Sources citées, pas d’analyse audio. ":"Métadonnées seules : structure musicale non vérifiée. "):""}
+            ListView{visible:siwcPlaylist.candidates||siwcPlaylist.proposed;Layout.fillWidth:true;Layout.preferredHeight:Math.min(140,Math.max(55,model.length*30));clip:true
+                model:siwcPlaylist.proposed?siwcPlaylist.review.tracks:(siwcPlaylist.catalogueReview.tracks||[])
+                delegate:RowLayout{required property var modelData;width:ListView.view.width;height:30
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;text:modelData.title+" — "+modelData.artist}
+                    Button{visible:!!siwcPlaylist.sourceFor(modelData.id);text:"Source";onClicked:{const e=siwcPlaylist.sourceFor(modelData.id);if(e)Qt.openUrlExternally(e.url)} ToolTip.visible:hovered;ToolTip.text:siwcPlaylist.sourceFor(modelData.id)?siwcPlaylist.sourceFor(modelData.id).evidence:""}
+                }
+            }
+            CheckBox{id:siwcCatalogueConsent;visible:siwcPlaylist.candidates;text:"J’autorise l’envoi de ces métadonnées et de la discussion pour proposer une liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.candidates}
+            Button{id:siwcCatalogueSend;visible:siwcPlaylist.candidates;text:"Préparer la proposition";enabled:siwcCatalogueConsent.enabled&&siwcCatalogueConsent.checked&&!backend.busy;onClicked:{const r=JSON.parse(backend.siwcCatalogueSend(siwcCatalogueConsent.checked));siwcCatalogueConsent.checked=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Proposition en cours…"}}
+            Label{visible:siwcPlaylist.proposed;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
+            CheckBox{id:siwcConfirm;visible:siwcPlaylist.proposed;text:"Je confirme ce nom et cet ordre pour une nouvelle liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.proposed&&(!backend.directReadonly||backend.nativeEditable)}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.message}
+            RowLayout{Layout.fillWidth:true;visible:siwcPlaylist.engaged&&!siwcPlaylist.loadingModels
+                Button{text:siwcPlaylist.candidates||siwcPlaylist.proposed?"Affiner":"Annuler";onClicked:{siwcPlaylist.clearProposal();siwcPlaylist.waiting=false;siwcPlaylist.discovering=false;siwcPlaylist.pendingPrompt="";siwcPlaylist.message="Demande ignorée."}}
+                Item{Layout.fillWidth:true}
+                Button{id:siwcCreate;text:"Créer la liste";visible:siwcPlaylist.proposed;highlighted:true;enabled:siwcConfirm.enabled&&siwcConfirm.checked&&!backend.busy;onClicked:{const ok=backend.aiHelpApply(siwcConfirm.checked);siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status}}
+            }
+            Rectangle{
+                Layout.fillWidth:true;implicitHeight:110;radius:15;color:root.palette.base;border.width:1;border.color:root.palette.mid
+                ColumnLayout{anchors.fill:parent;anchors.margins:9;spacing:3
+                    ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true
+                        TextArea{id:siwcPrompt;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged;placeholderText:"Écris un message…";wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;selectByMouse:true;background:Rectangle{color:"transparent"}
+                            Keys.onPressed:event=>{if((event.key===Qt.Key_Return||event.key===Qt.Key_Enter)&&(event.modifiers&Qt.ControlModifier)&&siwcSend.enabled){event.accepted=true;siwcSend.clicked()}}
+                        }
+                    }
+                    RowLayout{Layout.fillWidth:true
+                        ToolButton{text:"/playlist";enabled:siwcPrompt.enabled;onClicked:{if(!siwcPrompt.text.trim().startsWith("/playlist"))siwcPrompt.text="/playlist "+siwcPrompt.text.trim();siwcPrompt.forceActiveFocus()}}
+                        Item{Layout.fillWidth:true}
+                        Button{id:siwcSend;text:"Envoyer ↑";highlighted:true;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged&&siwcModel.currentIndex>=0&&siwcPrompt.text.trim().length>0&&siwcPrompt.text.length<=8192&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
+                            siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.answerText="";const prompt=siwcPrompt.text.trim();siwcPlaylist.pendingPrompt=prompt
+                            const model=siwcPlaylist.models[siwcModel.currentIndex].slug
+                            const r=JSON.parse(backend.siwcDiscover(prompt,model,JSON.stringify(siwcPlaylist.conversation),siwcWeb.checked,true))
+                            siwcPlaylist.discovering=!!r.pending;siwcPlaylist.waiting=false
+                            if(r.error){siwcPlaylist.pendingPrompt="";siwcPlaylist.message=r.error}else{siwcPrompt.text="";siwcPlaylist.message=siwcWeb.checked?"Recherche et réponse en cours…":"Réponse en cours…"}
+                        }}
+                    }
+                }
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11;color:root.palette.text;opacity:.72;text:"Envoyer autorise la demande et jusqu’aux quatre derniers échanges affichés"+(siwcWeb.checked?", avec recherche Web.":".")+" Les demandes utilisent le forfait ChatGPT éligible. /playlist ne crée rien sans confirmation."}
+
+        }
+    }
+
+            Item {
+                id:remoteInbox;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="ai-inbox"&&!root.deviceView
+                function open(){root.openCentralPane("ai-inbox")}
+                function close(){if(opened)root.closeCentralView()}
+                property string selectedId:""
+        property string message:""
+        readonly property var selected:root.remoteDrafts.find(d=>d.id===selectedId)||null
+        onOpenedChanged:if(opened){root.refreshRemoteDrafts();selectedId="";inboxConfirm.checked=false;message=""}
+        ColumnLayout{
+            anchors.fill:parent;anchors.margins:18;spacing:8
+            RowLayout{Layout.fillWidth:true;Label{text:"Boîte de propositions";font.pixelSize:24;font.bold:true;Layout.fillWidth:true} Label{text:root.remoteLease.active?"● Distant actif":"Distant inactif";color:root.palette.mid} ToolButton{text:"⚙";Accessible.name:"Paramètres de l’Aide IA";onClicked:root.openAiPreferences()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les propositions sont conservées sur cet ordinateur. Une approbation crée une nouvelle liste dans la bibliothèque; vous pouvez aussi les retirer."}
+            Label{visible:root.remoteDrafts.length===0;text:"Aucune proposition en attente.";font.bold:true}
+            RowLayout{Layout.fillWidth:true;Layout.fillHeight:true
+                ListView{Layout.preferredWidth:Math.min(260,Math.max(145,remoteInbox.width*.33));Layout.fillHeight:true;clip:true;model:root.remoteDrafts
+                    delegate:ItemDelegate{required property var modelData;width:ListView.view.width;text:modelData.name+" · "+modelData.tracks.length;highlighted:remoteInbox.selectedId===modelData.id;onClicked:{remoteInbox.selectedId=modelData.id;inboxConfirm.checked=false;remoteInbox.message=""}}
+                }
+                ColumnLayout{Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{Layout.fillWidth:true;elide:Text.ElideRight;font.bold:true;text:remoteInbox.selected?remoteInbox.selected.name:"Choisissez une proposition"}
+                    Label{Layout.fillWidth:true;visible:remoteInbox.selected&&remoteInbox.selected.status!=="pending";wrapMode:Text.WordWrap;color:"#b07020";text:"Vérification nécessaire : cette liste a déjà été soumise. Vérifiez la bibliothèque avant de retirer la proposition."}
+                    ListView{Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:remoteInbox.selected?remoteInbox.selected.tracks:[]
+                        delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:27;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
+                    }
+                    CheckBox{id:inboxConfirm;Layout.fillWidth:true;text:"J’approuve la création de cette nouvelle liste.";enabled:!!remoteInbox.selected&&remoteInbox.selected.status==="pending"&&!backend.busy&&backend.nativeEditable}
+                    RowLayout{Layout.fillWidth:true
+                        Button{id:inboxApprove;text:"Approuver";highlighted:true;enabled:inboxConfirm.checked&&inboxConfirm.enabled;onClicked:{const r=JSON.parse(backend.remoteQueueApprove(remoteInbox.selectedId,true));inboxConfirm.checked=false;remoteInbox.message=r.error||"Création demandée.";root.refreshRemoteDrafts()}}
+                        Button{id:inboxReject;text:"Retirer la proposition";enabled:!!remoteInbox.selected&&!backend.busy;onClicked:{const r=JSON.parse(backend.remoteQueueDiscard(remoteInbox.selectedId,true));remoteInbox.message=r.error||"Proposition retirée; bibliothèque intacte.";if(r.ok)remoteInbox.selectedId="";inboxConfirm.checked=false;root.refreshRemoteDrafts()}}
+                    }
+                }
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteInbox.message}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:remoteInbox.close()}
+        }
+    }
+
+            Item {
+                id:preferences;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="preferences"&&!root.deviceView
+                function open(){root.openCentralPane("preferences")}
+                function close(){if(opened)root.closeCentralView()}
+                property int requestedTab:0
+        onOpenedChanged:if(opened){
+            root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
+            root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
+            root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
+            prefsTabs.currentIndex=requestedTab;requestedTab=0
+        }
+        ColumnLayout{
+            anchors.fill:parent;anchors.margins:18;spacing:8
+            Label{text:"Préférences";font.pixelSize:24;font.bold:true}
+            TabBar{
+                id:prefsTabs;Layout.fillWidth:true
+                TabButton{text:"Général";icon.name:"preferences-system"}
+                TabButton{text:"Lecture";icon.name:"media-playback-start"}
+                TabButton{text:"Partage";enabled:false}
+                TabButton{text:"Télécharg.";enabled:false}
+                TabButton{text:"Aide IA"}
+                TabButton{text:"Restrictions"}
+                TabButton{text:"Appareils"}
+                TabButton{text:"Avancé"}
+            }
+            StackLayout{
+                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
+                        TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
+                    Item{Layout.preferredHeight:8}
+                    Label{text:"Affichage de la bibliothèque";font.bold:true}
+                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
+                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
+                    RowLayout{
+                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
+                        ComboBox{
+                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
+                            textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
+                            onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
+                        }
+                    }
+                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Lecture de la musique locale";font.bold:true}
+                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
+                        Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
+                        Label{text:Math.round(root.prefVolume*100)+" %"}}
+                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
+                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+                    CheckBox{text:"Fondu enchaîné";enabled:false}
+                    CheckBox{text:"Amélioration du son";enabled:false}
+                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
+                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Item{Layout.fillHeight:true}
+                }
+                Label{text:"Partage Apple non pris en charge"}
+                Label{text:"Téléchargements automatiques non pris en charge"}
+                ColumnLayout{
+                    Label{text:"Aide IA";font.bold:true;font.pixelSize:18}
+                    Label{text:"Facultative et désactivée par défaut. Aucun catalogue ni prompt n’est transmis automatiquement.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA";checked:backend.aiOptIn;onClicked:{
+                        const requested=checked
+                        if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}else root.prefError=""
+                    }}
+                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:siwcAccount.open()}
+                    RowLayout{Layout.fillWidth:true
+                        Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:backend.aiOptIn&&siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:siwcPlaylist.loadModels()}
+                        ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged}
+                    }
+                    CheckBox{id:siwcWeb;Layout.fillWidth:true;enabled:backend.aiOptIn&&!siwcPlaylist.engaged;text:"Autoriser la recherche Web (selon modèle et compte)"}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le chat ne lit pas la collection avant /playlist. Chaque envoi utilise le forfait ChatGPT autorisé."}
+                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:remoteControl.open()}
+                    Button{text:"Ouvrir Aide IA";enabled:backend.aiOptIn;onClicked:siwcPlaylist.open()}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Restrictions";font.bold:true}
+                    CheckBox{text:"Contrôle parental par classification";enabled:false}
+                    CheckBox{text:"Aucun transfert IA automatique";checked:true;enabled:false}
+                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Appareils et sécurité";font.bold:true}
+                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
+                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
+                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
+                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
+                    RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
+                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
+                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
+                        TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
+                    ButtonGroup{id:prefMode}
+                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
+                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
+                    Label{text:backend.nativeEditable?"Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé.":"Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                    Label{text:"Bibliothèque actuelle";font.bold:true}
+                    TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
+                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
+                }
+            }
+            Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:preferences.close()}
+                Button{text:"OK";onClicked:{
+                    if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
+                        root.masterVolume=root.prefVolume;preferences.close()
+                    }else root.prefError=backend.status
+                }}
+            }
+        }
+    }
+
+            Item {
+                id:siwcAccount;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="ai-account"&&!root.deviceView
+                function open(){root.openCentralPane("ai-account")}
+                function close(){if(opened)root.closeCentralView()}
+                property var accountState:({})
+        property string message:""
+        property var accounts:[]
+        property bool smokeValid:false
+        function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
+        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=accounts.length>1?1:0;}
+        onOpenedChanged:if(opened){message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()} else {backend.siwcCancel();smokeValid=false}
+        Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
+        ColumnLayout{
+            anchors.fill:parent;anchors.margins:18;spacing:10
+            Label{text:"Préférences · Compte ChatGPT";font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
+            ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
+            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
+            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
+            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
+                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
+                // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
+                if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
+                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&(siwcPlan.checked?(result.url.includes("offline_access")&&result.url.includes("resource.invoke")&&result.url.includes("chatgpt.tokens.use.direct")):!result.url.includes("offline_access"))
+                }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
+                siwcAccount.refresh()
+            }}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
+            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
+            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.accountKey="";siwcAccount.refresh()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
+            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:siwcPlaylist.open()}
+
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
+            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
+            Item{Layout.fillHeight:true}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:root.openAiPreferences()}
+        }
+    }
+
+            Item {
+                id:remoteControl;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="ai-remote-settings"&&!root.deviceView
+                function open(){root.openCentralPane("ai-remote-settings")}
+                function close(){if(opened)root.closeCentralView()}
+                property string message:""
+        onOpenedChanged:if(opened){root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
+        ColumnLayout{
+            anchors.fill:parent;anchors.margins:18;spacing:9
+            Label{text:"Préférences · Commande distante";font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
+            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
+            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
+            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
+            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
+            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:remoteInbox.open()}
+            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
+            Item{Layout.fillHeight:true}
+            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:root.openAiPreferences()}
+        }
+    }
+
+            Item {
+                id:aiHelpDialog;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:root.centralView==="ai-fixture"&&!root.deviceView
+                property var fixtureRows:[]
+                function open(){
+                    if(backend.smokeCapture.length>0&&backend.aiHelpSmokeAllowed()){
+                        const selected=root.selectedRows()
+                        fixtureRows=selected.length?selected:root.trackRows.slice(0,100)
+                        root.openCentralPane("ai-fixture")
+                    }
+                }
+                function close(){if(opened)root.closeCentralView()}
+                property var review:({})
+        property string journal:""
+        property string bridgeDirectory:""
+        property bool expert:false
+        function clearSession(){
+            backend.aiHelpCancel();bridgeDirectory="";aiExport.text="";aiInput.text="";review=({});aiConfirm.checked=false
+        }
+        function openPreferences(){root.openAiPreferences()}
+        onOpenedChanged:if(opened){
+            backend.aiHelpEnable(backend.aiOptIn);clearSession();aiCatalogMode.checked=false;aiPrompt.text="";expert=false
+            journal=backend.aiOptIn?"Préparez une demande locale. Aucun accès actif.":"Aide IA désactivée dans les préférences."
+            if(backend.aiOptIn)aiPrompt.forceActiveFocus()
+        } else {backend.aiHelpEnable(false);clearSession();aiPrompt.text="";journal=""}
+        Connections{target:backend;function onAiOptInChanged(){
+            if(aiHelpDialog.opened){aiHelpDialog.bridgeDirectory="";aiExport.text="";aiInput.text="";aiHelpDialog.review=({});aiConfirm.checked=false;aiHelpDialog.journal=backend.aiOptIn?"Préparez une demande locale.":"Accès révoqué : Aide IA désactivée."}
+        }}
+        ColumnLayout{
+            anchors.fill:parent;anchors.margins:18;spacing:8
+            Label{Layout.fillWidth:true;font.bold:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Votre demande musicale":"Aide IA désactivée"}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:backend.aiOptIn?"Écrivez ce que vous voulez faire (par exemple une liste de rock québécois). Le texte reste local, en attente d’un assistant connecté. Cette demande utilise uniquement le pont local, sans envoyer de données au compte ChatGPT.":"Activez l’option dans Préférences → Aide IA. Vous devrez quand même autoriser chaque demande pendant 5 minutes."}
+            Button{visible:!backend.aiOptIn;text:"Ouvrir les préférences Aide IA…";onClicked:aiHelpDialog.openPreferences()}
+            Button{visible:backend.aiOptIn;text:"Compte ChatGPT…";onClicked:{aiHelpDialog.close();siwcAccount.open()}}
+            Button{visible:backend.aiOptIn;text:"Demande via mon compte ChatGPT…";onClicked:{const status=JSON.parse(backend.siwcPoll());aiHelpDialog.close();if(status.account&&status.account.plan)siwcPlaylist.open();else siwcAccount.open()}}
+
+
+            ScrollView{visible:backend.aiOptIn;Layout.fillWidth:true;Layout.preferredHeight:100;clip:true
+                TextArea{id:aiPrompt;enabled:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;placeholderText:"Ex. Fais une liste de mes compositions, puis propose-moi une liste de rock des années 70.";wrapMode:TextEdit.Wrap;selectByMouse:true;textFormat:TextEdit.PlainText;Accessible.name:"Demande à l’assistant local"}
+            }
+            CheckBox{id:aiCatalogMode;visible:backend.aiOptIn;enabled:backend.aiOptIn&&backend.catalog.length>0&&!aiHelpDialog.bridgeDirectory.length;text:"Autoriser la recherche dans les métadonnées de toute la bibliothèque (5 min)";onToggled:{aiHelpDialog.clearSession();aiHelpDialog.journal=checked?"Mode catalogue choisi. Autorisez chaque demande en cliquant sur Envoyer.":"Mode sélection uniquement."}}
+            Label{visible:backend.aiOptIn;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:aiCatalogMode.checked?"Catalogue : titre, artiste, album, genre, durée, année, note, nombre d’écoutes et identifiant persistant si disponible. Aucun chemin ni audio.":"Sélection : "+aiHelpDialog.fixtureRows.length+" morceau(x), titre, artiste, album, genre, durée et alias temporaire. Aucun chemin ni audio."}
+            RowLayout{
+                Layout.fillWidth:true;visible:backend.aiOptIn
+                Button{id:aiSend;text:"Envoyer à l’assistant local (5 min)";highlighted:true
+                    enabled:backend.aiOptIn&&aiPrompt.text.trim().length>0&&aiPrompt.text.length<=8192&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy&&(aiCatalogMode.checked?backend.catalog.length>0:aiHelpDialog.fixtureRows.length>0&&aiHelpDialog.fixtureRows.length<=100)
+                    onClicked:{
+                        aiHelpDialog.clearSession()
+                        const result=JSON.parse(backend.aiBridgeStartPrompt(aiPrompt.text,aiCatalogMode.checked,JSON.stringify(aiHelpDialog.fixtureRows.map(r=>String(r.track_id))),true))
+                        if(result.error){aiHelpDialog.journal=result.error;return}
+                        aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="En attente de l’assistant local. Demande préparée, aucune transmission vers Internet."
+                    }}
+                Button{id:aiBridgeRevoke;text:"Révoquer";enabled:aiHelpDialog.bridgeDirectory.length>0;onClicked:{backend.aiBridgeRevoke();aiHelpDialog.clearSession();aiHelpDialog.journal="Accès révoqué."}}
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.aiOptIn&&!aiHelpDialog.bridgeDirectory.length;text:"Ne saisissez pas de mot de passe ni de clé secrète. L’assistant doit être connecté localement à votre session Linux."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:aiHelpDialog.bridgeDirectory.length>0;textFormat:Text.PlainText;text:aiHelpDialog.review.tracks?"Proposition reçue : vérifiez la liste avant de la créer.":"Session privée autorisée · 5 minutes maximum. Demandez à votre assistant local de lire la demande Wapititune."}
+            Timer{interval:220;repeat:true;running:aiHelpDialog.opened&&aiHelpDialog.bridgeDirectory.length>0
+                onTriggered:{
+                    const result=JSON.parse(backend.aiBridgePoll())
+                    if(!result.active){aiHelpDialog.clearSession();aiHelpDialog.journal="Autorisation locale expirée ou révoquée.";return}
+                    if(result.proposal){aiInput.text=result.proposal;aiReview.clicked();aiConfirm.checked=false;aiHelpDialog.journal="Proposition reçue. Vérifiez le nom et l’ordre avant de confirmer."}
+                }
+            }
+            CheckBox{visible:backend.aiOptIn;text:"Détails techniques / copier-coller manuel";checked:aiHelpDialog.expert;onToggled:aiHelpDialog.expert=checked}
+            RowLayout{
+                visible:aiHelpDialog.expert&&backend.aiOptIn;Layout.fillWidth:true
+                Button{id:aiPrepare;text:"Préparer la sélection (JSON)";enabled:backend.aiOptIn&&!aiCatalogMode.checked&&!backend.busy&&aiHelpDialog.fixtureRows.length>0&&aiHelpDialog.fixtureRows.length<=100&&!aiHelpDialog.bridgeDirectory.length;onClicked:{
+                    aiHelpDialog.clearSession()
+                    const v=JSON.parse(backend.aiHelpExport(JSON.stringify(aiHelpDialog.fixtureRows.map(r=>String(r.track_id)))))
+                    if(v.error){aiHelpDialog.journal=v.error;return}
+                    aiExport.text=JSON.stringify(v,null,2);aiHelpDialog.journal=v.tracks.length+" métadonnée(s) préparée(s), aucune transmission."
+                }}
+                Button{id:aiBridgeStart;text:"Autoriser le pont technique (5 min)";enabled:backend.aiOptIn&&(aiCatalogMode.checked?backend.catalog.length>0:aiExport.text.length>0)&&!aiHelpDialog.bridgeDirectory.length&&!backend.busy;onClicked:{
+                    const result=JSON.parse(aiCatalogMode.checked?backend.aiBridgeStartCatalog(true):backend.aiBridgeStart())
+                    if(result.error){aiHelpDialog.journal=result.error;return}
+                    aiHelpDialog.bridgeDirectory=result.directory;aiHelpDialog.journal="Pont local autorisé. La création reste à confirmer ici."
+                }}
+            }
+            Label{visible:aiHelpDialog.expert&&aiHelpDialog.bridgeDirectory.length>0;Layout.fillWidth:true;wrapMode:Text.WrapAnywhere;textFormat:Text.PlainText;text:"Session privée : "+aiHelpDialog.bridgeDirectory}
+            ScrollView{visible:aiHelpDialog.expert&&!aiCatalogMode.checked;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
+                TextArea{id:aiExport;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Sélection JSON. Identifiants temporaires ; aucun chemin."}
+            }
+            ScrollView{visible:aiHelpDialog.expert;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true
+                TextArea{id:aiInput;enabled:backend.aiOptIn&&(aiExport.text.length>0||aiHelpDialog.bridgeDirectory.length>0);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText;placeholderText:"Proposition JSON (session, name, tracks)";onTextChanged:{aiHelpDialog.review=({});aiConfirm.checked=false}}
+            }
+            Button{id:aiReview;visible:aiHelpDialog.expert;text:"Vérifier la proposition JSON";enabled:aiInput.enabled&&aiInput.text.length>0&&aiInput.text.length<=32768&&!backend.busy;onClicked:{
+                aiConfirm.checked=false
+                const v=JSON.parse(backend.aiHelpReview(aiInput.text))
+                aiHelpDialog.review=v.error?({}):v
+                aiHelpDialog.journal=v.error||("Proposition vérifiée : "+v.tracks.length+" occurrence(s). Aucun changement.")
+            }}
+            ScrollView{Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:55;clip:true;visible:!!aiHelpDialog.review.tracks
+                TextArea{id:aiOrder;readOnly:true;selectByMouse:true;textFormat:TextEdit.PlainText;wrapMode:TextEdit.Wrap;text:aiHelpDialog.review.tracks?aiHelpDialog.review.name+"\n"+aiHelpDialog.review.tracks.map((r,i)=>(i+1)+". "+r.title+" — "+r.artist).join("\n"):""}
+            }
+            Item{Layout.fillHeight:true;visible:!aiHelpDialog.expert&&!aiHelpDialog.review.tracks}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:backend.directReadonly&&!backend.nativeEditable;text:"ITL historique : consultation seulement. Créez une copie modifiable pour enregistrer une liste."}
+            CheckBox{id:aiConfirm;visible:!!aiHelpDialog.review.tracks;text:"J’ai vérifié le nom et l’ordre ; je confirme une nouvelle liste uniquement";enabled:backend.aiOptIn&&!!aiHelpDialog.review.tracks&&(!backend.directReadonly||backend.nativeEditable)}
+            Label{Layout.fillWidth:true;textFormat:Text.PlainText;wrapMode:Text.WordWrap;text:aiHelpDialog.journal}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{id:aiClose;text:"Fermer";onClicked:aiHelpDialog.close()}
+                Button{id:aiCreate;visible:!!aiHelpDialog.review.tracks;text:"Créer la liste";highlighted:true;enabled:aiConfirm.enabled&&aiConfirm.checked&&!backend.busy;onClicked:{
+                    const accepted=backend.aiHelpApply(aiConfirm.checked)
+                    aiHelpDialog.clearSession()
+                    aiHelpDialog.journal=accepted?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
+                }}
+            }
+        }
+    }
+
         }
     }
     }
