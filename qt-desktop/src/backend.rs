@@ -3570,7 +3570,11 @@ impl qobject::LibraryController {
     }
     pub fn siwc_discover_poll(mut self:Pin<&mut Self>)->QString{
         if !self.siwc_plan_allowed(){self.as_mut().ai_help_cancel();return q("{\"error\":\"Forfait non autorisé ou expiré\"}")}
-        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_discover_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Recherche interrompue".into())),Err(_)=>None}){r.siwc_discover_rx=None;return match result{Ok(v) if r.path.as_ref().is_some_and(|p|v.matches(p))=>{let preview=v.summary();if v.has_candidates(){r.siwc_catalogue_preview=Some(v);}q(&serde_json::json!({"pending":false,"preview":preview}).to_string())},Ok(_)=>q("{\"error\":\"Bibliothèque changée ou recherche expirée\"}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}}
+        let r=self.as_mut().rust_mut().get_mut();if let Some(result)=r.siwc_discover_rx.as_ref().and_then(|rx|match rx.try_recv(){Ok(v)=>Some(v),Err(mpsc::TryRecvError::Disconnected)=>Some(Err("Recherche interrompue".into())),Err(_)=>None}){r.siwc_discover_rx=None;return match result{Ok(mut v) if r.path.as_ref().is_some_and(|p|v.matches(p))=>{let preview=v.summary();match v.discussed_review(){
+            Ok(Some((session,review)))=>{r.ai_help_session=Some(session);r.siwc_direct=true;q(&serde_json::json!({"pending":false,"preview":preview,"review":review}).to_string())},
+            Ok(None)=>{if v.has_candidates(){r.siwc_catalogue_preview=Some(v);}q(&serde_json::json!({"pending":false,"preview":preview}).to_string())},
+            Err(e)=>q(&serde_json::json!({"error":e}).to_string())
+        }},Ok(_)=>q("{\"error\":\"Bibliothèque changée ou recherche expirée\"}"),Err(e)=>q(&serde_json::json!({"error":e}).to_string())}}
         q(&serde_json::json!({"pending":r.siwc_discover_rx.is_some()}).to_string())
     }
     pub fn siwc_catalogue_send(mut self:Pin<&mut Self>,confirmed:bool)->QString{

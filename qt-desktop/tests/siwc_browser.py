@@ -23,11 +23,22 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     (d/"runtime").mkdir(mode=0o700);(d/"cache").mkdir(mode=0o700)
     env=os.environ|{"HOME":str(d),"XDG_CONFIG_HOME":str(d/"config"),"XDG_CACHE_HOME":str(d/"cache"),"XDG_RUNTIME_DIR":str(d/"runtime"),"QT_QPA_PLATFORM":"offscreen","QT_QUICK_BACKEND":"software","QT_QUICK_CONTROLS_STYLE":"Fusion","ROCKDOCK_QT_CAPTURE_MODE":"siwc-browser","ROCKDOCK_QT_CAPTURE":str(d/"capture.png"),"ROCKDOCK_QT_TEST_APPEND":str(target)}
     preview=os.environ.get("WAPITITUNE_CENTRAL_AI_CAPTURE")
+    review=os.environ.get("WAPITITUNE_AI_MODAL_TEST")=="1"
     if preview: env["ROCKDOCK_QT_FOLDER_CHOICE"]=json.dumps({"preview":True})
+    if review: env["ROCKDOCK_QT_FOLDER_CHOICE"]=json.dumps({"review":True,"ids":[str(ids[t]) for t in ("A first","B second","C third")]})
     result=subprocess.run([str(BIN),str(owned)],env=env,capture_output=True,text=True,timeout=45)
     assert result.returncode==0,(result.returncode,result.stderr)
     assert "SIWC_BROWSER_LOCAL_ONLY_PASS" in result.stderr
-    assert sha(owned)==initial and sha(marker)==marker_before and sha(historical)==initial
+    if review:
+        assert "SIWC_PLAYLIST_MODAL_PASS" in result.stderr
+        assert sha(owned)!=initial and sha(historical)==initial
+        afterdb=d/"after.sqlite";cmd("import-itl-experimental",owned,afterdb)
+        afterxml=d/"after.xml";cmd("export-xml",afterdb,afterxml)
+        after=plistlib.loads(afterxml.read_bytes())
+        p=[p for p in after["Playlists"] if p.get("Name")=="Confirmation synthétique"]
+        assert len(p)==1 and [i["Track ID"] for i in p[0]["Playlist Items"]]==[ids["C third"],ids["A first"]],p
+    else:
+        assert sha(owned)==initial and sha(marker)==marker_before and sha(historical)==initial
     assert all(sha(p)==h for p,h in source.items())
     config=d/"config/rockdock";assert json.loads((config/"settings.json").read_text())["ai_help_opt_in"] is False
     profiles=config/"siwc/profiles.json";data=json.loads(profiles.read_text());assert data["registrations"]==[] and data["host"].startswith("urn:uuid:")
@@ -36,4 +47,4 @@ with tempfile.TemporaryDirectory(prefix="wapititune-device-qt-smoke-") as td:
     if preview:
         assert (d/"capture.png").is_file()
         shutil.copyfile(d/"capture.png",preview)
-    print("Actual Qt SIWC consent, real loopback startup, cancel and opt-out; no browser launched, account/ITL/media unchanged PASS")
+    print("Actual Qt SIWC consent, real loopback startup, cancel and opt-out; "+("modal cancel and single confirmed synthetic ITL playlist PASS" if review else "no browser launched, account/ITL/media unchanged PASS"))

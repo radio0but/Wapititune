@@ -228,15 +228,24 @@ impl CatalogPreview{
     pub fn summary(&self)->Value{json!({"criteria":self.plan.queries,"matched_count":self.matched_count,"tracks":self.export["tracks"],"answer":self.plan.answer,"sources":self.plan.citations,"web_completed":self.plan.web_completed,"evidence":self.evidence()})}
     pub fn matches(&self,path:&Path)->bool{self.path==path&&self.created.elapsed()<Duration::from_secs(300)}
     pub fn has_candidates(&self)->bool{self.session.is_some()}
+    pub fn discussed_review(&mut self)->std::result::Result<Option<(crate::ai_help::Session,Value)>,String>{
+        if !self.plan.reuse_discussion||self.session.is_none(){return Ok(None)}
+        let mut session=self.session.take().ok_or("Aucune correspondance.")?;
+        let name=if self.plan.name.trim().is_empty(){"Sélection ChatGPT"}else{self.plan.name.trim()};
+        let tracks=self.export["tracks"].as_array().ok_or("Sélection invalide")?.iter().map(|t|t["id"].clone()).collect::<Vec<_>>();
+        let review=session.review(&self.path,&json!({"session":self.export["session"],"name":name,"tracks":tracks}).to_string())?;
+        Ok(Some((session,review)))
+    }
 }
 fn local_preview(path:&Path,prompt:String,model:String,mut plan:protocol::SearchPlan,history:Vec<protocol::ChatTurn>)->std::result::Result<CatalogPreview,String>{
     // Discussion and clarification never open a catalogue, even if the
     // model tries injecting search criteria before the user's /playlist.
-    let (ids,matched_count)=if plan.queries.is_empty(){(vec![],0)}else{crate::catalog::siwc_catalogue_candidates(path,&plan.queries)?};
+    let (ids,matched_count)=if plan.queries.is_empty(){(vec![],0)}else if plan.reuse_discussion{crate::catalog::siwc_discussed_candidates(path,&plan.queries)?}else{crate::catalog::siwc_catalogue_candidates(path,&plan.queries)?};
     let (session,export)=if ids.is_empty(){
         if !plan.queries.is_empty(){if plan.answer.is_empty(){return Err("Aucun morceau trouvé pour les critères proposés. Aucun résultat envoyé.".into())}plan.answer.push_str("\nAucun de ces titres n’a été retrouvé dans la bibliothèque.");}
         (None,json!({"tracks":[]}))
     }else{let(s,e)=crate::ai_help::Session::create(path,&ids)?;(Some(s),e)};
+    if plan.reuse_discussion&&!ids.is_empty(){plan.answer.push_str(&format!("\n{} sur {} titres proposés retrouvés. Les titres absents ne sont pas ajoutés.",ids.len(),plan.queries.len()));}
     Ok(CatalogPreview{path:path.to_owned(),session,export,plan,matched_count,prompt,model,history,created:Instant::now()})
 }
 fn discover_with_request(token:&str,path:&Path,prompt:String,model:String,request:protocol::SearchRequest,history:Vec<protocol::ChatTurn>,web:bool,transport:&dyn BearerTransport)->std::result::Result<CatalogPreview,String>{
@@ -251,6 +260,9 @@ fn discover_catalogue(token:&str,path:&Path,prompt:String,model:String,transport
     discover_with_request(token,path,prompt,model,request,vec![],false,transport)
 }
 fn discover_dialogue(token:&str,path:&Path,prompt:String,model:String,history:Vec<protocol::ChatTurn>,web:bool,transport:&dyn BearerTransport)->std::result::Result<CatalogPreview,String>{
+    if let Some(plan)=protocol::discussed_list(&prompt,&history){
+        return local_preview(path,prompt,model,plan,history);
+    }
     let request=protocol::SearchRequest::dialogue(&prompt,&model,&history,web)?;
     discover_with_request(token,path,prompt,model,request,history,web,transport)
 }
@@ -306,6 +318,19 @@ mod catalogue_plan_tests{
     let summary=researched.summary();assert_eq!(summary["matched_count"],1);assert_eq!(summary["tracks"][0]["title"],"Fictional 40000");assert_eq!(summary["evidence"][0]["url"],doc);assert!(researched.has_candidates());
     assert!(!summary.to_string().contains("invented"));
     assert!(!m.calls.borrow().last().unwrap().contains("Fictional 40000"));
+    let discussed_history=protocol::validate_history(r#"[{"role":"user","content":"Three classics"},{"role":"assistant","content":"1. Other fictional artist — « Fictional 40000 »\n2. Fictional Artist One — « Fictional 00001 »\n3. Missing Artist — « Missing Song »"}]"#).unwrap();
+    m.reply=sse(json!({"name":"Discussed selection","answer":"Here is the same selection.","queries":[
+        {"field":"title","match":"exact","value":"Fictional 40000","artist":"Other fictional artist"},
+        {"field":"title","match":"exact","value":"Fictional 00001","artist":"Fictional Artist One"},
+        {"field":"title","match":"exact","value":"Missing Song","artist":"Missing Artist"}]}));
+    let calls_before=m.calls.borrow().len();let mut discussed=discover_dialogue("fictional",&db,"/playlist".into(),"fake-model".into(),discussed_history.clone(),true,&m).unwrap();
+    assert!(discussed.summary()["answer"].as_str().unwrap().contains("2 sur 3"));
+    let (session,review)=discussed.discussed_review().unwrap().unwrap();
+    assert_eq!(m.calls.borrow().len(),calls_before);assert_eq!(review["name"],"Three classics");
+    assert_eq!(review["tracks"][0]["title"],"Fictional 40000");assert_eq!(review["tracks"][1]["title"],"Fictional 00001");
+    assert!(discussed.discussed_review().unwrap().is_none());assert!(session.consume(&db,false).is_err());
+    // New factual searches may not bypass citation checking.
+    assert!(discover_dialogue("fictional",&db,"/playlist verify the form".into(),"fake-model".into(),discussed_history,true,&m).is_err());
     assert_eq!(before,fs::read(&db).unwrap());fs::remove_file(&db).unwrap();fs::remove_dir(&dir).unwrap();
  }
 }

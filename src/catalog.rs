@@ -2603,6 +2603,13 @@ pub(crate) fn ai_field_search(path:&Path,field:&str,mode:&str,value:&str,after:&
 /// Only projected metadata is read; raw media locations are never selected.
 /// The shortlist is explicit, never an unreported first-page truncation.
 pub(crate) fn siwc_catalogue_candidates(path:&Path,criteria:&[crate::siwc_protocol::SearchCriterion])->Result<(Vec<String>,usize),String>{
+    siwc_candidates(path,criteria,false)
+}
+pub(crate) fn siwc_discussed_candidates(path:&Path,criteria:&[crate::siwc_protocol::SearchCriterion])->Result<(Vec<String>,usize),String>{
+    if criteria.iter().any(|q|q.field!="title"||q.mode!="exact"||q.artist.is_none()){return Err("Sélection discutée invalide.".into())}
+    siwc_candidates(path,criteria,true)
+}
+fn siwc_candidates(path:&Path,criteria:&[crate::siwc_protocol::SearchCriterion],ordered:bool)->Result<(Vec<String>,usize),String>{
     use std::collections::HashMap;
     if criteria.is_empty()||criteria.len()>64{return Err("Critères invalides.".into())}
     let db=Db::open(path,1)?;verify_catalog(&db)?;
@@ -2623,17 +2630,28 @@ pub(crate) fn siwc_catalogue_candidates(path:&Path,criteria:&[crate::siwc_protoc
     }).collect::<Vec<_>>();
     struct Candidate{id:String,artist:String,title:String,rank:u8,hits:usize,rating:u64,plays:u64,round:usize}
     let mut matches=Vec::new();
+    // For a previously discussed selection, preserve its explicit order and
+    // select at most one local recording per title/artist pair.
+    let mut ordered_matches=(0..rules.len()).map(|_|None::<Candidate>).collect::<Vec<_>>();
     for row in rows{
         let lower=row[1..5].iter().map(|x|x.to_lowercase()).collect::<Vec<_>>();
         let mut rank=10;let mut hits=0;
-        for (col,exact,priority,value,artist) in &rules{
+        for (index,(col,exact,priority,value,artist)) in rules.iter().enumerate(){
             if *col==0||artist.as_ref().is_some_and(|a|a!=&lower[1]){continue}
             let v=&lower[*col-1];
-            if if *exact{v==value}else{v.contains(value)}{rank=rank.min(*priority);hits+=1}
+            if if *exact{v==value}else{v.contains(value)}{
+                rank=rank.min(*priority);hits+=1;
+                if ordered{
+                    let c=Candidate{id:row[0].clone(),artist:lower[1].clone(),title:lower[0].clone(),rank,hits,rating:row[5].parse().unwrap_or(0),plays:row[6].parse().unwrap_or(0),round:0};
+                    let slot=&mut ordered_matches[index];
+                    if slot.as_ref().is_none_or(|old|(c.rating,c.plays)>(old.rating,old.plays)){*slot=Some(c);}
+                }
+            }
         }
         if hits!=0{matches.push(Candidate{id:row[0].clone(),artist:lower[1].clone(),title:lower[0].clone(),rank,hits,rating:row[5].parse().unwrap_or(0),plays:row[6].parse().unwrap_or(0),round:0});}
     }
     let total=matches.len();
+    if ordered{return Ok((ordered_matches.into_iter().flatten().map(|m|m.id).collect(),total))}
     // Within a relevance tier choose diverse artists, then favor multiple
     // criteria, local rating/play count (not global popularity), and stable ties.
     use std::cmp::Reverse;

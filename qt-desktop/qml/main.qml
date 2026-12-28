@@ -55,7 +55,7 @@ ApplicationWindow {
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
             importPlaylistPicker,importPlaylistReview,savePlaylistXml,saveXml,bridgeXml,bridgeJson,preferences,
-            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist,remoteControl,remoteInbox
+            about,nativeUndoDialog,aiHelpDialog,siwcAccount,siwcPlaylist,siwcReviewDialog,remoteControl,remoteInbox
         ].some(p=>p&&p.visible)
     }
     function finishMiniEntry(){
@@ -2016,6 +2016,29 @@ ApplicationWindow {
         selectionPlaylistDialog.open()
     }
     Dialog{
+        id:siwcReviewDialog;objectName:"aiPlaylistConfirmation";anchors.centerIn:parent;modal:true;focus:true;popupType:Popup.Item
+        width:Math.min(600,root.width-32);title:"Confirmer la liste de lecture"
+        closePolicy:Popup.CloseOnEscape
+        onClosed:if(siwcPlaylist.proposed){siwcPlaylist.clearProposal();siwcPlaylist.message="Proposition annulée. Aucune liste créée."}
+        ColumnLayout{
+            width:siwcReviewDialog.availableWidth;spacing:10
+            Label{Layout.fillWidth:true;font.pixelSize:19;font.bold:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
+            Label{Layout.fillWidth:true;text:(siwcPlaylist.review.tracks||[]).length+" morceaux · dans l’ordre proposé";font.bold:true}
+            ListView{Layout.fillWidth:true;Layout.preferredHeight:Math.min(300,Math.max(65,model.length*30),Math.max(65,root.height-260));clip:true;model:siwcPlaylist.review.tracks||[]
+                delegate:Label{required property var modelData;required property int index;width:ListView.view.width;height:30;verticalAlignment:Text.AlignVCenter;text:(index+1)+". "+modelData.title+" — "+modelData.artist;elide:Text.ElideRight;textFormat:Text.PlainText}
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Seuls ces morceaux de votre collection seront ajoutés à une nouvelle liste. La musique et les listes existantes restent intactes."}
+            RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:siwcReviewDialog.close()}
+                Button{id:siwcCreate;objectName:"aiPlaylistCreate";text:"Ajouter la playlist";highlighted:true;enabled:siwcPlaylist.opened&&siwcPlaylist.authorized&&siwcPlaylist.proposed&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
+                    const ok=backend.aiHelpApply(true);siwcPlaylist.review=({});siwcReviewDialog.close()
+                    siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status
+                }}
+            }
+        }
+    }
+    Dialog{
         id:selectionPlaylistDialog;anchors.centerIn:parent;modal:true;popupType:Popup.Item;width:Math.min(550,root.width-30)
         title:"Liste de lecture à partir de la sélection"
         property string sourceCatalog:""
@@ -3630,10 +3653,28 @@ ApplicationWindow {
                 if(JSON.parse(backend.smokeFolderChoice()||"{}").preview===true&&backend.aiHelpSmokeAllowed()){
                     root.width=1100;root.height=820;siwcPlaylist.conversation=[{role:"user",content:"Propose-moi une liste pour un jam de blues."},{role:"assistant",content:"On peut partir sur un shuffle dynamique, quelques slow blues et des standards à huit mesures. Tu veux une vingtaine de morceaux ou davantage ?"},{role:"user",content:"Une vingtaine, avec des solos de guitare."},{role:"assistant",content:"D’accord. Je privilégierais le blues électrique et des titres qui laissent de la place à l’improvisation. Écris /playlist quand tu veux préparer la liste."}]
                     phase=6
+                }else if(JSON.parse(backend.smokeFolderChoice()||"{}").review===true&&backend.aiHelpSmokeAllowed()){
+                    phase=60
                 }else phase=7
             }else if(phase===6){
                 if(chatMessages.count!==4||!siwcPrompt.visible||!backend.captureSmoke()){fail("central bubble screenshot");return}
                 phase=7
+            }else if((phase===60||phase===61)&&!siwcReviewDialog.visible&&backend.aiHelpSmokeAllowed()){
+                // Only the marked synthetic three-track ITL may simulate an authorised UI.
+                // Use the real local review/apply methods, not a fabricated playlist write.
+                const ids=JSON.parse(backend.smokeFolderChoice()).ids||[]
+                if(ids.length!==3){fail("synthetic review rows unavailable");return}
+                const e=JSON.parse(backend.aiHelpExport(JSON.stringify(ids)))
+                if(e.error){fail("synthetic export: "+e.error);return}
+                const v=JSON.parse(backend.aiHelpReview(JSON.stringify({session:e.session,name:"Confirmation synthétique",tracks:[e.tracks[2].id,e.tracks[0].id]})))
+                if(v.error){fail("synthetic review: "+v.error);return}
+                siwcPlaylist.review=v;siwcPlaylist.authorized=true;siwcReviewDialog.open()
+                if(!siwcReviewDialog.modal||!siwcCreate.enabled||root.centralView!=="ai-chat"||root.playlistRows.some(p=>p.name===v.name)){fail("modal must not create without approval");return}
+                if(phase===60){siwcReviewDialog.close();siwcPlaylist.clearProposal();phase=61}
+                else{siwcCreate.clicked();phase=62}
+            }else if(phase===62&&!backend.busy){
+                if(!root.playlistRows.some(p=>p.name==="Confirmation synthétique")){fail("modal confirm did not create list");return}
+                backend.smokeLog("SIWC_PLAYLIST_MODAL_PASS");phase=7
             }else if(phase===7){
                 siwcPlaylist.close();backend.saveAiOptIn(false);if(!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("revocation gate");return}
                 backend.smokeLog("SIWC_BROWSER_LOCAL_ONLY_PASS");stop();if(JSON.parse(backend.smokeFolderChoice()||"{}").preview===true)Qt.quit();else root.endSmoke()
@@ -7856,7 +7897,7 @@ ApplicationWindow {
             else answerText=answer
         }
         function clearProposal(){
-            backend.aiHelpCancel();review=({});catalogueReview=({});evidence=({});siwcCatalogueConsent.checked=false;siwcConfirm.checked=false
+            backend.aiHelpCancel();review=({});catalogueReview=({});evidence=({});siwcCatalogueConsent.checked=false;if(siwcReviewDialog.opened)siwcReviewDialog.close()
         }
         function reset(){
             clearProposal();conversation=[];sources=[];pendingPrompt="";answerText="";siwcPrompt.text="";message=""
@@ -7888,7 +7929,7 @@ ApplicationWindow {
         onPendingPromptChanged:if(opened)Qt.callLater(()=>chatMessages.positionViewAtEnd())
         Timer{interval:180;repeat:true;running:siwcPlaylist.opened||preferences.opened||siwcPlaylist.loadingModels;onTriggered:{
             siwcPlaylist.refreshAccount()
-            if(!siwcPlaylist.authorized){backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.loadingModels=false;siwcPlaylist.discovering=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.review=({});siwcPlaylist.message="Forfait non autorisé ou session expirée.";return}
+            if(!siwcPlaylist.authorized){backend.aiHelpCancel();siwcPlaylist.waiting=false;siwcPlaylist.loadingModels=false;siwcPlaylist.discovering=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.review=({});if(siwcReviewDialog.opened)siwcReviewDialog.close();siwcPlaylist.message="Forfait non autorisé ou session expirée.";return}
             if(siwcPlaylist.loadingModels){const r=JSON.parse(backend.siwcModelsPoll());if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.loadingModels=false}else if(!r.pending){siwcPlaylist.models=r.models||[];siwcModel.currentIndex=siwcPlaylist.models.length?0:-1;siwcPlaylist.loadingModels=false;siwcPlaylist.message="Choisissez un modèle."}}
             if(siwcPlaylist.discovering){
                 const r=JSON.parse(backend.siwcDiscoverPoll())
@@ -7900,9 +7941,10 @@ ApplicationWindow {
                     siwcPlaylist.sources=r.preview.sources||[]
                     let e=({});for(const item of (r.preview.evidence||[]))e[String(item.id)]=item
                     siwcPlaylist.evidence=e
-                    siwcPlaylist.catalogueReview=(r.preview.tracks&&r.preview.tracks.length)?r.preview:({})
+                    siwcPlaylist.catalogueReview=(!r.review&&r.preview.tracks&&r.preview.tracks.length)?r.preview:({})
                     siwcCatalogueConsent.checked=false;siwcPrompt.text=""
-                    siwcPlaylist.message=siwcPlaylist.candidates?"Candidats locaux. Vérifiez avant l’envoi.":(r.preview.web_completed?"Recherche Web effectuée. Aucune liste créée.":"Réponse reçue. Aucune liste créée.")
+                    if(r.review){siwcPlaylist.review=r.review;siwcPlaylist.message="Proposition prête. Rien n’a été créé.";siwcReviewDialog.open()}
+                    else siwcPlaylist.message=siwcPlaylist.candidates?"Candidats locaux. Vérifiez avant l’envoi.":(r.preview.web_completed?"Recherche Web effectuée. Aucune liste créée.":"Réponse reçue. Aucune liste créée.")
                 }
             }
             if(siwcPlaylist.waiting){
@@ -7910,7 +7952,7 @@ ApplicationWindow {
                 if(r.error){siwcPlaylist.message=r.error;siwcPlaylist.waiting=false;siwcPlaylist.pendingPrompt=""}
                 else if(!r.pending){
                     siwcPlaylist.waiting=false;siwcPlaylist.appendAnswer(r.answer||"");siwcPlaylist.pendingPrompt=""
-                    if(r.proposal){const v=JSON.parse(backend.aiHelpReview(r.proposal));if(v.error)siwcPlaylist.message=v.error;else{siwcPlaylist.review=v;siwcConfirm.checked=false;siwcPlaylist.message="Proposition reçue. Rien n’a été créé."}}
+                    if(r.proposal){const v=JSON.parse(backend.aiHelpReview(r.proposal));if(v.error)siwcPlaylist.message=v.error;else{siwcPlaylist.review=v;siwcPlaylist.message="Proposition reçue. Rien n’a été créé.";siwcReviewDialog.open()}}
                     else{siwcPlaylist.message="Aucune liste proposée.";backend.aiHelpCancel()}
                 }
             }
@@ -7964,8 +8006,8 @@ ApplicationWindow {
                 Button{text:"Ouvrir la source";enabled:sourcePicker.currentIndex>=0;onClicked:Qt.openUrlExternally(siwcPlaylist.sources[sourcePicker.currentIndex])}
             }
             Label{visible:siwcPlaylist.candidates;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.candidates?siwcPlaylist.catalogueReview.tracks.length+" candidats sur "+siwcPlaylist.catalogueReview.matched_count+" correspondances locales. "+(siwcPlaylist.catalogueReview.web_completed?"Sources citées, pas d’analyse audio. ":"Métadonnées seules : structure musicale non vérifiée. "):""}
-            ListView{visible:siwcPlaylist.candidates||siwcPlaylist.proposed;Layout.fillWidth:true;Layout.preferredHeight:Math.min(140,Math.max(55,model.length*30));clip:true
-                model:siwcPlaylist.proposed?siwcPlaylist.review.tracks:(siwcPlaylist.catalogueReview.tracks||[])
+            ListView{visible:siwcPlaylist.candidates;Layout.fillWidth:true;Layout.preferredHeight:Math.min(140,Math.max(55,model.length*30));clip:true
+                model:siwcPlaylist.catalogueReview.tracks||[]
                 delegate:RowLayout{required property var modelData;width:ListView.view.width;height:30
                     Label{Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;text:modelData.title+" — "+modelData.artist}
                     Button{visible:!!siwcPlaylist.sourceFor(modelData.id);text:"Source";onClicked:{const e=siwcPlaylist.sourceFor(modelData.id);if(e)Qt.openUrlExternally(e.url)} ToolTip.visible:hovered;ToolTip.text:siwcPlaylist.sourceFor(modelData.id)?siwcPlaylist.sourceFor(modelData.id).evidence:""}
@@ -7973,13 +8015,10 @@ ApplicationWindow {
             }
             CheckBox{id:siwcCatalogueConsent;visible:siwcPlaylist.candidates;text:"J’autorise l’envoi de ces métadonnées et de la discussion pour proposer une liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.candidates}
             Button{id:siwcCatalogueSend;visible:siwcPlaylist.candidates;text:"Préparer la proposition";enabled:siwcCatalogueConsent.enabled&&siwcCatalogueConsent.checked&&!backend.busy;onClicked:{const r=JSON.parse(backend.siwcCatalogueSend(siwcCatalogueConsent.checked));siwcCatalogueConsent.checked=false;siwcPlaylist.catalogueReview=({});siwcPlaylist.waiting=!!r.pending;siwcPlaylist.message=r.error||"Proposition en cours…"}}
-            Label{visible:siwcPlaylist.proposed;Layout.fillWidth:true;font.bold:true;textFormat:Text.PlainText;text:siwcPlaylist.review.name||""}
-            CheckBox{id:siwcConfirm;visible:siwcPlaylist.proposed;text:"Je confirme ce nom et cet ordre pour une nouvelle liste.";enabled:siwcPlaylist.authorized&&siwcPlaylist.proposed&&(!backend.directReadonly||backend.nativeEditable)}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcPlaylist.message}
             RowLayout{Layout.fillWidth:true;visible:siwcPlaylist.engaged&&!siwcPlaylist.loadingModels
                 Button{text:siwcPlaylist.candidates||siwcPlaylist.proposed?"Affiner":"Annuler";onClicked:{siwcPlaylist.clearProposal();siwcPlaylist.waiting=false;siwcPlaylist.discovering=false;siwcPlaylist.pendingPrompt="";siwcPlaylist.message="Demande ignorée."}}
                 Item{Layout.fillWidth:true}
-                Button{id:siwcCreate;text:"Créer la liste";visible:siwcPlaylist.proposed;highlighted:true;enabled:siwcConfirm.enabled&&siwcConfirm.checked&&!backend.busy;onClicked:{const ok=backend.aiHelpApply(siwcConfirm.checked);siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.message=ok?"Création demandée. Consultez l’état de la bibliothèque.":backend.status}}
             }
             Rectangle{
                 Layout.fillWidth:true;implicitHeight:110;radius:15;color:root.palette.base;border.width:1;border.color:root.palette.mid
@@ -7993,7 +8032,7 @@ ApplicationWindow {
                         ToolButton{text:"/playlist";enabled:siwcPrompt.enabled;onClicked:{if(!siwcPrompt.text.trim().startsWith("/playlist"))siwcPrompt.text="/playlist "+siwcPrompt.text.trim();siwcPrompt.forceActiveFocus()}}
                         Item{Layout.fillWidth:true}
                         Button{id:siwcSend;text:"Envoyer ↑";highlighted:true;enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged&&siwcModel.currentIndex>=0&&siwcPrompt.text.trim().length>0&&siwcPrompt.text.length<=8192&&!backend.busy&&(!backend.directReadonly||backend.nativeEditable);onClicked:{
-                            siwcPlaylist.review=({});siwcConfirm.checked=false;siwcPlaylist.answerText="";const prompt=siwcPrompt.text.trim();siwcPlaylist.pendingPrompt=prompt
+                            siwcPlaylist.review=({});siwcPlaylist.answerText="";const prompt=siwcPrompt.text.trim();siwcPlaylist.pendingPrompt=prompt
                             const model=siwcPlaylist.models[siwcModel.currentIndex].slug
                             const r=JSON.parse(backend.siwcDiscover(prompt,model,JSON.stringify(siwcPlaylist.conversation),siwcWeb.checked,true))
                             siwcPlaylist.discovering=!!r.pending;siwcPlaylist.waiting=false
