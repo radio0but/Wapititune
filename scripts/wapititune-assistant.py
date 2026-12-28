@@ -14,6 +14,8 @@ import sys
 MAX_REQUEST = 32 * 1024
 MAX_REPLY = 512 * 1024 + 4096
 PREFIX = re.compile(r"wapititune-ai-(?:remote-)?[a-f0-9]{24}\Z")
+FLATPAK_PREFIX = re.compile(r"wapiti-[rl]-[a-f0-9]{24}\Z")
+APP_ID = "io.github.radio0but.Wapititune"
 
 def private_runtime():
     value = os.environ.get("XDG_RUNTIME_DIR")
@@ -25,11 +27,29 @@ def private_runtime():
         raise ValueError("Unsafe XDG_RUNTIME_DIR")
     return p
 
+def private_roots():
+    root = private_runtime()
+    app = root / "app" / APP_ID
+    roots = [root]
+    try:
+        m = app.lstat()
+        if app.resolve(strict=True) == app and stat.S_ISDIR(m.st_mode) and m.st_uid == os.geteuid() and stat.S_IMODE(m.st_mode) == 0o700:
+            roots.append(app)
+    except OSError:
+        pass
+    return roots
+
+def prefix_for(root):
+    return FLATPAK_PREFIX if root.name == APP_ID and root.parent.name == "app" else PREFIX
+
+def is_remote(name):
+    return name.startswith(("wapititune-ai-remote-", "wapiti-r-"))
+
 def session_path(root, name):
     p = Path(name)
     if not p.is_absolute():
         p = root / p
-    if p.parent != root or not PREFIX.fullmatch(p.name):
+    if p.parent != root or not prefix_for(root).fullmatch(p.name):
         raise ValueError("Not a Wapititune session in this runtime")
     m = p.lstat()
     if not stat.S_ISDIR(m.st_mode) or m.st_uid != os.geteuid() or stat.S_IMODE(m.st_mode) != 0o700 or p.resolve(strict=True) != p:
@@ -129,20 +149,30 @@ def main():
         sub.add_argument("session", help="Exact private session directory displayed in Wapititune")
     a = p.parse_args()
     try:
-        root = private_runtime()
+        roots = private_roots()
         if a.op in ("list","remote-list"):
             sessions = []
-            for x in root.iterdir():
-                if PREFIX.fullmatch(x.name) and (x.name.startswith("wapititune-ai-remote-") == (a.op=="remote-list")):
-                    try:
-                        pth = session_path(root, x.name)
-                        if (pth / "bridge.sock").is_socket() and (pth / "capability").is_file():
-                            sessions.append(str(pth))
-                    except (OSError, ValueError):
-                        continue
+            for root in roots:
+                for x in root.iterdir():
+                    if prefix_for(root).fullmatch(x.name) and (is_remote(x.name) == (a.op=="remote-list")):
+                        try:
+                            pth = session_path(root, x.name)
+                            if (pth / "bridge.sock").is_socket() and (pth / "capability").is_file():
+                                sessions.append(str(pth))
+                        except (OSError, ValueError):
+                            continue
             print(json.dumps({"sessions": sorted(sessions)}))
             return 0
-        path = session_path(root, a.session)
+        raw_path=Path(a.session)
+        if raw_path.is_absolute():
+            if raw_path.parent not in roots:
+                raise ValueError("Not a Wapititune session in this runtime")
+            path=session_path(raw_path.parent,a.session)
+        else:
+            candidates=[root for root in roots if prefix_for(root).fullmatch(raw_path.name)]
+            if len(candidates)!=1:
+                raise ValueError("Select an exact Wapititune session")
+            path=session_path(candidates[0],a.session)
         payload = {"operation": a.op.replace("-","_")}
         if a.op in ("search","propose","remote-begin","remote-confirm","remote-cancel"):
             raw = sys.stdin.buffer.read(MAX_REQUEST + 1)

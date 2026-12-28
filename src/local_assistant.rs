@@ -40,6 +40,20 @@ fn peer_uid(stream:&UnixStream)->io::Result<u32>{
 fn private_runtime(path:&Path)->bool{
     path.is_absolute()&&path.canonicalize().ok().as_deref()==Some(path)&&fs::symlink_metadata(path).is_ok_and(|m|m.is_dir()&&m.uid()==uid()&&(m.mode()&0o777)==0o700)
 }
+// Flatpak exposes its app-specific runtime directory to the host without
+// granting access to unrelated runtime sockets. Retain all 0700, uid and
+// same-peer checks. Use shorter session names there to fit Linux sun_path.
+fn configured_runtime()->Result<PathBuf,String>{
+    let root=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+    let path=if Path::new("/.flatpak-info").is_file(){
+        root.join("app").join("io.github.radio0but.Wapititune")
+    }else{root};
+    if !private_runtime(&path){return Err("Répertoire de session non privé (0700) ou invalide.".into())}
+    Ok(path)
+}
+fn flatpak_runtime(path:&Path)->bool{
+    path.file_name().is_some_and(|v|v=="io.github.radio0but.Wapititune")&&path.parent().and_then(Path::file_name).is_some_and(|v|v=="app")
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Track {id:String,title:String,artist:String,album:String,genre:String,duration_ms:u64}
@@ -175,16 +189,16 @@ pub struct LocalBridge{
 }
 impl LocalBridge{
     pub fn start(export:Value)->Result<Self,String>{
-        let path=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let path=configured_runtime()?;
         Self::start_for(&path,export,TTL)
     }
     /// A separately and explicitly enabled local lease, never enabled by default.
     pub fn start_remote_catalog(path:&Path)->Result<Self,String>{
-        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let runtime=configured_runtime()?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;Self::start_remote_for(&runtime,path,token,REMOTE_TTL)
     }
     pub fn start_deferred_catalog(path:&Path)->Result<Self,String>{
-        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let runtime=configured_runtime()?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         Self::start_remote_mode(&runtime,path,token,None,true)
     }
@@ -193,21 +207,21 @@ impl LocalBridge{
         let mut m=Mailbox::new_catalog(path,token)?;m.catalog=None;m.session.clear();m.remote=Some(RemoteLease{path:path.to_owned(),deferred,count:0,queries:0,started:None,stage:RemoteStage::Idle,review:None,nonce:None,hash:None,receipt:None});Self::start_mailbox_until(runtime,m,ttl)
     }
     pub fn start_catalog(path:&Path)->Result<Self,String>{
-        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let runtime=configured_runtime()?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         Self::start_mailbox(&runtime,Mailbox::new_catalog(path,token)?,TTL)
     }
     /// Prompt is stored only in the authorized in-memory mailbox, never
     /// on disk, and is retrieved via the existing peer/token/TTL gate.
     pub fn start_prompt(export:Value,prompt:&str)->Result<Self,String>{
-        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let runtime=configured_runtime()?;
         let text=validate_prompt(prompt)?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         let mut mailbox=Mailbox::new(export,token)?;mailbox.prompt=Some(text);
         Self::start_mailbox(&runtime,mailbox,TTL)
     }
     pub fn start_catalog_prompt(path:&Path,prompt:&str)->Result<Self,String>{
-        let runtime=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
+        let runtime=configured_runtime()?;
         let text=validate_prompt(prompt)?;
         let token=random_hex().map_err(|_|"Aléa indisponible.")?;
         let mut mailbox=Mailbox::new_catalog(path,token)?;mailbox.prompt=Some(text);
@@ -223,7 +237,8 @@ impl LocalBridge{
         let token=mailbox.capability.clone();let remote=mailbox.remote.is_some();
         let mailbox=Arc::new(Mutex::new(mailbox));
         let id=random_hex().map_err(|_|"Aléa indisponible.")?;
-        let directory=runtime.join(format!("wapititune-ai-{}{}",if remote{"remote-"}else{""},&id[..24]));
+        let prefix=if flatpak_runtime(runtime){if remote{"wapiti-r-"}else{"wapiti-l-"}}else if remote{"wapititune-ai-remote-"}else{"wapititune-ai-"};
+        let directory=runtime.join(format!("{prefix}{}",&id[..24]));
         DirBuilder::new().mode(0o700).create(&directory).map_err(|_|"Impossible de créer la session locale.")?;
         let sock=directory.join("bridge.sock");let cap=directory.join("capability");
         let init=(||->io::Result<UnixListener>{
@@ -377,6 +392,20 @@ mod tests{
         let p=bridge.directory().to_owned();
         thread::sleep(Duration::from_millis(200));assert!(!bridge.active()&&!p.exists());drop(bridge);
         fs::remove_dir(runtime).unwrap();
+    }
+    #[test]
+    fn flatpak_app_runtime_isolated_socket_and_cli(){
+        let root=runtime();let app=root.join("app");fs::create_dir(&app).unwrap();let private=app.join("io.github.radio0but.Wapititune");
+        DirBuilder::new().mode(0o700).create(&private).unwrap();
+        assert!(flatpak_runtime(&private));assert!(private_runtime(&private));
+        let bridge=LocalBridge::start_for(&private,export(),Duration::from_secs(10)).unwrap();
+        let dir=bridge.directory().to_owned();assert!(dir.file_name().unwrap().to_string_lossy().starts_with("wapiti-l-"));
+        let helper=Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/wapititune-assistant.py");
+        let cli=|op:&str,args:&[&str]|{let out=std::process::Command::new("python3").arg(&helper).arg(op).args(args).env("XDG_RUNTIME_DIR",&root).output().unwrap();assert!(out.status.success(),"{:?}",out);serde_json::from_slice::<Value>(&out.stdout).unwrap()};
+        assert_eq!(cli("list",&[])["sessions"],json!([dir.to_str().unwrap()]));
+        assert_eq!(cli("metadata",&[dir.to_str().unwrap()]),export());
+        assert_eq!(fs::metadata(dir.join("bridge.sock")).unwrap().mode()&0o777,0o600);
+        drop(bridge);assert!(!dir.exists());fs::remove_dir(private).unwrap();fs::remove_dir(app).unwrap();fs::remove_dir(root).unwrap();
     }
     #[test]
     fn remote_lease_separate_review_nonce_and_expiry(){

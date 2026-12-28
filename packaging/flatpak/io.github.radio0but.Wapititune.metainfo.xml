@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.radio0but.Wapititune</id>
+  <name>Wapititune</name>
+  <summary>Explore your personal music collection</summary>
+  <summary xml:lang="fr">Explorez votre collection musicale personnelle</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <developer id="io.github.radio0but">
+    <name>Marc-André Legault</name>
+  </developer>
+  <description>
+    <p>Wapititune is an independent music library and player for Linux, inspired by the familiar experience of classic desktop music collections.</p>
+    <p>Browse albums continuously, use the artwork carousel, create playlists, discover related music with MusicBrainz and ListenBrainz, and enjoy audio-reactive visualizations. Optional ChatGPT assistance is separate from the local recommendation engine. Existing supported iTunes libraries can be consulted in read-only mode; editing is limited to independently owned compatible libraries. Synchronization with Apple devices is not available yet.</p>
+    <p xml:lang="fr">Wapititune est une bibliothèque musicale et un lecteur indépendant sous Linux, inspirés de l’expérience familière des collections musicales sur ordinateur.</p>
+    <p xml:lang="fr">Parcourez les albums sans pagination, profitez du carrousel de pochettes, créez des listes de lecture, découvrez de la musique grâce à MusicBrainz et ListenBrainz et explorez des visualisations réactives. L’assistance ChatGPT facultative est distincte du moteur de recommandations local. Les bibliothèques iTunes compatibles existantes s’ouvrent en lecture seule. La synchronisation des appareils Apple n’est pas encore disponible.</p>
+  </description>
+  <launchable type="desktop-id">io.github.radio0but.Wapititune.desktop</launchable>
+  <url type="homepage">https://github.com/radio0but/Wapititune</url>
+  <url type="bugtracker">https://github.com/radio0but/Wapititune/issues</url>
+  <url type="vcs-browser">https://github.com/radio0but/Wapititune</url>
+  <content_rating type="oars-1.1"/>
+  <categories><category>AudioVideo</category><category>Audio</category><category>Player</category></categories>
+  <releases>
+    <release version="0.2.0-alpha.1" type="development" date="2026-12-27">
+      <description><p>First distribution candidate. Apple-device synchronization is not available.</p></description>
+    </release>
+  </releases>
+</component>

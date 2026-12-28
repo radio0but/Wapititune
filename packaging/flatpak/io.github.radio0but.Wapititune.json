@@ -1,0 +1,48 @@
+{
+  "id": "io.github.radio0but.Wapititune",
+  "runtime": "org.kde.Platform",
+  "runtime-version": "6.12",
+  "sdk": "org.kde.Sdk",
+  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "command": "rockdock-qt",
+  "finish-args": [
+    "--share=ipc",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--socket=pulseaudio",
+    "--device=dri",
+    "--share=network",
+    "--filesystem=xdg-music",
+    "--filesystem=/run/media",
+    "--filesystem=/media",
+    "--filesystem=/mnt",
+    "--own-name=org.mpris.MediaPlayer2.Wapititune",
+    "--own-name=org.mpris.MediaPlayer2.Wapititune.*",
+    "--talk-name=org.freedesktop.FileManager1",
+    "--talk-name=com.canonical.AppMenu.Registrar",
+    "--talk-name=org.kde.kappmenuview"
+  ],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {
+      "CARGO_NET_OFFLINE": "true",
+      "WAPITITUNE_KDE_SHADOW": "0"
+    }
+  },
+  "modules": [
+    {
+      "name": "wapititune",
+      "buildsystem": "simple",
+      "build-commands": [
+        "set -eu; qmake=$(command -v qmake6 || command -v qmake); export QMAKE=\"$qmake\"; qsb=\"$($qmake -query QT_HOST_BINS)/qsb\"; \"$qsb\" --qsbversion 64 --glsl '100 es,120,150' -o qt-desktop/assets/shaders/wapitivisual.frag.qsb qt-desktop/assets/shaders/wapitivisual.frag",
+        "cargo build --release --locked --offline -j \"$FLATPAK_BUILDER_N_JOBS\"",
+        "cd qt-desktop && QMAKE=$(command -v qmake6 || command -v qmake) cargo build --release --locked --offline -j \"$FLATPAK_BUILDER_N_JOBS\"",
+        "sh packaging/install-linux.sh /app"
+      ],
+      "sources": [
+        {"type": "dir", "path": "../..", "skip": [".git", "target", "qt-desktop/target", ".flatpak-builder", "qt-desktop/.qmlls.ini"]},
+        "cargo-sources.json"
+      ]
+    }
+  ]
+}
