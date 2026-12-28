@@ -723,7 +723,7 @@ ApplicationWindow {
         root.deviceView=false;root.centralView=key
         searchBox.text="";debounce.stop()
     }
-    function openAiPreferences(){preferences.requestedTab=4;preferences.open()}
+    function openAiPreferences(){preferences.showAiSettings(0)}
     onCentralViewChanged:if(centralView!=="visual"&&wapitiVisual&&wapitiVisual.visible)wapitiVisual.hide()
     readonly property bool libraryContentActive:centralView==="library"&&!root.deviceView
     property string currentPlaylistFolder:""
@@ -3330,7 +3330,9 @@ ApplicationWindow {
                 source=player.source.toString();queue=JSON.stringify(root.pendingQueue);volume=root.masterVolume;phase=2
             }else if(phase===2&&player.playbackState===MediaPlayer.PlayingState&&player.position>100){
                 positionBefore=player.position
-                miniToggleAction.trigger();phase=3
+                const cover=nowPlayingCoverClick.mapToItem(null,nowPlayingCoverClick.width/2,nowPlayingCoverClick.height/2)
+                if(!nowPlayingCoverClick.visible||!backend.smokeClick(cover.x,cover.y,0)){fail("cover click");return}
+                phase=3
             }else if(phase===3){
                 if(!root.miniPlayer||!compactBody.visible||libraryBody.visible||searchBox.visible||chromeHeader.visible||chromeFooter.visible||!miniReturn.visible||miniReturn.width<32||miniReturn.contentItem.width<18||!miniPrevious.visible||!miniPlay.visible||!miniNext.visible||root.height>=originalHeight||root.width>=originalWidth||!sameTransport()||player.playbackState!==MediaPlayer.PlayingState||player.position<positionBefore){fail("playing artwork-only transition");return}
                 miniNext.clicked();phase=4
@@ -3613,12 +3615,18 @@ ApplicationWindow {
         onTriggered:{
             if(++ticks>180){fail("timeout");return}if(backend.busy||!backend.catalog.length)return
             if(phase===0){if(!backend.aiHelpSmokeAllowed()||backend.aiOptIn||!JSON.parse(backend.siwcStart(-1,false,true)).error){fail("default gate");return}backend.saveAiOptIn(true);siwcAccount.open();phase=1}
-            else if(phase===1&&siwcAccount.opened){if(!JSON.parse(backend.siwcStart(-1,false,false)).error||!siwcContinue.enabled){fail("explicit gate");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
+            else if(phase===1&&siwcAccount.opened){if(!preferences.opened||!preferences.modal||root.centralView==="ai-account"||!JSON.parse(backend.siwcStart(-1,false,false)).error||!siwcContinue.enabled){fail("explicit gate or preferences popup");return}siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("real browser URL and listener");return}phase=2}
             else if(phase===2){backend.siwcCancel();siwcAccount.refresh();if(siwcAccount.accountState.pending||siwcAccount.accountState.has_session||siwcAccount.accountState.account.connected){fail("cancel gate");return}phase=3}
             else if(phase===3){siwcPlan.checked=true;siwcContinue.clicked();if(!siwcAccount.smokeValid||!siwcAccount.accountState.pending||siwcAccount.accountState.has_session){fail("plan scope gate");return}backend.siwcCancel();siwcAccount.close();phase=4}
             else if(phase===4){if(!JSON.parse(backend.siwcLoadModels(true)).error||!JSON.parse(backend.siwcPropose("fictional","fake","[]",true)).error||!JSON.parse(backend.siwcDiscover("fictional","fake","[]",false,true)).error||!JSON.parse(backend.siwcCatalogueSend(true)).error){fail("unverified plan denial");return}aiHelpButton.clicked();phase=5}
             else if(phase===5&&siwcPlaylist.opened){
                 if(root.centralView!=="ai-chat"||!siwcPlaylist.visible||libraryMediaPane.visible||siwcLoad.enabled||siwcSend.enabled||siwcCatalogueSend.enabled||siwcCreate.enabled){fail("unverified prompt UI or central routing");return}
+                root.openAiPreferences();phase=55
+            }else if(phase===55&&preferences.opened){
+                if(!preferences.modal||prefsTabs.currentIndex!==4||root.centralView!=="ai-chat"||!siwcPlaylist.visible){fail("preferences overlay must preserve chat");return}
+                preferences.close();phase=56
+            }else if(phase===56&&!preferences.opened){
+                if(root.centralView!=="ai-chat"||!siwcPlaylist.opened){fail("chat should remain after settings");return}
                 if(JSON.parse(backend.smokeFolderChoice()||"{}").preview===true&&backend.aiHelpSmokeAllowed()){
                     root.width=1100;root.height=820;siwcPlaylist.conversation=[{role:"user",content:"Propose-moi une liste pour un jam de blues."},{role:"assistant",content:"On peut partir sur un shuffle dynamique, quelques slow blues et des standards à huit mesures. Tu veux une vingtaine de morceaux ou davantage ?"},{role:"user",content:"Une vingtaine, avec des solos de guitare."},{role:"assistant",content:"D’accord. Je privilégierais le blues électrique et des titres qui laissent de la place à l’improvisation. Écris /playlist quand tu veux préparer la liste."}]
                     phase=6
@@ -6453,6 +6461,208 @@ ApplicationWindow {
         onAccepted: root.bridgeSnapshot = selectedFile.toString()
     }
 
+    Dialog {
+        id:preferences;popupType:Popup.Item;anchors.centerIn:parent;title:"Préférences";modal:true;focus:true
+        width:Math.min(root.width-40,780);height:Math.min(root.height-40,600)
+        property int requestedTab:0
+        property int requestedSubpage:0
+        property int aiSubpage:0
+        function showAiSettings(page){
+            if(opened){prefsTabs.currentIndex=4;aiSubpage=page}
+            else{requestedTab=4;requestedSubpage=page;open()}
+        }
+        onOpened:{
+            root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
+            root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
+            root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
+            prefsTabs.currentIndex=requestedTab;aiSubpage=requestedSubpage;requestedTab=0;requestedSubpage=0
+        }
+        onClosed:{aiSubpage=0}
+        StackLayout{
+            anchors.fill:parent;currentIndex:preferences.aiSubpage
+        ColumnLayout{
+            Layout.fillWidth:true;Layout.fillHeight:true;spacing:8
+            TabBar{
+                id:prefsTabs;Layout.fillWidth:true
+                TabButton{text:"Général";icon.name:"preferences-system"}
+                TabButton{text:"Lecture";icon.name:"media-playback-start"}
+                TabButton{text:"Partage";enabled:false}
+                TabButton{text:"Télécharg.";enabled:false}
+                TabButton{text:"Aide IA"}
+                TabButton{text:"Restrictions"}
+                TabButton{text:"Appareils"}
+                TabButton{text:"Avancé"}
+            }
+            StackLayout{
+                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
+                        TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
+                    Item{Layout.preferredHeight:8}
+                    Label{text:"Affichage de la bibliothèque";font.bold:true}
+                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
+                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
+                    RowLayout{
+                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
+                        ComboBox{
+                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
+                            textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
+                            onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
+                        }
+                    }
+                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Lecture de la musique locale";font.bold:true}
+                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
+                        Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
+                        Label{text:Math.round(root.prefVolume*100)+" %"}}
+                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
+                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
+                    CheckBox{text:"Fondu enchaîné";enabled:false}
+                    CheckBox{text:"Amélioration du son";enabled:false}
+                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
+                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+                    Item{Layout.fillHeight:true}
+                }
+                Label{text:"Partage Apple non pris en charge"}
+                Label{text:"Téléchargements automatiques non pris en charge"}
+                ColumnLayout{
+                    Label{text:"Aide IA";font.bold:true;font.pixelSize:18}
+                    Label{text:"Facultative et désactivée par défaut. Aucun catalogue ni prompt n’est transmis automatiquement.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA";checked:backend.aiOptIn;onClicked:{
+                        const requested=checked
+                        if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}else root.prefError=""
+                    }}
+                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:siwcAccount.open()}
+                    RowLayout{Layout.fillWidth:true
+                        Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:backend.aiOptIn&&siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:siwcPlaylist.loadModels()}
+                        ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged}
+                    }
+                    CheckBox{id:siwcWeb;Layout.fillWidth:true;enabled:backend.aiOptIn&&!siwcPlaylist.engaged;text:"Autoriser la recherche Web (selon modèle et compte)"}
+                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le chat ne lit pas la collection avant /playlist. Chaque envoi utilise le forfait ChatGPT autorisé."}
+                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:remoteControl.open()}
+                    Button{text:"Ouvrir Aide IA";enabled:backend.aiOptIn;onClicked:{preferences.close();siwcPlaylist.open()}}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Restrictions";font.bold:true}
+                    CheckBox{text:"Contrôle parental par classification";enabled:false}
+                    CheckBox{text:"Aucun transfert IA automatique";checked:true;enabled:false}
+                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Label{text:"Appareils et sécurité";font.bold:true}
+                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
+                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
+                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
+                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
+                    Item{Layout.fillHeight:true}
+                }
+                ColumnLayout{
+                    Layout.fillWidth:true;Layout.fillHeight:true
+                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
+                    RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
+                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
+                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
+                        TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
+                    ButtonGroup{id:prefMode}
+                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
+                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
+                    Label{text:backend.nativeEditable?"Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé.":"Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
+                    Item{Layout.fillHeight:true}
+                    Label{text:"Bibliothèque actuelle";font.bold:true}
+                    TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
+                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
+                }
+            }
+            Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
+            RowLayout{
+                Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                Button{text:"Annuler";onClicked:preferences.close()}
+                Button{text:"OK";onClicked:{
+                    if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
+                        root.masterVolume=root.prefVolume;preferences.close()
+                    }else root.prefError=backend.status
+                }}
+            }
+        }
+            Item {
+                id:siwcAccount;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:preferences.opened&&preferences.aiSubpage===1
+                function open(){preferences.showAiSettings(1)}
+                function close(){if(opened)preferences.close()}
+                property var accountState:({})
+        property string message:""
+        property var accounts:[]
+        property bool smokeValid:false
+        function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
+        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=accounts.length>1?1:0;}
+        onOpenedChanged:if(opened){message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()} else {backend.siwcCancel();smokeValid=false}
+        Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
+        ColumnLayout{
+            anchors.fill:parent;spacing:10
+            Label{text:"Préférences · Compte ChatGPT";font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
+            ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
+            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
+            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
+            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
+                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
+                // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
+                if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
+                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&(siwcPlan.checked?(result.url.includes("offline_access")&&result.url.includes("resource.invoke")&&result.url.includes("chatgpt.tokens.use.direct")):!result.url.includes("offline_access"))
+                }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
+                siwcAccount.refresh()
+            }}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
+            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
+            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.accountKey="";siwcAccount.refresh()}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
+            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:{preferences.close();siwcPlaylist.open()}}
+
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
+            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
+            Item{Layout.fillHeight:true}
+            Button{text:"Retour aux préférences";Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
+        }
+    }
+
+
+            Item {
+                id:remoteControl;Layout.fillWidth:true;Layout.fillHeight:true
+                readonly property bool opened:preferences.opened&&preferences.aiSubpage===2
+                function open(){preferences.showAiSettings(2)}
+                function close(){if(opened)preferences.close()}
+                property string message:""
+        onOpenedChanged:if(opened){root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
+        ColumnLayout{
+            anchors.fill:parent;spacing:9
+            Label{text:"Préférences · Commande distante";font.pixelSize:22;font.bold:true}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
+            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
+            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
+            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
+            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
+            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:{preferences.close();remoteInbox.open()}}
+            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
+            Item{Layout.fillHeight:true}
+            Button{text:"Retour aux préférences";Layout.alignment:Qt.AlignRight;onClicked:preferences.showAiSettings(0)}
+        }
+    }
+
+
+        }
+    }
     header: Item {
         id:chromeHeader
         visible:!root.miniPlayer
@@ -6498,6 +6708,15 @@ ApplicationWindow {
                         color:root.palette.alternateBase;radius:3
                         Image{id:nowPlayingArt;anchors.fill:parent;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false}
                         Label{anchors.centerIn:parent;visible:nowPlayingArt.status!==Image.Ready;text:"♫";font.pixelSize:17;color:root.palette.mid}
+                        MouseArea{
+                            id:nowPlayingCoverClick;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
+                            acceptedButtons:Qt.LeftButton;activeFocusOnTab:true
+                            Accessible.role:Accessible.Button;Accessible.name:"Ouvrir le mini-lecteur"
+                            onClicked:root.enterMini()
+                            Keys.onReturnPressed:root.enterMini()
+                            Keys.onSpacePressed:root.enterMini()
+                            ToolTip.visible:containsMouse;ToolTip.text:Accessible.name
+                        }
                     }
                     ColumnLayout {
                         Layout.fillWidth:true;Layout.fillHeight:true;spacing:1
@@ -6849,7 +7068,7 @@ ApplicationWindow {
         Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.palette.mid }
         StackLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
-            currentIndex: root.deviceView?3:({"library":0,"playlists":1,"visual":2,"ai-chat":4,"ai-inbox":5,"preferences":6,"ai-account":7,"ai-remote-settings":8,"ai-fixture":9}[root.centralView]||0)
+            currentIndex: root.deviceView?3:({"library":0,"playlists":1,"visual":2,"ai-chat":4,"ai-inbox":5,"ai-fixture":6}[root.centralView]||0)
             Item {
                 id:libraryMediaPane
                 Layout.fillWidth: true; Layout.fillHeight: true
@@ -7825,200 +8044,6 @@ ApplicationWindow {
     }
 
             Item {
-                id:preferences;Layout.fillWidth:true;Layout.fillHeight:true
-                readonly property bool opened:root.centralView==="preferences"&&!root.deviceView
-                function open(){root.openCentralPane("preferences")}
-                function close(){if(opened)root.closeCentralView()}
-                property int requestedTab:0
-        onOpenedChanged:if(opened){
-            root.prefCopy=backend.copyMode;root.prefParent=backend.mediaParent;root.prefName=backend.mediaName
-            root.prefLibraryName=backend.libraryName||"Bibliothèque musicale"
-            root.prefVolume=root.masterVolume;root.prefRememberPlayback=backend.rememberPlayback;root.prefTableLayout=JSON.parse(JSON.stringify(root.tableLayout));root.prefError=""
-            prefsTabs.currentIndex=requestedTab;requestedTab=0
-        }
-        ColumnLayout{
-            anchors.fill:parent;anchors.margins:18;spacing:8
-            Label{text:"Préférences";font.pixelSize:24;font.bold:true}
-            TabBar{
-                id:prefsTabs;Layout.fillWidth:true
-                TabButton{text:"Général";icon.name:"preferences-system"}
-                TabButton{text:"Lecture";icon.name:"media-playback-start"}
-                TabButton{text:"Partage";enabled:false}
-                TabButton{text:"Télécharg.";enabled:false}
-                TabButton{text:"Aide IA"}
-                TabButton{text:"Restrictions"}
-                TabButton{text:"Appareils"}
-                TabButton{text:"Avancé"}
-            }
-            StackLayout{
-                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:prefsTabs.currentIndex
-                ColumnLayout{
-                    Layout.fillWidth:true;Layout.fillHeight:true
-                    RowLayout{Layout.fillWidth:true;Label{text:"Nom de la bibliothèque";Layout.preferredWidth:180}
-                        TextField{Layout.fillWidth:true;text:root.prefLibraryName;onTextEdited:root.prefLibraryName=text}}
-                    Item{Layout.preferredHeight:8}
-                    Label{text:"Affichage de la bibliothèque";font.bold:true}
-                    CheckBox{text:"Afficher les notes par étoiles";checked:(root.prefTableLayout.hidden||[]).indexOf("rating")<0;onClicked:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.hidden=p.hidden.filter(k=>k!=="rating");if(!checked)p.hidden.push("rating");root.prefTableLayout=p}}
-                    CheckBox{text:"Afficher les cases à cocher des morceaux";enabled:false}
-                    RowLayout{
-                        Label{text:"Taille des lignes";Layout.preferredWidth:180}
-                        ComboBox{
-                            model:[{label:"Compacte",value:18},{label:"Moyenne",value:22},{label:"Grande",value:28},{label:"Très grande",value:34}]
-                            textRole:"label";valueRole:"value";currentIndex:Math.max(0,model.findIndex(v=>v.value===root.prefTableLayout.row_height))
-                            onActivated:{let p=JSON.parse(JSON.stringify(root.prefTableLayout));p.row_height=currentValue;root.prefTableLayout=p}
-                        }
-                    }
-                    Label{text:"Les largeurs et colonnes se règlent dans Affichage → Options d’affichage (Ctrl+J).";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Lecture de la musique locale";font.bold:true}
-                    RowLayout{Label{text:"Volume principal";Layout.preferredWidth:180}
-                        Slider{Layout.preferredWidth:250;from:0;to:1;value:root.prefVolume;onMoved:root.prefVolume=value}
-                        Label{text:Math.round(root.prefVolume*100)+" %"}}
-                    CheckBox{text:"Mémoriser la position du dernier morceau";checked:root.prefRememberPlayback;onClicked:root.prefRememberPlayback=checked}
-                    Label{text:"La reprise reste manuelle dans Contrôles. Aucun fichier n’est lu à l’ouverture.";wrapMode:Text.WordWrap;Layout.fillWidth:true;opacity:0.75}
-                    CheckBox{text:"Fondu enchaîné";enabled:false}
-                    CheckBox{text:"Amélioration du son";enabled:false}
-                    CheckBox{text:"Égalisation automatique du volume";enabled:false}
-                    Label{text:"Les réglages individuels de début, fin et volume se trouvent dans les informations du morceau.";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                    Item{Layout.fillHeight:true}
-                }
-                Label{text:"Partage Apple non pris en charge"}
-                Label{text:"Téléchargements automatiques non pris en charge"}
-                ColumnLayout{
-                    Label{text:"Aide IA";font.bold:true;font.pixelSize:18}
-                    Label{text:"Facultative et désactivée par défaut. Aucun catalogue ni prompt n’est transmis automatiquement.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    CheckBox{id:prefAiOptIn;text:"Activer l’Aide IA";checked:backend.aiOptIn;onClicked:{
-                        const requested=checked
-                        if(!backend.saveAiOptIn(requested)){root.prefError=backend.status;checked=backend.aiOptIn}else root.prefError=""
-                    }}
-                    Button{text:"Compte ChatGPT…";enabled:backend.aiOptIn;onClicked:siwcAccount.open()}
-                    RowLayout{Layout.fillWidth:true
-                        Button{id:siwcLoad;text:"Charger les modèles du compte";enabled:backend.aiOptIn&&siwcPlaylist.authorized&&!siwcPlaylist.engaged;onClicked:siwcPlaylist.loadModels()}
-                        ComboBox{id:siwcModel;Layout.fillWidth:true;model:siwcPlaylist.models;textRole:"name";enabled:siwcPlaylist.authorized&&!siwcPlaylist.engaged}
-                    }
-                    CheckBox{id:siwcWeb;Layout.fillWidth:true;enabled:backend.aiOptIn&&!siwcPlaylist.engaged;text:"Autoriser la recherche Web (selon modèle et compte)"}
-                    Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Le chat ne lit pas la collection avant /playlist. Chaque envoi utilise le forfait ChatGPT autorisé."}
-                    Button{text:"Commande distante depuis téléphone…";enabled:backend.aiOptIn;onClicked:remoteControl.open()}
-                    Button{text:"Ouvrir Aide IA";enabled:backend.aiOptIn;onClicked:siwcPlaylist.open()}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Restrictions";font.bold:true}
-                    CheckBox{text:"Contrôle parental par classification";enabled:false}
-                    CheckBox{text:"Aucun transfert IA automatique";checked:true;enabled:false}
-                    Label{text:"Wapititune ne se connecte à aucun compte Apple et n’accède à aucun Store. Les contrôles parentaux ne sont pas encore disponibles.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Label{text:"Appareils et sécurité";font.bold:true}
-                    CheckBox{text:"Empêcher toute synchronisation automatique";checked:true;enabled:false}
-                    CheckBox{text:"Synchroniser via Wi-Fi";enabled:false}
-                    CheckBox{text:"Sauvegarder automatiquement les appareils";enabled:false}
-                    Label{text:"La détection USB n’est jamais lancée sans action. Aucun appareil ne sera modifié tant que sa compatibilité n’a pas été vérifiée.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-                    Button{text:"Gestion des appareils…";onClicked:{preferences.close();root.openDevice()}}
-                    Item{Layout.fillHeight:true}
-                }
-                ColumnLayout{
-                    Layout.fillWidth:true;Layout.fillHeight:true
-                    Label{text:"Emplacement du dossier RockDock Media";font.bold:true}
-                    RowLayout{Layout.fillWidth:true;TextField{Layout.fillWidth:true;text:root.prefParent;readOnly:true;selectByMouse:true}
-                        Button{text:"Modifier…";onClicked:{root.mediaPickerContext="preferences";mediaParentPicker.open()}}}
-                    RowLayout{Label{text:"Nom du dossier";Layout.preferredWidth:150}
-                        TextField{Layout.fillWidth:true;text:root.prefName;onTextEdited:root.prefName=text}}
-                    ButtonGroup{id:prefMode}
-                    RadioButton{text:"Référencer les fichiers en place (sans copie)";checked:!root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=false}
-                    RadioButton{text:"Copier les fichiers vers un nouveau dossier organisé lors d’un import";checked:root.prefCopy;ButtonGroup.group:prefMode;onClicked:root.prefCopy=true}
-                    Label{text:backend.nativeEditable?"Les ajouts à un ITL éditable acceptent les références ou les copies organisées, après confirmation explicite. Les copies exigent un dossier média dédié hors du dossier de gestion de l’ITL. Aucun original n’est déplacé.":"Les originaux restent intacts. Les catalogues locaux peuvent référencer les fichiers ou utiliser une copie gérée vérifiée.";wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.75}
-                    Item{Layout.fillHeight:true}
-                    Label{text:"Bibliothèque actuelle";font.bold:true}
-                    TextField{Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:backend.catalog||"Aucune"}
-                    Button{text:"Exporter une copie XML…";enabled:backend.catalog.length>0&&!backend.busy;onClicked:saveXml.open()}
-                }
-            }
-            Label{visible:root.prefError.length>0;text:root.prefError;color:"#b03030";wrapMode:Text.WordWrap;Layout.fillWidth:true}
-            RowLayout{
-                Layout.fillWidth:true;Item{Layout.fillWidth:true}
-                Button{text:"Annuler";onClicked:preferences.close()}
-                Button{text:"OK";onClicked:{
-                    if(backend.savePreferences(root.prefCopy,root.prefParent,root.prefName,root.prefLibraryName,root.prefVolume,JSON.stringify(root.prefTableLayout),root.prefRememberPlayback)){
-                        root.masterVolume=root.prefVolume;preferences.close()
-                    }else root.prefError=backend.status
-                }}
-            }
-        }
-    }
-
-            Item {
-                id:siwcAccount;Layout.fillWidth:true;Layout.fillHeight:true
-                readonly property bool opened:root.centralView==="ai-account"&&!root.deviceView
-                function open(){root.openCentralPane("ai-account")}
-                function close(){if(opened)root.closeCentralView()}
-                property var accountState:({})
-        property string message:""
-        property var accounts:[]
-        property bool smokeValid:false
-        function refresh(){accountState=JSON.parse(backend.siwcPoll());if(accountState.message)message=accountState.message}
-        function loadAccounts(){const v=JSON.parse(backend.siwcProfiles());accounts=[{id:-1,email:"Ajouter un compte ChatGPT"}].concat(v.profiles||[]);if(v.error)message=v.error;accountChoice.currentIndex=accounts.length>1?1:0;}
-        onOpenedChanged:if(opened){message="";siwcPlan.checked=false;refresh();if(!accountState.pending&&!accountState.disconnecting)loadAccounts()} else {backend.siwcCancel();smokeValid=false}
-        Timer{interval:150;repeat:true;running:siwcAccount.opened;onTriggered:siwcAccount.refresh()}
-        ColumnLayout{
-            anchors.fill:parent;anchors.margins:18;spacing:10
-            Label{text:"Préférences · Compte ChatGPT";font.pixelSize:22;font.bold:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Connexion officielle dans votre navigateur habituel. Wapititune ne demande jamais votre mot de passe, votre code ou votre clé API."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Choisissez une connexion d’identité seule ou autorisez votre forfait pour des demandes séparées. Aucun historique ChatGPT ou Dot, prompt ni collection n’est transmis lors de la connexion."}
-            ComboBox{id:accountChoice;Layout.fillWidth:true;model:siwcAccount.accounts;textRole:"email";enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting;visible:!siwcAccount.accountState.has_session}
-            CheckBox{id:siwcPlan;Layout.fillWidth:true;visible:!siwcAccount.accountState.has_session;enabled:!siwcAccount.accountState.pending&&!siwcAccount.accountState.disconnecting;text:"Autoriser mon forfait ChatGPT (optionnel)"}
-            Label{Layout.fillWidth:true;visible:siwcPlan.visible&&siwcPlan.checked;wrapMode:Text.WordWrap;text:"Les demandes IA éligibles utilisent votre forfait et, selon votre compte, vos crédits. Les limites sont partagées avec les autres applications. Chaque envoi est à confirmer; aucun basculement vers une clé API facturée."}
-            Button{id:siwcContinue;Layout.fillWidth:true;text:"Continuer avec ChatGPT";highlighted:true;enabled:backend.aiOptIn&&!siwcAccount.accountState.pending&&!siwcAccount.accountState.has_session&&!siwcAccount.accountState.disconnecting&&accountChoice.currentIndex>=0;onClicked:{
-                const result=JSON.parse(backend.siwcStart(siwcAccount.accounts[accountChoice.currentIndex].id,siwcPlan.checked,true));if(result.error){siwcAccount.message=result.error;return}
-                // Test mode only suppresses the browser on the explicitly synthetic fixture. No fake success state.
-                if(backend.smokeCaptureMode==="siwc-browser"&&backend.aiHelpSmokeAllowed()){
-                    siwcAccount.smokeValid=result.url.startsWith("https://auth.openai.com/api/accounts/authorize?")&&result.url.includes("client_id=dynamic_agent_client")&&result.url.includes("code_challenge_method=S256")&&result.url.includes("scope=openid%20profile%20email")&&(siwcPlan.checked?(result.url.includes("offline_access")&&result.url.includes("resource.invoke")&&result.url.includes("chatgpt.tokens.use.direct")):!result.url.includes("offline_access"))
-                }else if(!Qt.openUrlExternally(result.url)){backend.siwcCancel();siwcAccount.message="Impossible d’ouvrir le navigateur."}
-                siwcAccount.refresh()
-            }}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.connected?"Identité vérifiée : "+siwcAccount.accountState.account.email:"Session expirée. Déconnectez-vous puis reconnectez-vous.";font.bold:true}
-            Button{text:"Annuler la connexion";visible:!!siwcAccount.accountState.pending;onClicked:{backend.siwcCancel();siwcAccount.refresh()}}
-            Button{text:"Déconnecter le compte";visible:!!siwcAccount.accountState.has_session;onClicked:{backend.siwcSignOut();siwcPlaylist.reset();siwcPlaylist.models=[];siwcPlaylist.authorized=false;siwcPlaylist.accountKey="";siwcAccount.refresh()}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;visible:!!siwcAccount.accountState.has_session;text:siwcAccount.accountState.account&&siwcAccount.accountState.account.plan?"Forfait autorisé par OpenAI. Aucun envoi automatique.":"Identité seule, pas d’autorisation d’inférence. Déconnectez-vous et reconnectez-vous avec le forfait si souhaité."}
-            Button{text:"Proposer une liste avec ChatGPT…";visible:!!siwcAccount.accountState.has_session;enabled:!!(siwcAccount.accountState.account&&siwcAccount.accountState.account.plan);onClicked:siwcPlaylist.open()}
-
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:siwcAccount.message}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Les jetons restent uniquement en mémoire; une nouvelle connexion sera nécessaire au prochain démarrage."}
-            Button{text:"Gérer mon compte et mon usage sur ChatGPT";onClicked:Qt.openUrlExternally("https://chatgpt.com/settings/usage")}
-            Item{Layout.fillHeight:true}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:root.openAiPreferences()}
-        }
-    }
-
-            Item {
-                id:remoteControl;Layout.fillWidth:true;Layout.fillHeight:true
-                readonly property bool opened:root.centralView==="ai-remote-settings"&&!root.deviceView
-                function open(){root.openCentralPane("ai-remote-settings")}
-                function close(){if(opened)root.closeCentralView()}
-                property string message:""
-        onOpenedChanged:if(opened){root.remoteLease=JSON.parse(backend.remotePoll());remoteConsent.checked=false;message=""}
-        ColumnLayout{
-            anchors.fill:parent;anchors.margins:18;spacing:9
-            Label{text:"Préférences · Commande distante";font.pixelSize:22;font.bold:true}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Autorisation facultative, pour un assistant qui a déjà accès à cette session Linux. Choisissez une boîte de propositions à approuver plus tard sur l’ordinateur, ou une confirmation immédiate au téléphone."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Wapititune vérifie le même compte Linux, une capacité locale et la confirmation unique de la proposition. Il ne peut pas prouver que le programme appelant est votre Dot ni que le clic vient du téléphone. Activez uniquement si vous faites confiance aux programmes de votre compte."}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Recherche musicale locale : titre, artiste, album, genre, durée, identifiant persistant, année, note et nombre d’écoutes si disponibles, aucun chemin ni audio. 100 résultats par page, 128 recherches par demande, une proposition par demande (100 occurrences). La boîte garde au plus 100 propositions et accepte jusqu’à 100 demandes par activation. Le mode téléphone immédiat reste limité à 2 h / 20 demandes. Aucune suppression, édition ou synchronisation, ni ITL historique. Pas de port réseau ni jeton permanent."}
-            CheckBox{id:remoteConsent;visible:!root.remoteLease.active;Layout.fillWidth:true;text:"J’autorise ce mode local distant pour cette bibliothèque.";enabled:backend.aiOptIn&&backend.nativeEditable&&!backend.busy}
-            Button{id:remoteDeferredEnableButton;visible:!root.remoteLease.active;highlighted:true;text:"Activer la boîte de propositions (jusqu’à fermeture)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnableDeferred(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Les nouvelles propositions restent en attente. Aucune création à distance."}}}
-            Button{id:remoteEnableButton;visible:!root.remoteLease.active;text:"Confirmation immédiate au téléphone (2 h)";enabled:remoteConsent.enabled&&remoteConsent.checked;onClicked:{const v=JSON.parse(backend.remoteEnable(remoteConsent.checked));remoteConsent.checked=false;if(v.error)remoteControl.message=v.error;else{root.remoteLease=v;remoteControl.message="Autorisation locale active. Demandez maintenant à votre assistant de créer une liste, puis confirmez la proposition au téléphone."}}}
-            Label{visible:!!root.remoteLease.active;Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Actif · "+(root.remoteLease.deferred?"boîte ouverte jusqu’à fermeture":Math.ceil((root.remoteLease.expires_seconds||0)/60)+" min restantes")+" · "+(root.remoteLease.remaining_prompts||0)+" demandes restantes · "+(root.remoteLease.status||"");font.bold:true}
-            Button{text:"Ouvrir la boîte de propositions ("+root.remoteDrafts.length+")";onClicked:remoteInbox.open()}
-            Button{id:remoteRevokeButton;text:"Révoquer immédiatement";visible:!!root.remoteLease.active;onClicked:{backend.remoteStop();root.remoteLease=({active:false});remoteControl.message="Révoqué. Les propositions reçues restent dans la boîte; aucune liste n’est créée."}}
-            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:remoteControl.message}
-            Item{Layout.fillHeight:true}
-            Button{text:"Fermer";Layout.alignment:Qt.AlignRight;onClicked:root.openAiPreferences()}
-        }
-    }
-
-            Item {
                 id:aiHelpDialog;Layout.fillWidth:true;Layout.fillHeight:true
                 readonly property bool opened:root.centralView==="ai-fixture"&&!root.deviceView
                 property var fixtureRows:[]
@@ -8037,7 +8062,7 @@ ApplicationWindow {
         function clearSession(){
             backend.aiHelpCancel();bridgeDirectory="";aiExport.text="";aiInput.text="";review=({});aiConfirm.checked=false
         }
-        function openPreferences(){root.openAiPreferences()}
+        function openPreferences(){aiHelpDialog.close();root.openAiPreferences()}
         onOpenedChanged:if(opened){
             backend.aiHelpEnable(backend.aiOptIn);clearSession();aiCatalogMode.checked=false;aiPrompt.text="";expert=false
             journal=backend.aiOptIn?"Préparez une demande locale. Aucun accès actif.":"Aide IA désactivée dans les préférences."
