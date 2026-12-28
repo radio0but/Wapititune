@@ -785,7 +785,68 @@ ApplicationWindow {
     readonly property var currentSmartEntry:backend.selectedPlaylist?root.playlistRows.find(p=>Number(p.ordinal)===backend.selectedOrdinal):null
     readonly property string currentSmartNotice:root.smartPlaylistNotice(root.currentSmartEntry)
     readonly property bool hasSmartExportLists:root.playlistRows.some(p=>p.smart&&!p.system&&!p.folder)
-    property var editablePlaylists:playlistRows.filter(p=>p.editable&&!p.folder&&!p.smart)
+    property var editablePlaylists:playlistRows.filter(p=>p.editable&&!p.folder&&!p.smart&&!p.system&&p.visible!==false)
+    // Window-level drag source: delegates are clipped/recycled by the song list.
+    // Snapshot the ordered selection before moving the current row. Consume it
+    // once, only at a valid target, against the same catalogue and revision.
+    property int playlistDragSerial:0
+    function canDropTracks(row){
+        return root.canOrganizePlaylists&&row&&row.editable&&!row.system&&!row.folder&&!row.smart&&row.visible!==false&&
+            playlistDrag.catalog===backend.catalog&&playlistDrag.revision===backend.playlistRevision&&playlistDrag.trackIds.length>0&&
+            !playlistDrag.consumed&&playlistDrag.sourceOrdinal!==Number(row.ordinal)
+    }
+    function beginPlaylistDrag(row,index,pos){
+        if(!root.canOrganizePlaylists||!row.track_id||!root.editablePlaylists.length)return 0
+        if(playlistDrag.Drag.active)playlistDrag.Drag.cancel()
+        const rows=root.isRowSelected(row,index)?root.selectedRows():[row]
+        const ids=rows.map(r=>String(r.track_id))
+        if(!ids.length||ids.some(id=>!id.length))return 0
+        playlistDrag.trackIds=ids;playlistDrag.title=String(row.title||"")
+        playlistDrag.catalog=backend.catalog;playlistDrag.revision=backend.playlistRevision
+        playlistDrag.sourceOrdinal=backend.selectedPlaylist?backend.selectedOrdinal:-1
+        playlistDrag.consumed=false
+        playlistDrag.x=pos.x-10;playlistDrag.y=pos.y-10
+        const serial=++root.playlistDragSerial
+        playlistDrag.Drag.active=true
+        return serial
+    }
+    function movePlaylistDrag(serial,pos){
+        if(serial!==root.playlistDragSerial||!playlistDrag.Drag.active)return
+        playlistDrag.x=pos.x-10;playlistDrag.y=pos.y-10
+    }
+    function finishPlaylistDrag(serial,cancel){
+        if(!serial||serial!==root.playlistDragSerial||!playlistDrag.Drag.active)return
+        if(cancel||playlistDrag.catalog!==backend.catalog||playlistDrag.revision!==backend.playlistRevision)playlistDrag.Drag.cancel()
+        else playlistDrag.Drag.drop()
+        playlistDrag.Drag.active=false;playlistDrag.trackIds=[]
+    }
+    function dropTracks(row,event){
+        if(event.source!==playlistDrag||!root.canDropTracks(row))return false
+        // Re-resolve the current target rather than trust the delegate snapshot.
+        const target=root.playlistRows.find(p=>Number(p.ordinal)===Number(row.ordinal)&&p.persistent_id===row.persistent_id)
+        if(!root.canDropTracks(target))return false
+        playlistDrag.consumed=true
+        const ids=JSON.stringify(playlistDrag.trackIds)
+        event.accept(Qt.CopyAction)
+        backend.appendTracks(Number(target.ordinal),ids)
+        return true
+    }
+    Rectangle{
+        id:playlistDrag;parent:root.contentItem;z:9999;visible:Drag.active
+        width:184;height:30;radius:6;color:root.palette.highlight
+        property var trackIds:[]
+        property string title:""
+        property string catalog:""
+        property string revision:""
+        property int sourceOrdinal:-1
+        property bool consumed:false
+        Drag.active:false;Drag.keys:["rockdock-track"];Drag.source:playlistDrag
+        Drag.supportedActions:Qt.CopyAction;Drag.proposedAction:Qt.CopyAction
+        Drag.hotSpot.x:10;Drag.hotSpot.y:10
+        Label{anchors.fill:parent;anchors.margins:5;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
+            text:(playlistDrag.trackIds.length===1?"＋  "+playlistDrag.title:"＋  "+playlistDrag.trackIds.length+qsTranslate("WapitituneUI", " morceaux"));color:root.palette.highlightedText;elide:Text.ElideRight}
+    }
+    Shortcut{sequence:"Escape";enabled:playlistDrag.Drag.active;onActivated:root.finishPlaylistDrag(root.playlistDragSerial,true)}
     property bool showSystemLists:false
     property var collapsedPlaylistFolders:({})
     function playlistTree(source,collapsed,showSystem){
@@ -3867,6 +3928,77 @@ ApplicationWindow {
         }
     }
     Timer{
+        id:playlistDragSmoke;interval:150;repeat:true
+        running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="playlist-drag-drop"
+        property int phase:0;property int ticks:0
+        property var expected:[]
+        property var scenario:({})
+        function fail(msg){stop();backend.smokeLog("Playlist drag smoke: "+msg+" / "+backend.status);Qt.exit(239)}
+        function row(name){return root.playlistRows.find(p=>p.name===name)}
+        function pointer(from,name){
+            const first=songTable.itemAtIndex(from)
+            const i=root.sidebarPlaylistRows.findIndex(p=>p.name===name)
+            let target=playlistList.itemAtIndex(i)
+            if(i<0||!target||!first)return false
+            const a=first.mapToItem(null,25,10),b=target.mapToItem(null,target.width/2,target.height/2)
+            return backend.smokeDrag(a.x,a.y,b.x,b.y)
+        }
+        onTriggered:{
+            if(++ticks>275){fail("timeout "+phase);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){
+                scenario=JSON.parse(backend.smokeFolderChoice())
+                if(!row(scenario.playlist)){fail("source absent");return}
+                if(scenario.kind==="historical"){root.openPlaylist(Number(row(scenario.playlist).ordinal),scenario.playlist);phase=10;return}
+                backend.createLocalPlaylist("Fictional drag target");phase=1
+            }else if(phase===1&&row("Fictional drag target")){
+                root.openPlaylist(Number(row(scenario.playlist).ordinal),scenario.playlist);phase=2
+            }else if(phase===2&&root.trackRows.length===3&&songTable.itemAtIndex(0)){
+                expected=root.trackRows.map(r=>String(r.track_id))
+                if(expected[0]!==expected[2]||expected[0]===expected[1]){fail("source repeat");return}
+                root.selectTracks(1,"single")
+                if(!pointer(1,"Fictional drag target")){fail("single event");return}
+                phase=3
+            }else if(phase===3){
+                const dest=row("Fictional drag target")
+                if(Number(dest.count)!==1){fail("single count "+dest.count);return}
+                root.openPlaylist(Number(row(scenario.playlist).ordinal),scenario.playlist);phase=4
+            }else if(phase===4&&root.trackRows.length===3&&songTable.itemAtIndex(0)){
+                root.selectDisplayed()
+                if(root.selectedRows().length!==3||!pointer(0,"Fictional drag target")){fail("multi event");return}
+                phase=5
+            }else if(phase===5){
+                if(Number(row("Fictional drag target").count)!==4||Number(row(scenario.playlist).count)!==3){fail("multi count/source changed");return}
+                root.openPlaylist(Number(row(scenario.playlist).ordinal),scenario.playlist);phase=6
+            }else if(phase===6&&root.trackRows.length===3&&songTable.itemAtIndex(0)){
+                // Drop on the source playlist (no self-duplication), and outside
+                // any drop zone (cancelled copy).
+                root.selectDisplayed()
+                if(!pointer(0,scenario.playlist)){fail("self event");return}
+                if(!row("Fictional protected folder")?.folder||!row("Fictional protected smart")?.smart){fail("protected fixture");return}
+                if(!pointer(0,"Fictional protected folder")||!pointer(0,"Fictional protected smart")){fail("protected target event");return}
+                const a=songTable.itemAtIndex(0).mapToItem(null,25,10)
+                if(!backend.smokeDrag(a.x,a.y,root.width-20,root.height-20)){fail("outside event");return}
+                phase=7
+            }else if(phase===7){
+                if(Number(row("Fictional drag target").count)!==4||Number(row(scenario.playlist).count)!==3){fail("invalid target changed");return}
+                root.openPlaylist(Number(row("Fictional drag target").ordinal),"Fictional drag target");phase=8
+            }else if(phase===8&&root.trackRows.length===4){
+                if(JSON.stringify(root.trackRows.map(r=>String(r.track_id)))!==JSON.stringify([expected[1],...expected])){fail("B-A-B-A order");return}
+                backend.smokeLog("PLAYLIST_DRAG_COPY_PASS B-A-B-A, source unchanged, self/outside/folder/smart refused")
+                stop();root.endSmoke()
+            }else if(phase===10&&root.trackRows.length===3&&songTable.itemAtIndex(0)){
+                root.selectDisplayed()
+                if(root.canOrganizePlaylists||!pointer(0,scenario.playlist)){fail("historical gate");return}
+                phase=11
+            }else if(phase===11){
+                if(playlistDrag.Drag.active||Number(row(scenario.playlist).count)!==3){fail("read-only changed");return}
+                backend.smokeLog("PLAYLIST_DRAG_HISTORICAL_DENIED")
+                stop();root.endSmoke()
+            }
+        }
+    }
+    Timer{
         id:selectionPlaylistSmoke;interval:150;repeat:true
         running:backend.smokeCapture.length>0&&backend.smokeCaptureMode==="selection-playlist"
         property int phase:0
@@ -4596,7 +4728,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-") && !backend.smokeCaptureMode.startsWith("i18n-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="playlist-drag-drop" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-") && !backend.smokeCaptureMode.startsWith("i18n-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -5793,9 +5925,9 @@ ApplicationWindow {
         if(!first||!target){Qt.exit(23);return}
         let a=first.mapToItem(null,25,10);let b=target.mapToItem(null,target.width/2,target.height/2)
         if(!backend.smokeDrag(a.x,a.y,b.x,b.y)){Qt.exit(24);return}
-        backend.selectPlaylist(Number(root.sidebarPlaylistRows[index].ordinal),root.sidebarPlaylistRows[index].name)
-        if(root.trackRows.length!==1){Qt.exit(25);return}
-        capturePopup.start()
+        Qt.callLater(()=>{backend.selectPlaylist(Number(root.sidebarPlaylistRows[index].ordinal),root.sidebarPlaylistRows[index].name)
+            if(root.trackRows.length!==1){Qt.exit(25);return}
+            capturePopup.start()})
     }}
     Timer{
         id:thumbnailQueueSmoke;interval:120;repeat:true
@@ -7149,9 +7281,10 @@ ApplicationWindow {
                         ToolTip.text:root.smartPlaylistNotice(modelData)
                         ToolTip.visible:hovered&&ToolTip.text.length>0
                         DropArea {
-                            anchors.fill:parent;keys:["rockdock-track"];enabled:root.canOrganizePlaylists&&modelData.editable&&!modelData.folder&&!modelData.smart
-                            onDropped:function(drop){if(drop.source&&drop.source.trackIds){backend.appendTracks(Number(modelData.ordinal),JSON.stringify(drop.source.trackIds));drop.acceptProposedAction()}}
-                            Rectangle{anchors.fill:parent;visible:parent.containsDrag;color:"transparent";border.color:root.palette.highlight;border.width:2}
+                            anchors.fill:parent;keys:["rockdock-track"];enabled:root.canDropTracks(modelData)
+                            onEntered:function(drag){if(drag.source!==playlistDrag)drag.accepted=false}
+                            onDropped:function(drop){if(!root.dropTracks(modelData,drop))drop.accepted=false}
+                            Rectangle{anchors.fill:parent;visible:parent.containsDrag;color:"transparent";border.color:root.palette.highlight;border.width:2;radius:4}
                         }
                         onClicked:if(modelData.folder)root.togglePlaylistFolder(modelData);else root.openPlaylist(Number(modelData.ordinal),modelData.name)
                         TapHandler{acceptedButtons:Qt.RightButton;onTapped:{root.playlistContextRow=modelData;playlistContextMenu.popup()}}
@@ -7550,22 +7683,18 @@ ApplicationWindow {
                             }
                             Item{Layout.fillWidth:true}
                         }}
-                        Rectangle{
-                            id:trackDrag; width:150;height:28;z:100;visible:dragHandler.active&&root.editablePlaylists.length>0
-                            color:root.palette.highlight
-                            property var trackIds:[]
-                            Drag.active:false
-                            Drag.keys:["rockdock-track"]
-                            Drag.source:trackDrag
-                            Drag.hotSpot.x:10;Drag.hotSpot.y:10
-                            Label{anchors.centerIn:parent;text:trackDrag.trackIds.length>1?trackDrag.trackIds.length+qsTranslate("WapitituneUI", " morceaux"):rowData.title;color:root.palette.highlightedText;elide:Text.ElideRight;width:parent.width-8}
-                        }
                         DragHandler {
-                            id:dragHandler;target:trackDrag;enabled:rowItem.loaded&&root.editablePlaylists.length>0;acceptedButtons:Qt.LeftButton
+                            id:dragHandler;target:null;enabled:rowItem.loaded&&root.canOrganizePlaylists&&root.editablePlaylists.length>0;acceptedButtons:Qt.LeftButton
+                            acceptedDevices:PointerDevice.Mouse|PointerDevice.TouchPad
+                            property int serial:0
+                            property bool cancelled:false
+                            function position(){return rowItem.mapToItem(root.contentItem,centroid.position.x,centroid.position.y)}
                             onActiveChanged:{
-                                if(active){songTable.currentIndex=index;trackDrag.trackIds=root.isRowSelected(rowData,index)?root.selectedRows().map(r=>r.track_id) :[rowData.track_id];trackDrag.Drag.active=true}
-                                else{trackDrag.Drag.drop();trackDrag.Drag.active=false;trackDrag.x=0;trackDrag.y=0}
+                                if(active){cancelled=false;serial=root.beginPlaylistDrag(rowData,index,position())}
+                                else if(serial){const ending=serial;Qt.callLater(()=>root.finishPlaylistDrag(ending,cancelled))}
                             }
+                            onActiveTranslationChanged:if(active&&serial)root.movePlaylistDrag(serial,position())
+                            onCanceled:{cancelled=true;root.finishPlaylistDrag(serial,true)}
                         }
                         TapHandler {
                             enabled:rowItem.loaded;acceptedModifiers:Qt.NoModifier
