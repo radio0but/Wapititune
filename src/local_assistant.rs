@@ -46,7 +46,13 @@ fn private_runtime(path:&Path)->bool{
 fn configured_runtime()->Result<PathBuf,String>{
     let root=std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).ok_or("Répertoire de session utilisateur absent.")?;
     let path=if Path::new("/.flatpak-info").is_file(){
-        root.join("app").join("io.github.radio0but.Wapititune")
+        let visible=root.join("app").join("io.github.radio0but.Wapititune");
+        // Flatpak 1.18 maps its per-app runtime directory through this
+        // particular symlink inside the sandbox; reject every other alias.
+        let canonical=visible.canonicalize().map_err(|_|"Répertoire privé Flatpak indisponible.")?;
+        let sandbox=Path::new("/run/flatpak/app/io.github.radio0but.Wapititune");
+        if canonical!=visible&&canonical!=sandbox{return Err("Répertoire privé Flatpak inattendu.".into())}
+        canonical
     }else{root};
     if !private_runtime(&path){return Err("Répertoire de session non privé (0700) ou invalide.".into())}
     Ok(path)
@@ -404,6 +410,8 @@ mod tests{
         let cli=|op:&str,args:&[&str]|{let out=std::process::Command::new("python3").arg(&helper).arg(op).args(args).env("XDG_RUNTIME_DIR",&root).output().unwrap();assert!(out.status.success(),"{:?}",out);serde_json::from_slice::<Value>(&out.stdout).unwrap()};
         assert_eq!(cli("list",&[])["sessions"],json!([dir.to_str().unwrap()]));
         assert_eq!(cli("metadata",&[dir.to_str().unwrap()]),export());
+        let alias=Path::new("/run/flatpak/app/io.github.radio0but.Wapititune").join(dir.file_name().unwrap());
+        assert_eq!(cli("metadata",&[alias.to_str().unwrap()]),export());
         assert_eq!(fs::metadata(dir.join("bridge.sock")).unwrap().mode()&0o777,0o600);
         drop(bridge);assert!(!dir.exists());fs::remove_dir(private).unwrap();fs::remove_dir(app).unwrap();fs::remove_dir(root).unwrap();
     }

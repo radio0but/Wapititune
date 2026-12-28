@@ -165,9 +165,17 @@ def main():
             return 0
         raw_path=Path(a.session)
         if raw_path.is_absolute():
+            # The new Flatpak runtime resolves the same private app directory
+            # to /run/flatpak/app/<ID> inside the sandbox. The host CLI maps
+            # only that exact app alias back to the validated host root.
+            if raw_path.parent == Path("/run/flatpak/app") / APP_ID:
+                app_root=roots[0]/"app"/APP_ID
+                if app_root not in roots or not FLATPAK_PREFIX.fullmatch(raw_path.name):
+                    raise ValueError("Not a validated Wapititune Flatpak session")
+                raw_path=app_root/raw_path.name
             if raw_path.parent not in roots:
                 raise ValueError("Not a Wapititune session in this runtime")
-            path=session_path(raw_path.parent,a.session)
+            path=session_path(raw_path.parent,str(raw_path))
         else:
             candidates=[root for root in roots if prefix_for(root).fullmatch(raw_path.name)]
             if len(candidates)!=1:

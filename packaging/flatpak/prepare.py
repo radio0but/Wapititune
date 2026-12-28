@@ -27,7 +27,7 @@ with tarfile.open(archive,"r:gz") as tar:
         parts=pathlib.PurePosixPath(x.name).parts
         assert not any(v in {".git","target","__pycache__",".env"} for v in parts),x.name
         assert not any(v.lower().endswith((".itl",".sqlite",".db",".pem",".key")) for v in parts),x.name
-        if x.isfile() and pathlib.PurePosixPath(x.name).suffix in {".rs",".qml",".md",".json",".toml",".py",".sh",".xml"}:
+        if x.isfile() and pathlib.PurePosixPath(x.name).suffix in {".rs",".qml",".md",".json",".toml",".py",".sh",".xml",".ts",".h",".cpp",".desktop",".svg",".qrc",".lock"}:
             data=tar.extractfile(x).read()
             assert b"/home/"+b"uldarik/" not in data,x.name
             assert b"radio0but"+b"@gmail.com" not in data,x.name
