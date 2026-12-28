@@ -1,0 +1,38 @@
+# Maintainer: Marc-André Legault <18723865+radio0but@users.noreply.github.com>
+pkgname=wapititune
+pkgver=@PKGVER@
+pkgrel=1
+_upstreamver=@VERSION@
+pkgdesc='Personal music library and player inspired by classic desktop music collections'
+arch=('x86_64')
+url='https://github.com/radio0but/Wapititune'
+license=('AGPL-3.0-only')
+depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'qt6-svg' 'sqlite' 'ffmpeg' 'curl' 'openssl' 'python')
+makedepends=('rust' 'qt6-shadertools' 'qt6-tools' 'pkgconf' 'gcc' 'make')
+optdepends=('libimobiledevice: read-only Apple USB inventory, not device synchronization')
+source=("https://github.com/radio0but/Wapititune/releases/download/v${_upstreamver}/wapititune-${_upstreamver}-source.tar.gz")
+sha256sums=('@SHA256@')
+
+prepare() {
+    cd "$srcdir/wapititune-${_upstreamver}"
+    mkdir -p .cargo
+    cargo vendor --locked --sync qt-desktop/Cargo.toml cargo-vendor > .cargo/config.toml
+}
+
+build() {
+    cd "$srcdir/wapititune-${_upstreamver}"
+    export QMAKE=qmake6 WAPITITUNE_KDE_SHADOW=0 CARGO_NET_OFFLINE=true
+    "$(qmake6 -query QT_HOST_BINS)/qsb" --qsbversion 64 --glsl '100 es,120,150' -o qt-desktop/assets/shaders/wapitivisual.frag.qsb qt-desktop/assets/shaders/wapitivisual.frag
+    cargo build --release --locked --offline
+    (cd qt-desktop && cargo build --release --locked --offline)
+}
+
+check() {
+    cd "$srcdir/wapititune-${_upstreamver}"
+    CARGO_NET_OFFLINE=true cargo test --locked --offline --lib
+}
+
+package() {
+    cd "$srcdir/wapititune-${_upstreamver}"
+    DESTDIR="$pkgdir" sh packaging/install-linux.sh /usr
+}

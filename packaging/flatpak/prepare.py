@@ -45,6 +45,11 @@ for local in (True,False):
     m["modules"][-1]["sources"][0]=source
     out=dest/("io.github.radio0but.Wapititune.json" if local else "submission-draft.json")
     out.write_text(json.dumps(m,indent=2)+"\n")
+aur=dest/"aur";aur.mkdir()
+recipe=git("show",f"{commit}:packaging/aur/PKGBUILD.in").decode()
+pkgver=version.replace("-alpha.","alpha").replace("-beta.","beta").replace("-rc.","rc")
+assert "-" not in pkgver
+(aur/"PKGBUILD").write_text(recipe.replace("@PKGVER@",pkgver).replace("@VERSION@",version).replace("@SHA256@",sha))
 (dest/"SHA256SUMS").write_text(f"{sha}  {name}\n")
 (dest/"PROVENANCE.json").write_text(json.dumps({"commit":commit,"version":version,"source_sha256":sha,"status":"unpublished candidate"},indent=2)+"\n")
 print(f"{dest}: source {commit}, SHA256 {sha}")
