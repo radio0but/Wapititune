@@ -1847,6 +1847,12 @@ ApplicationWindow {
     property var fileArtworkPlan:({})
     property var fileArtworkAnswer:({})
     readonly property bool fileArtworkSupported:root.infoIds.length===1&&[".mp3",".flac"].some(ext=>String(root.infoData.Location||"").toLowerCase().endsWith(ext))&&root.infoData.Protected!==true
+    readonly property bool canEmbedArtwork:root.fileArtworkSupported&&root.fileArtworkNotPlaying&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
+    function saveDisplayedCover(){
+        if(!root.canEmbedArtwork||!root.coverData.length)return
+        root.fileArtworkId=String(root.infoIds[0]);root.fileArtworkImage="";root.fileArtworkWaiting=true;root.infoError="";root.fileArtworkPlan={}
+        backend.previewCurrentFileArtwork(root.fileArtworkId)
+    }
     readonly property bool fileArtworkNotPlaying:root.infoIds.length===1&&(root.playingTrackId!==root.infoIds[0]||player.playbackState===MediaPlayer.StoppedState)
 
     property bool fileTextEligible:false
@@ -2005,7 +2011,7 @@ ApplicationWindow {
             if(!root.fileArtworkWaiting||!backend.fileArtworkReview.length)return
             const p=JSON.parse(backend.fileArtworkReview);root.fileArtworkWaiting=false
             if(!infoDialog.opened||root.infoIds.length!==1||root.infoIds[0]!==p.track_id||root.fileArtworkId!==p.track_id){backend.discardFileArtworkReview();return}
-            root.fileArtworkPlan=p;fileArtworkConfirmed.checked=false;fileArtworkConfirm.open()
+            root.fileArtworkImage=String(p.new_cover?.path||root.fileArtworkImage);root.fileArtworkPlan=p;fileArtworkConfirmed.checked=false;fileArtworkConfirm.open()
         }
         function onFileArtworkResultChanged(){
             if(!root.fileArtworkApplying||!backend.fileArtworkResult.length)return
@@ -2022,6 +2028,7 @@ ApplicationWindow {
         id:fileArtworkConfirm;anchors.centerIn:parent;modal:true;width:Math.min(root.width-30,620)
         title:qsTranslate("WapitituneUI", "Modifier la pochette du fichier original")
         onRejected:backend.discardFileArtworkReview()
+        onClosed:if(!root.fileArtworkApplying&&!backend.busy)backend.discardFileArtworkReview()
         ColumnLayout{
             width:fileArtworkConfirm.availableWidth;spacing:8
             Label{text:qsTranslate("WapitituneUI", "Attention : cette action modifie le véritable fichier audio utilisé aussi par Elisa, Picard et les autres lecteurs. Elle est différente d’un changement de pochette dans la bibliothèque Wapititune.");font.bold:true;wrapMode:Text.WordWrap;Layout.fillWidth:true}
@@ -2396,14 +2403,19 @@ ApplicationWindow {
                         width:artworkScroll.availableWidth;spacing:10
                         Label{Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Pochette de l’album");font.bold:true;wrapMode:Text.WordWrap}
                         Rectangle {
-                            id:artworkWell;Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(80,Math.min(artworkScroll.availableWidth-12,artworkScroll.availableHeight-105,320));Layout.preferredHeight:Layout.preferredWidth
+                            id:artworkWell;Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(80,Math.min(artworkScroll.availableWidth-12,artworkScroll.availableHeight-140,320));Layout.preferredHeight:Layout.preferredWidth
                             color:root.palette.alternateBase;border.color:root.palette.mid
                             Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
                             Label{anchors.centerIn:parent;text:root.coverData.length?qsTranslate("WapitituneUI", "Image non affichable"):qsTranslate("WapitituneUI", "Aucune pochette");visible:coverImage.status!==Image.Ready}
                             DropArea{anchors.fill:parent;onDropped:drop=>{if(!root.canEditLocalArtwork||!drop.hasUrls||drop.urls.length!==1)return;let url=drop.urls[0].toString();if(!url.startsWith("file:"))return;if(backend.setCover(root.infoIds[0],url)){root.coverData=backend.coverUri(root.infoIds[0]);drop.acceptProposedAction()}else root.infoError=root.displayStatus}}
                         }
                         Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter;color:root.palette.text;opacity:.75;text:root.infoIds.length===1?(root.canEditLocalArtwork?qsTranslate("WapitituneUI", "Glissez une image ici ou choisissez un fichier."):qsTranslate("WapitituneUI", "Pochette en lecture seule")):qsTranslate("WapitituneUI", "Sélectionnez un seul morceau pour gérer sa pochette.")}
-                        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter;font.pixelSize:11;text:qsTranslate("WapitituneUI", "Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.")}
+                        RowLayout{Layout.fillWidth:true;Item{Layout.fillWidth:true}
+                            Button{id:embedDisplayedCoverButton;text:qsTranslate("WapitituneUI", "Enregistrer dans le fichier audio…");enabled:root.canEmbedArtwork&&root.coverData.length>0;highlighted:true;onClicked:root.saveDisplayedCover()}
+                            Item{Layout.fillWidth:true}
+                        }
+                        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter;font.pixelSize:11;text:root.fileArtworkSupported?qsTranslate("WapitituneUI", "La pochette suit le fichier MP3 ou FLAC une fois incorporée. Une sauvegarde et une confirmation sont requises."):qsTranslate("WapitituneUI", "Incorporation physique disponible pour les fichiers MP3 et FLAC compatibles.")}
+
                     }
                 }
                 ColumnLayout{
@@ -5396,12 +5408,11 @@ ApplicationWindow {
                     if(backend.smokeCaptureMode==="lab-profile"&&(r.status!=="committed"||r.target_profile!=="iphone"||r.used!==768||r.resumed!=="AlreadyCommitted"||r.physical_device_access!==false)){Qt.exit(99);return}
                     root.endSmoke()
                 }
-            } else if (backend.smokeCaptureMode==="file-artwork-original") {
+            } else if (["file-artwork-original","file-artwork-current"].includes(backend.smokeCaptureMode)) {
                 if(fileArtworkOriginalSmoke.running)return
                 songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo();infoTabs.currentIndex=1
                 if(!fileArtworkOriginalButton.enabled||root.infoIds.length!==1){Qt.exit(75);return}
-                root.fileArtworkId=root.infoIds[0];root.fileArtworkImage=backend.smokeCoverPath();root.fileArtworkWaiting=true
-                backend.previewFileArtwork(root.fileArtworkId,root.fileArtworkImage);fileArtworkOriginalSmoke.start()
+                if(backend.smokeCaptureMode==="file-artwork-current"){if(!embedDisplayedCoverButton.enabled){Qt.exit(75);return}embedDisplayedCoverButton.clicked()}else{root.fileArtworkId=root.infoIds[0];root.fileArtworkImage=backend.smokeCoverPath();root.fileArtworkWaiting=true;backend.previewFileArtwork(root.fileArtworkId,root.fileArtworkImage)}fileArtworkOriginalSmoke.start()
             } else if (backend.smokeCaptureMode==="artwork") {
                 songTable.currentIndex=0;root.selectedTrackIds=[root.trackRows[0].track_id];root.openTrackInfo()
                 if(!backend.setCover(root.infoIds[0],backend.smokeCoverPath())){Qt.exit(15);return}

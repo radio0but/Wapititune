@@ -472,6 +472,9 @@ pub mod qobject {
         fn refresh_artwork(self:Pin<&mut Self>);
 
         #[qinvokable]
+        #[cxx_name="previewCurrentFileArtwork"]
+        fn preview_current_file_artwork(self:Pin<&mut Self>,id:&QString);
+        #[qinvokable]
         #[cxx_name="previewFileArtwork"]
         fn preview_file_artwork(self:Pin<&mut Self>,id:&QString,source:&QString);
         #[qinvokable]
@@ -862,7 +865,7 @@ enum Outcome {
     FileTextPreview(PathBuf,Value),
     FileTextApplied(PathBuf,Value),
     FileTextFailed(PathBuf,String),
-    FileArtworkPreview(PathBuf,Value),
+    FileArtworkPreview(PathBuf,Value,Option<ArtworkStage>),
     FileArtworkApplied(PathBuf,Value),
     LocalAudioInspected(PathBuf,Value),
     Done(crate::localization::Message),
@@ -1061,6 +1064,7 @@ pub struct Controller {
     file_text_review:QString,
     file_text_result:QString,
     file_artwork_review:QString,
+    file_artwork_stage:Option<ArtworkStage>,
     file_artwork_result:QString,
     native_media_review:QString,
     local_audio_details:QString,
@@ -1149,6 +1153,22 @@ pub struct Controller {
     rx: Option<mpsc::Receiver<Event>>,
     cancel: Option<Arc<AtomicBool>>,
 }
+/// Owns the exact copy of the reviewed, selected library cover. A failed
+/// review, cancellation, completed write or controller shutdown removes it.
+struct ArtworkStage{dir:PathBuf,image:PathBuf}
+impl ArtworkStage{
+    fn create(catalog:&std::path::Path,id:&str)->Result<Self,String>{
+        use std::os::unix::fs::DirBuilderExt;
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let dir=loop{
+            let name=format!("wapititune-cover-review-{}-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),NEXT.fetch_add(1,Ordering::Relaxed));
+            let dir=std::env::temp_dir().join(name);
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir){Ok(())=>break dir,Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e.to_string())}
+        };
+        let stage=Self{image:dir.join("cover.image"),dir};rockdock::catalog::export_artwork(catalog,id,&stage.image)?;Ok(stage)
+    }
+}
+impl Drop for ArtworkStage{fn drop(&mut self){let _=std::fs::remove_file(&self.image);let _=std::fs::remove_dir(&self.dir);}}
 fn local_path(s: &QString) -> PathBuf {
     let text = s.to_string();
     if text.starts_with("file:") {
@@ -3023,19 +3043,33 @@ impl qobject::LibraryController {
         })
     }
     pub fn discard_file_artwork_review(mut self:Pin<&mut Self>){
+        self.as_mut().rust_mut().get_mut().file_artwork_stage=None;
         self.as_mut().set_file_artwork_review(q(""));
+    }
+    pub fn preview_current_file_artwork(mut self:Pin<&mut Self>,id:&QString){
+        if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return}
+        let Some(path)=self.rust().path.clone()else{return};let id=id.to_string();
+        self.as_mut().discard_file_artwork_review();self.as_mut().set_file_artwork_result(q(""));
+        self.start(move|cancel,_|{
+            if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé; fichier intact".into())}
+            let stage=ArtworkStage::create(&path,&id)?;
+            let mut report=rockdock::artwork_write::preview(&path,&id,&stage.image,None)?;
+            if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé; fichier intact".into())}
+            report["catalog_review_path"]=serde_json::json!(path);
+            Ok(Outcome::FileArtworkPreview(path,report,Some(stage)))
+        })
     }
     pub fn preview_file_artwork(mut self:Pin<&mut Self>,id:&QString,source:&QString){
         if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return}
         let Some(path)=self.rust().path.clone()else{return};
         let id=id.to_string();let image=local_path(source);
-        self.as_mut().set_file_artwork_review(q(""));self.as_mut().set_file_artwork_result(q(""));
+        self.as_mut().discard_file_artwork_review();self.as_mut().set_file_artwork_result(q(""));
         self.start(move|cancel,_|{
             if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé; fichier intact".into())}
             let mut report=rockdock::artwork_write::preview(&path,&id,&image,None)?;
             if cancel.load(Ordering::Relaxed){return Err("Aperçu annulé; fichier intact".into())}
             report["catalog_review_path"]=serde_json::json!(path);
-            Ok(Outcome::FileArtworkPreview(path,report))
+            Ok(Outcome::FileArtworkPreview(path,report,None))
         })
     }
     pub fn apply_file_artwork(mut self:Pin<&mut Self>,id:&QString,source:&QString,token:&QString,confirmed:bool){
@@ -3046,8 +3080,10 @@ impl qobject::LibraryController {
         if review["catalog_review_path"].as_str().map(Path::new)!=Some(path.as_path())||review["track_id"].as_str()!=Some(id.as_str())||review["token"].as_str()!=Some(token.as_str())||review["new_cover"]["path"].as_str().map(Path::new)!=Some(image.as_path()){
             self.as_mut().set_local_status(q("Aperçu périmé; aucun fichier modifié."));return
         }
+        let stage=self.as_mut().rust_mut().get_mut().file_artwork_stage.take();
         self.as_mut().set_file_artwork_review(q(""));self.as_mut().set_file_artwork_result(q(""));
         self.start(move|cancel,_|{
+            let _stage=stage;
             if cancel.load(Ordering::Relaxed){return Err("Modification annulée; fichier intact".into())}
             // Once the final atomic exchange begins, finish and verify it
             // even if Cancel is pressed. Never report a completed edit as cancelled.
@@ -4268,8 +4304,8 @@ impl qobject::LibraryController {
                     Ok(Outcome::FileTextFailed(path,e))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().file_text_error(&e);}
                     }
-                    Ok(Outcome::FileArtworkPreview(path,report))=>{
-                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu du fichier original prêt; aucun média modifié."));}
+                    Ok(Outcome::FileArtworkPreview(path,report,stage))=>{
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().rust_mut().get_mut().file_artwork_stage=stage;self.as_mut().set_file_artwork_review(q(&report.to_string()));self.as_mut().set_local_status(q("Aperçu du fichier original prêt; aucun média modifié."));}
                     }
                     Ok(Outcome::FileArtworkApplied(path,report))=>{
                         if self.rust().path.as_ref()==Some(&path){self.as_mut().reset_thumbnails();self.as_mut().set_file_artwork_result(q(&report.to_string()));}

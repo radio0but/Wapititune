@@ -5674,5 +5674,17 @@ Target action: </translation>
         <source>Facultatif</source>
         <translation>Optional</translation>
     </message>
+    <message>
+        <source>Enregistrer dans le fichier audio…</source>
+        <translation>Save in audio file…</translation>
+    </message>
+    <message>
+        <source>La pochette suit le fichier MP3 ou FLAC une fois incorporée. Une sauvegarde et une confirmation sont requises.</source>
+        <translation>Embedded artwork travels with the MP3 or FLAC file. Backup and confirmation are required.</translation>
+    </message>
+    <message>
+        <source>Incorporation physique disponible pour les fichiers MP3 et FLAC compatibles.</source>
+        <translation>Embedding is available for compatible MP3 and FLAC files.</translation>
+    </message>
 </context>
 </TS>
