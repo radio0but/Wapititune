@@ -174,10 +174,7 @@ FocusScope {
                                 sourceSize.width:384;sourceSize.height:384
                                 fillMode:Image.PreserveAspectCrop
                             }
-                            Label{
-                                anchors.centerIn:parent;visible:!tile.art
-                                text:"◉";font.pixelSize:flow.coverSize*.22;color:"#8497ad"
-                            }
+                            Image{anchors.centerIn:parent;visible:!tile.art;source:"qrc:/wapititune/icons/placeholder-disc.svg";width:flow.coverSize*.24;height:width;sourceSize.width:96;sourceSize.height:96}
                         }
                         TapHandler{
                             acceptedButtons:Qt.LeftButton
@@ -232,13 +229,13 @@ FocusScope {
                 }
                 RowLayout{
                     Layout.fillWidth:true
-                    ToolButton{id:prevCover;text:"‹";enabled:flow.selectedIndex>0;Accessible.name:qsTranslate("WapitituneUI", "Album précédent");contentItem:Label{text:prevCover.text;color:prevCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(-1)}}
+                    ToolButton{id:prevCover;icon.source:"qrc:/wapititune/icons/chevron-left.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;enabled:flow.selectedIndex>0;Accessible.name:qsTranslate("WapitituneUI", "Album précédent");onClicked:{flow.forceActiveFocus();flow.step(-1)}}
                     Slider{
                         id:seek;Layout.fillWidth:true;from:0;to:Math.max(0,flow.albumCount-1)
                         enabled:flow.albumCount>1;stepSize:1;value:Math.max(0,flow.selectedIndex)
                         Accessible.name:qsTranslate("WapitituneUI", "Parcourir les albums");onMoved:flow.select(value,false)
                     }
-                    ToolButton{id:nextCover;text:"›";enabled:flow.selectedIndex+1<flow.albumCount;Accessible.name:qsTranslate("WapitituneUI", "Album suivant");contentItem:Label{text:nextCover.text;color:nextCover.enabled?"#edf4f8":"#617382";font.pixelSize:24;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter} onClicked:{flow.forceActiveFocus();flow.step(1)}}
+                    ToolButton{id:nextCover;icon.source:"qrc:/wapititune/icons/chevron-right.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;enabled:flow.selectedIndex+1<flow.albumCount;Accessible.name:qsTranslate("WapitituneUI", "Album suivant");onClicked:{flow.forceActiveFocus();flow.step(1)}}
                     SpinBox{
                         from:1;to:Math.max(1,flow.albumCount);value:Math.max(1,flow.selectedIndex+1);editable:true
                         enabled:flow.albumCount>0;Accessible.name:qsTranslate("WapitituneUI", "Aller à l’album");onValueModified:flow.select(value-1,false)

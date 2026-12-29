@@ -5686,5 +5686,13 @@ Target action: </translation>
         <source>Incorporation physique disponible pour les fichiers MP3 et FLAC compatibles.</source>
         <translation>Embedding is available for compatible MP3 and FLAC files.</translation>
     </message>
+    <message>
+        <source>Monter</source>
+        <translation>Move up</translation>
+    </message>
+    <message>
+        <source>Descendre</source>
+        <translation>Move down</translation>
+    </message>
 </context>
 </TS>

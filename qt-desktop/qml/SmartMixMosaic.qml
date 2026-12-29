@@ -99,8 +99,8 @@ Pane {
         anchors.fill:parent;spacing:8
         RowLayout{Layout.fillWidth:true
             Label{text:mosaic.allLists?qsTranslate("WapitituneUI", "Listes de lecture"):qsTranslate("WapitituneUI", "Genius et listes intelligentes");font.pixelSize:26;font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-            ToolButton{text:"▣";checkable:true;checked:!mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Mosaïque des listes");onClicked:mosaic.modeRequested(false)}
-            ToolButton{text:"☷";checkable:true;checked:mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Vue en liste");onClicked:mosaic.modeRequested(true)}
+            ToolButton{icon.source:"qrc:/wapititune/icons/grid.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;checkable:true;checked:!mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Mosaïque des listes");onClicked:mosaic.modeRequested(false)}
+            ToolButton{icon.source:"qrc:/wapititune/icons/list.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;checkable:true;checked:mosaic.listMode;Accessible.name:qsTranslate("WapitituneUI", "Vue en liste");onClicked:mosaic.modeRequested(true)}
         }
         RowLayout{Layout.fillWidth:true
             Button{visible:mosaic.folderPid.length>0;text:qsTranslate("WapitituneUI", "‹ Toutes les listes");onClicked:mosaic.chooseFolder("")}
@@ -138,11 +138,11 @@ Pane {
                                         readonly property string imageSource:index<ids.length?(mosaic.thumbnails[ids[index]]||""):""
                                         readonly property bool imageReady:coverImage.status===Image.Ready
                                         readonly property bool duplicate:index>0&&imageSource.length>0&&ids.slice(0,index).some(id=>mosaic.thumbnails[id]===imageSource)
-                                        Label{anchors.centerIn:parent;text:"♪";font.pixelSize:mosaic.listMode?13:25;color:mosaic.palette.mid;visible:!coverImage.visible}
+                                        Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-music.svg";width:mosaic.listMode?14:28;height:width;visible:!coverImage.visible}
                                         Image{id:coverImage;anchors.fill:parent;source:parent.duplicate?"":parent.imageSource;visible:status===Image.Ready;fillMode:Image.PreserveAspectCrop;asynchronous:true;cache:false}
                                     }}
                                 }
-                                Label{visible:card.modelData.folder;Layout.alignment:Qt.AlignHCenter;text:"▰";font.pixelSize:mosaic.listMode?34:72;color:mosaic.palette.mid}
+                                Image{visible:card.modelData.folder;Layout.alignment:Qt.AlignHCenter;source:"qrc:/wapititune/icons/placeholder-folder.svg";Layout.preferredWidth:mosaic.listMode?34:72;Layout.preferredHeight:Layout.preferredWidth;sourceSize.width:72;sourceSize.height:72}
                                 ColumnLayout{Layout.fillWidth:true;spacing:3
                                     Label{Layout.fillWidth:true;text:card.modelData.name;font.bold:true;elide:Text.ElideRight;textFormat:Text.PlainText}
                                     Label{Layout.fillWidth:true;elide:Text.ElideRight;opacity:.75;text:{

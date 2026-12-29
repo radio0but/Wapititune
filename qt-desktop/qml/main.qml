@@ -121,41 +121,12 @@ ApplicationWindow {
             color:chromeButton.down?root.palette.mid:chromeButton.hovered?root.palette.alternateBase:"transparent"
             border.width:chromeButton.visualFocus?1:0;border.color:root.palette.highlight
         }
-        contentItem:Canvas{
-            id:chromeIcon
-            property color ink:chromeButton.glyphColor
-            onInkChanged:requestPaint()
-            onWidthChanged:requestPaint()
-            onHeightChanged:requestPaint()
-            Connections{target:chromeButton;function onGlyphChanged(){chromeIcon.requestPaint()}function onEnabledChanged(){chromeIcon.requestPaint()}}
-            onPaint:{
-                const c=getContext("2d")
-                c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,width,height)
-                const size=chromeButton.emphasis?22:18
-                c.translate((width-size)/2,(height-size)/2);c.scale(size/24,size/24)
-                c.strokeStyle=ink;c.fillStyle=ink;c.globalAlpha=chromeButton.enabled?1:0.43
-                c.lineCap="round";c.lineJoin="round";c.lineWidth=2
-                function segment(x1,y1,x2,y2){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke()}
-                function triangle(x1,y1,x2,y2,x3,y3){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.lineTo(x3,y3);c.closePath();c.fill()}
-                switch(chromeButton.glyph){
-                case "previous":segment(4,5,4,19);triangle(18,5,7,12,18,19);break
-                case "next":triangle(6,5,17,12,6,19);segment(20,5,20,19);break
-                case "play":triangle(7,4,20,12,7,20);break
-                case "pause":c.fillRect(7,5,4,14);c.fillRect(14,5,4,14);break
-                case "minimize":segment(5,16,19,16);break
-                case "maximize":c.strokeRect(5,5,14,14);break
-                case "back":segment(19,12,5,12);segment(5,12,12,5);segment(5,12,12,19);break
-                case "restore":c.strokeRect(5,8,11,11);c.beginPath();c.moveTo(8,5);c.lineTo(19,5);c.lineTo(19,16);c.stroke();break
-                case "close":segment(6,6,18,18);segment(18,6,6,18);break
-                case "device":
-                    // Generic original smartphone outline, no Apple mark.
-                    c.beginPath();c.moveTo(8,2);c.lineTo(16,2);c.quadraticCurveTo(19,2,19,5)
-                    c.lineTo(19,19);c.quadraticCurveTo(19,22,16,22);c.lineTo(8,22)
-                    c.quadraticCurveTo(5,22,5,19);c.lineTo(5,5);c.quadraticCurveTo(5,2,8,2);c.closePath();c.stroke()
-                    segment(10,5,14,5);segment(10,19,14,19);break
-                }
-            }
-        }
+        display:AbstractButton.IconOnly
+        icon.source:"qrc:/wapititune/icons/"+glyph+".svg"
+        icon.width:emphasis?22:18
+        icon.height:icon.width
+        icon.color:glyphColor
+        opacity:enabled?1:0.43
     }
     property int smokeTransportDrags:0
     property int smokeCloseClicks:0
@@ -555,7 +526,7 @@ ApplicationWindow {
                     TextField{id:sourcePrefixField;Accessible.name:qsTranslate("WapitituneUI", "Ancien préfixe, règle ")+(index+1);Layout.preferredWidth:235;text:sourcePrefix;placeholderText:qsTranslate("WapitituneUI", "C:/Users/…/Music ou .");onTextEdited:{locationRulesModel.setProperty(index,"sourcePrefix",text);root.locationRulesVersion++;root.locationDirty=true}}
                     TextField{id:destinationPathField;Accessible.name:qsTranslate("WapitituneUI", "Dossier ou fichier Linux, règle ")+(index+1);Layout.fillWidth:true;text:destinationPath;placeholderText:qsTranslate("WapitituneUI", "/home/…/Musique");onTextEdited:{locationRulesModel.setProperty(index,"destinationPath",text);root.locationRulesVersion++;root.locationDirty=true}}
                     Button{text:qsTranslate("WapitituneUI", "Choisir…");Accessible.name:qsTranslate("WapitituneUI", "Choisir le dossier Linux pour la règle ")+(index+1);onClicked:{root.locationRuleIndex=index;locationDestinationPicker.open()}}
-                    ToolButton{text:"×";Accessible.name:qsTranslate("WapitituneUI", "Supprimer la règle ")+(index+1);ToolTip.text:Accessible.name;onClicked:{locationRulesModel.remove(index);root.locationRulesVersion++;root.locationDirty=true}}
+                    ToolButton{icon.source:"qrc:/wapititune/icons/close.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Supprimer la règle ")+(index+1);ToolTip.text:Accessible.name;onClicked:{locationRulesModel.remove(index);root.locationRulesVersion++;root.locationDirty=true}}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
@@ -1016,7 +987,7 @@ ApplicationWindow {
                         onActivated:smartRuleModel.setProperty(index,"ruleOp",currentValue)
                     }
                     TextField{Layout.fillWidth:true;text:ruleValue;maximumLength:256;placeholderText:root.numericRule(ruleField)?qsTranslate("WapitituneUI", "Nombre entier"):qsTranslate("WapitituneUI", "Texte");onTextEdited:smartRuleModel.setProperty(index,"ruleValue",text)}
-                    ToolButton{text:"−";enabled:smartRuleModel.count>1;onClicked:smartRuleModel.remove(index)}
+                    ToolButton{icon.source:"qrc:/wapititune/icons/minus.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Supprimer la règle ")+(index+1);enabled:smartRuleModel.count>1;onClicked:smartRuleModel.remove(index)}
                 }
                 ScrollBar.vertical:ScrollBar{}
             }
@@ -1505,8 +1476,8 @@ ApplicationWindow {
                             SpinBox{from:40;to:600;editable:true;value:Number((root.proposedTableLayout.widths||{})[modelData.key]||100)
                                 onValueModified:{let p=JSON.parse(JSON.stringify(root.proposedTableLayout));p.widths[modelData.key]=value;root.proposedTableLayout=p}}
                             Label{text:qsTranslate("WapitituneUI", "px");color:root.palette.mid}
-                            ToolButton{id:columnOptionUp;text:"↑";enabled:index>0;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à gauche");onClicked:root.moveProposedColumn(modelData.key,-1)}
-                            ToolButton{text:"↓";enabled:index<root.baseTableColumns.length-1;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à droite");onClicked:root.moveProposedColumn(modelData.key,1)}
+                            ToolButton{id:columnOptionUp;icon.source:"qrc:/wapititune/icons/up.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;enabled:index>0;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à gauche");onClicked:root.moveProposedColumn(modelData.key,-1)}
+                            ToolButton{icon.source:"qrc:/wapititune/icons/down.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;enabled:index<root.baseTableColumns.length-1;ToolTip.text:qsTranslate("WapitituneUI", "Déplacer la colonne à droite");onClicked:root.moveProposedColumn(modelData.key,1)}
                         }
                     }
                 }
@@ -1833,7 +1804,7 @@ ApplicationWindow {
         Label{text:parent.label+(root.infoPatch.hasOwnProperty(parent.fieldKey)?" *":"");Layout.preferredWidth:160;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight;font.bold:root.infoPatch.hasOwnProperty(parent.fieldKey)}
         InfoInput{fieldKey:parent.fieldKey;numeric:parent.numeric;Layout.fillWidth:true}
         property alias clearButton:clearFieldButton
-        ToolButton{id:clearFieldButton;visible:root.canClearBatchField(parent.fieldKey);enabled:visible;text:"×";Accessible.name:qsTranslate("WapitituneUI", "Effacer ")+parent.label;ToolTip.text:qsTranslate("WapitituneUI", "Effacer ce champ pour les morceaux sélectionnés");ToolTip.visible:hovered
+        ToolButton{id:clearFieldButton;visible:root.canClearBatchField(parent.fieldKey);enabled:visible;icon.source:"qrc:/wapititune/icons/close.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Effacer ")+parent.label;ToolTip.text:qsTranslate("WapitituneUI", "Effacer ce champ pour les morceaux sélectionnés");ToolTip.visible:hovered
             onClicked:if(root.canClearBatchField(parent.fieldKey))root.setInfoValue(parent.fieldKey,null)}
 
     }
@@ -2318,7 +2289,7 @@ ApplicationWindow {
                 Rectangle{
                     Layout.preferredWidth:72;Layout.preferredHeight:72;color:root.palette.alternateBase;clip:true
                     Image{id:infoHeaderArt;anchors.fill:parent;source:root.infoIds.length===1?(root.coverData||root.albumThumbs[root.infoIds[0]]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
-                    Label{anchors.centerIn:parent;text:"♫";visible:infoHeaderArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:26}
+                    Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-music.svg";width:28;height:width;visible:infoHeaderArt.status!==Image.Ready}
                 }
                 ColumnLayout{
                     Layout.fillWidth:true
@@ -2521,7 +2492,7 @@ ApplicationWindow {
             RowLayout {
                 anchors.fill:parent;anchors.margins:10;spacing:6
                 Button{id:addCoverButton;visible:infoTabs.currentIndex===1;text:qsTranslate("WapitituneUI", "Ajouter une pochette…");enabled:root.canEditLocalArtwork;Layout.preferredHeight:32;onClicked:coverPicker.open()}
-                ToolButton{id:coverMore;visible:infoTabs.currentIndex===1;text:"⋯";Layout.preferredWidth:36;Layout.preferredHeight:32;Accessible.name:qsTranslate("WapitituneUI", "Options de pochette");onClicked:coverActions.open();Menu{id:coverActions;MenuItem{text:qsTranslate("WapitituneUI", "Retirer");enabled:root.coverData.length>0&&root.canEditLocalArtwork;onTriggered:if(backend.removeCover(root.infoIds[0]))root.coverData=""}MenuItem{text:qsTranslate("WapitituneUI", "Exporter…");enabled:root.coverData.length>0;onTriggered:coverExport.open()}MenuItem{text:qsTranslate("WapitituneUI", "Rétablir automatique");enabled:root.canEditLocalArtwork;onTriggered:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}}}
+                ToolButton{id:coverMore;visible:infoTabs.currentIndex===1;icon.source:"qrc:/wapititune/icons/more.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Layout.preferredWidth:36;Layout.preferredHeight:32;Accessible.name:qsTranslate("WapitituneUI", "Options de pochette");onClicked:coverActions.open();Menu{id:coverActions;MenuItem{text:qsTranslate("WapitituneUI", "Retirer");enabled:root.coverData.length>0&&root.canEditLocalArtwork;onTriggered:if(backend.removeCover(root.infoIds[0]))root.coverData=""}MenuItem{text:qsTranslate("WapitituneUI", "Exporter…");enabled:root.coverData.length>0;onTriggered:coverExport.open()}MenuItem{text:qsTranslate("WapitituneUI", "Rétablir automatique");enabled:root.canEditLocalArtwork;onTriggered:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}}}
                 Item{Layout.fillWidth:true;Layout.minimumWidth:0}
                 Button {id:infoCancelButton;text:qsTranslate("WapitituneUI", "Annuler");Layout.preferredWidth:88;Layout.preferredHeight:32;onClicked:infoDialog.close()}
                 Button {id:infoApplyButton;text:qsTranslate("WapitituneUI", "OK");Layout.preferredWidth:88;Layout.preferredHeight:32;onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=root.displayStatus}}
@@ -2908,9 +2879,9 @@ ApplicationWindow {
                     ColumnLayout{Layout.fillWidth:true;spacing:0
                         Label{text:modelData.title;Layout.fillWidth:true;elide:Text.ElideRight}
                         Label{text:modelData.artist;Layout.fillWidth:true;elide:Text.ElideRight;opacity:0.7;font.pixelSize:12}}
-                    ToolButton{text:"↑";enabled:index>0;onClicked:root.moveQueue(index,-1)}
-                    ToolButton{text:"↓";enabled:index+1<root.pendingQueue.length;onClicked:root.moveQueue(index,1)}
-                    ToolButton{text:"×";onClicked:root.removeQueue(index)}
+                    ToolButton{icon.source:"qrc:/wapititune/icons/up.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Monter");enabled:index>0;onClicked:root.moveQueue(index,-1)}
+                    ToolButton{icon.source:"qrc:/wapititune/icons/down.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Descendre");enabled:index+1<root.pendingQueue.length;onClicked:root.moveQueue(index,1)}
+                    ToolButton{icon.source:"qrc:/wapititune/icons/close.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Retirer");onClicked:root.removeQueue(index)}
                 }
             }
             Label{visible:root.pendingQueue.length===0;text:qsTranslate("WapitituneUI", "Aucun ajout manuel.");Layout.fillWidth:true;wrapMode:Text.WordWrap}
@@ -6874,8 +6845,8 @@ ApplicationWindow {
             Layout.fillWidth:true;Layout.fillHeight:true;spacing:8
             TabBar{
                 id:prefsTabs;Layout.fillWidth:true
-                TabButton{text:qsTranslate("WapitituneUI", "Général");icon.name:"preferences-system"}
-                TabButton{text:qsTranslate("WapitituneUI", "Lecture");icon.name:"media-playback-start"}
+                TabButton{text:qsTranslate("WapitituneUI", "Général");icon.source:"qrc:/wapititune/icons/settings.svg";icon.width:18;icon.height:18}
+                TabButton{text:qsTranslate("WapitituneUI", "Lecture");icon.source:"qrc:/wapititune/icons/play.svg";icon.width:18;icon.height:18}
                 TabButton{text:qsTranslate("WapitituneUI", "Partage");enabled:false}
                 TabButton{text:qsTranslate("WapitituneUI", "Télécharg.");enabled:false}
                 TabButton{text:qsTranslate("WapitituneUI", "Aide IA")}
@@ -7085,7 +7056,7 @@ ApplicationWindow {
         RowLayout {
             id:transportContents
             anchors.fill: parent; anchors.margins: 6; spacing: root.width<1250?3:6
-            ToolButton {id:recoverLocalMenu;text:"☰";visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:qsTranslate("WapitituneUI", "Afficher les menus");ToolTip.text:qsTranslate("WapitituneUI", "Afficher les menus (Ctrl+M)");onClicked:root.menuPreference="window"}
+            ToolButton {id:recoverLocalMenu;icon.source:"qrc:/wapititune/icons/menu.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;visible:!root.localMenuVisible&&!root.nativeMenuReady;Accessible.name:qsTranslate("WapitituneUI", "Afficher les menus");ToolTip.text:qsTranslate("WapitituneUI", "Afficher les menus (Ctrl+M)");onClicked:root.menuPreference="window"}
             ChromeButton {id:transportPrevious;glyph:"previous";text:qsTranslate("WapitituneUI", "Précédent");Accessible.name:qsTranslate("WapitituneUI", "Morceau précédent");ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(-1)}
             ChromeButton {id:transportPlay;glyph:player.playbackState===MediaPlayer.PlayingState?"pause":"play";targetSize:40;emphasis:true;text:qsTranslate("WapitituneUI", "Lecture / pause");Accessible.name:text;ToolTip.text:text;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.togglePlay()}
             ChromeButton {id:transportNext;glyph:"next";text:qsTranslate("WapitituneUI", "Suivant");Accessible.name:qsTranslate("WapitituneUI", "Morceau suivant");ToolTip.text:Accessible.name;enabled:root.activeTracks.length>0||root.nowPlayingRow!==null||root.pendingQueue.length>0;onClicked:root.stepTrack(1)}
@@ -7108,7 +7079,7 @@ ApplicationWindow {
                         visible:root.playingTrackId.length>0;clip:true
                         color:root.palette.alternateBase;radius:3
                         Image{id:nowPlayingArt;anchors.fill:parent;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false}
-                        Label{anchors.centerIn:parent;visible:nowPlayingArt.status!==Image.Ready;text:"♫";font.pixelSize:17;color:root.palette.mid}
+                        Image{anchors.centerIn:parent;visible:nowPlayingArt.status!==Image.Ready;source:"qrc:/wapititune/icons/placeholder-music.svg";width:19;height:width}
                         MouseArea{
                             id:nowPlayingCoverClick;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
                             acceptedButtons:Qt.LeftButton;activeFocusOnTab:true
@@ -7177,9 +7148,9 @@ ApplicationWindow {
                 }
             }
             Item { id:transportSpacerRight;Layout.fillWidth: true }
-            ToolButton{text:"⤨";checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:qsTranslate("WapitituneUI", "Lecture aléatoire par morceaux")}
-            ToolButton{text:root.repeatMode==="one"?"↻¹":"↻";checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?qsTranslate("WapitituneUI", "Répéter un morceau"):root.repeatMode==="all"?qsTranslate("WapitituneUI", "Répéter tous les morceaux"):qsTranslate("WapitituneUI", "Répétition désactivée")}
-            ToolButton{id:transportQueue;text:"☰"+(root.pendingQueue.length?" "+root.pendingQueue.length:"");Accessible.name:qsTranslate("WapitituneUI", "File d’attente");ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
+            ToolButton{icon.source:"qrc:/wapititune/icons/shuffle.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;checkable:true;checked:root.shuffleMode;onClicked:root.setShuffle(!root.shuffleMode);ToolTip.text:qsTranslate("WapitituneUI", "Lecture aléatoire par morceaux")}
+            ToolButton{icon.source:"qrc:/wapititune/icons/"+(root.repeatMode==="one"?"repeat-one":"repeat")+".svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;checkable:true;checked:root.repeatMode!=="off";onClicked:root.repeatMode=root.repeatMode==="off"?"all":root.repeatMode==="all"?"one":"off";ToolTip.text:root.repeatMode==="one"?qsTranslate("WapitituneUI", "Répéter un morceau"):root.repeatMode==="all"?qsTranslate("WapitituneUI", "Répéter tous les morceaux"):qsTranslate("WapitituneUI", "Répétition désactivée")}
+            ToolButton{id:transportQueue;icon.source:"qrc:/wapititune/icons/queue.svg";icon.width:18;icon.height:18;text:root.pendingQueue.length?String(root.pendingQueue.length):"";Accessible.name:qsTranslate("WapitituneUI", "File d’attente");ToolTip.text:Accessible.name;onClicked:queuePopup.open()}
             TextField {
                 id: searchBox; visible:!root.miniPlayer;Layout.minimumWidth:85;Layout.preferredWidth:root.width<1000?95:root.width<1250?115:220
                 placeholderText: root.centralView==="playlists"?qsTranslate("WapitituneUI", "Rechercher une liste…"):qsTranslate("WapitituneUI", "Rechercher…"); selectByMouse: true;maximumLength:512
@@ -7352,7 +7323,7 @@ ApplicationWindow {
         id:compactBody;anchors.fill:parent;visible:root.miniPlayer
         color:root.palette.alternateBase;radius:root.windowCornerRadius;clip:true
         Image{id:compactCover;anchors.centerIn:parent;width:Math.min(parent.width,parent.height);height:width;source:root.albumThumbs[root.playingTrackId]||"";fillMode:Image.PreserveAspectCrop;cache:false;asynchronous:true}
-        Label{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;text:"♫";font.pixelSize:Math.min(parent.width,parent.height)*0.27;color:root.palette.mid;Accessible.name:qsTranslate("WapitituneUI", "Aucune pochette")}
+        Image{anchors.centerIn:parent;visible:compactCover.status!==Image.Ready;source:"qrc:/wapititune/icons/placeholder-music.svg";width:Math.min(parent.width,parent.height)*0.30;height:width;sourceSize.width:96;sourceSize.height:96;Accessible.name:qsTranslate("WapitituneUI", "Aucune pochette")}
         MouseArea{anchors.fill:parent;acceptedButtons:Qt.LeftButton;onPressed:root.startSystemMove();onDoubleClicked:root.restoreMini()}
         component MiniButton:ChromeButton{
             glyphColor:"white";targetSize:40;emphasis:true
@@ -7384,8 +7355,8 @@ ApplicationWindow {
             Layout.fillWidth:true; implicitHeight:39
             RowLayout {
                 anchors.fill:parent; anchors.leftMargin:9;anchors.rightMargin:9
-                ToolButton { text:"‹";enabled:root.navBack.length>0;onClicked:root.navStep(true);ToolTip.text:qsTranslate("WapitituneUI", "Reculer") }
-                ToolButton { text:"›";enabled:root.navForward.length>0;onClicked:root.navStep(false);ToolTip.text:qsTranslate("WapitituneUI", "Avancer") }
+                ToolButton { icon.source:"qrc:/wapititune/icons/chevron-left.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;enabled:root.navBack.length>0;onClicked:root.navStep(true);ToolTip.text:qsTranslate("WapitituneUI", "Reculer") }
+                ToolButton { icon.source:"qrc:/wapititune/icons/chevron-right.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;enabled:root.navForward.length>0;onClicked:root.navStep(false);ToolTip.text:qsTranslate("WapitituneUI", "Avancer") }
                 ComboBox {
                     id:mediaSelector; Layout.preferredWidth:145
                     textRole:"display";valueRole:"kind"
@@ -7397,10 +7368,10 @@ ApplicationWindow {
                 }
                 ChromeButton { id:deviceToolbarButton;glyph:"device";targetSize:32;emphasis:true;text:qsTranslate("WapitituneUI", "Appareils");Accessible.name:qsTranslate("WapitituneUI", "Gestion des appareils");onClicked:root.openDevice();ToolTip.visible:hovered;ToolTip.text:Accessible.name }
                 Item { Layout.fillWidth:true }
-                ToolButton { text:qsTranslate("WapitituneUI", "Bibliothèque"); checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
-                ToolButton { text:qsTranslate("WapitituneUI", "Listes de lecture");checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
-                ToolButton {id:aiHelpButton;text:qsTranslate("WapitituneUI", "Aide IA");checkable:true;checked:root.centralView==="ai-chat";enabled:!backend.busy;onClicked:siwcPlaylist.open()}
-                ToolButton{id:remoteInboxTab;visible:!!root.remoteLease.active||root.remoteDrafts.length>0;text:(root.remoteLease.active?qsTranslate("WapitituneUI", "Distant actif"):"Propositions")+(root.remoteDrafts.length?" ("+root.remoteDrafts.length+")":"");checkable:true;checked:root.centralView==="ai-inbox";onClicked:remoteInbox.open()}
+                ToolButton {icon.source:"qrc:/wapititune/icons/library.svg";icon.width:18;icon.height:18; text:qsTranslate("WapitituneUI", "Bibliothèque"); checked:root.libraryContentActive; checkable:true; onClicked:root.openLibrary() }
+                ToolButton {icon.source:"qrc:/wapititune/icons/playlist.svg";icon.width:18;icon.height:18; text:qsTranslate("WapitituneUI", "Listes de lecture");checked:!root.deviceView&&root.centralView==="playlists";checkable:true;enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true) }
+                ToolButton {icon.source:"qrc:/wapititune/icons/ai.svg";icon.width:18;icon.height:18;id:aiHelpButton;text:qsTranslate("WapitituneUI", "Aide IA");checkable:true;checked:root.centralView==="ai-chat";enabled:!backend.busy;onClicked:siwcPlaylist.open()}
+                ToolButton{icon.source:"qrc:/wapititune/icons/inbox.svg";icon.width:18;icon.height:18;id:remoteInboxTab;visible:!!root.remoteLease.active||root.remoteDrafts.length>0;text:(root.remoteLease.active?qsTranslate("WapitituneUI", "Distant actif"):"Propositions")+(root.remoteDrafts.length?" ("+root.remoteDrafts.length+")":"");checkable:true;checked:root.centralView==="ai-inbox";onClicked:remoteInbox.open()}
 
                 Item { Layout.fillWidth:true }
             }
@@ -7415,26 +7386,27 @@ ApplicationWindow {
                 Label { text: qsTranslate("WapitituneUI", "BIBLIOTHÈQUE"); font.bold: true; color: root.palette.mid; topPadding:7 }
                 Repeater {
                     model:[
-                        {kind:"recent",title:"Ajouts récents",display:qsTranslate("WapitituneUI", "Ajouts récents"),icon:"◷"},
-                        {kind:"artists",title:"Artistes",display:qsTranslate("WapitituneUI", "Artistes"),icon:"♙"},
-                        {kind:"albums",title:"Albums",display:qsTranslate("WapitituneUI", "Albums"),icon:"◉"},
-                        {kind:"music",title:"Morceaux",display:qsTranslate("WapitituneUI", "Morceaux"),icon:"♫"},
-                        {kind:"genres",title:"Genres",display:qsTranslate("WapitituneUI", "Genres"),icon:"♪"},
-                        {kind:"composers",title:"Compositeurs",display:qsTranslate("WapitituneUI", "Compositeurs"),icon:"♩"}
+                        {kind:"recent",title:"Ajouts récents",display:qsTranslate("WapitituneUI", "Ajouts récents"),icon:"recent"},
+                        {kind:"artists",title:"Artistes",display:qsTranslate("WapitituneUI", "Artistes"),icon:"artists"},
+                        {kind:"albums",title:"Albums",display:qsTranslate("WapitituneUI", "Albums"),icon:"disc"},
+                        {kind:"music",title:"Morceaux",display:qsTranslate("WapitituneUI", "Morceaux"),icon:"music"},
+                        {kind:"genres",title:"Genres",display:qsTranslate("WapitituneUI", "Genres"),icon:"genres"},
+                        {kind:"composers",title:"Compositeurs",display:qsTranslate("WapitituneUI", "Compositeurs"),icon:"composers"}
                     ]
                     delegate:ItemDelegate {
                         required property var modelData
                         Layout.fillWidth:true; implicitHeight:29
-                        text:modelData.icon+"  "+(modelData.display||modelData.title)
+                        icon.source:"qrc:/wapititune/icons/"+modelData.icon+".svg";icon.width:17;icon.height:17;spacing:8
+                        text:modelData.display||modelData.title
                         highlighted:root.libraryContentActive && backend.heading===modelData.title
                         onClicked:root.browse(modelData.kind,modelData.title)
                     }
                 }
-                ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:qsTranslate("WapitituneUI", "▣  Clips vidéo"); highlighted:backend.mediaCategory==="music-videos";onClicked:root.browse("music-videos","Clips vidéo") }
+                ItemDelegate { Layout.fillWidth:true; implicitHeight:29; text:qsTranslate("WapitituneUI", "Clips vidéo");icon.source:"qrc:/wapititune/icons/video.svg";icon.width:18;icon.height:18; highlighted:backend.mediaCategory==="music-videos";onClicked:root.browse("music-videos","Clips vidéo") }
                 RowLayout {
                     Layout.fillWidth:true
                     ItemDelegate{id:playlistBrowserButton;text:qsTranslate("WapitituneUI", "LISTES DE LECTURE");font.bold:true;Layout.fillWidth:true;implicitHeight:31;highlighted:root.centralView==="playlists";enabled:backend.catalog.length>0;onClicked:root.openPlaylistBrowser(true);Accessible.name:qsTranslate("WapitituneUI", "Toutes les listes de lecture")}
-                    ToolButton {text:"+";enabled:root.canOrganizePlaylists;ToolTip.text:qsTranslate("WapitituneUI", "Nouvelle liste ou nouveau dossier");onClicked:newEntryMenu.popup()}
+                    ToolButton {icon.source:"qrc:/wapititune/icons/plus.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;enabled:root.canOrganizePlaylists;ToolTip.text:qsTranslate("WapitituneUI", "Nouvelle liste ou nouveau dossier");onClicked:newEntryMenu.popup()}
                 }
                 ListView {
                     id:playlistList
@@ -7443,7 +7415,8 @@ ApplicationWindow {
                     delegate: ItemDelegate {
                         required property var modelData
                         width: ListView.view.width; implicitHeight:29
-                        text: (modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"▸ 📁  ":"▾ 📁  "):(modelData.recommendation?"✦  ":(modelData.smart?"⚙  ":(modelData.local||modelData.edited?"✎  ":"♫  "))))+modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?qsTranslate("WapitituneUI", " · figée"):"")+(modelData.folder?"":" · "+modelData.count)
+                        icon.source:"qrc:/wapititune/icons/"+(modelData.folder?(root.collapsedPlaylistFolders[root.folderCollapseKey(modelData)]?"folder":"folder-open"):modelData.recommendation?"spark":modelData.smart?"smart":modelData.local||modelData.edited?"playlist-edit":"playlist")+".svg";icon.width:17;icon.height:17;spacing:7
+                        text:modelData.name+(backend.nativeEditable&&modelData.smart&&!modelData.folder&&!modelData.system?qsTranslate("WapitituneUI", " · figée"):"")+(modelData.folder?"":" · "+modelData.count)
                         leftPadding:12+Math.min(8,modelData.depth||0)*13
                         highlighted: root.libraryContentActive && backend.selectedOrdinal===Number(modelData.ordinal)
                         ToolTip.text:root.smartPlaylistNotice(modelData)
@@ -7461,7 +7434,7 @@ ApplicationWindow {
                 }
                 Label { text: qsTranslate("WapitituneUI", "APPAREILS"); font.bold: true; color: root.palette.mid }
                 ItemDelegate {
-                    Layout.fillWidth: true; text: qsTranslate("WapitituneUI", "Gestion des appareils"); highlighted: root.deviceView
+                    Layout.fillWidth: true; icon.source:"qrc:/wapititune/icons/device.svg";icon.width:18;icon.height:18;text: qsTranslate("WapitituneUI", "Gestion des appareils"); highlighted: root.deviceView
                     onClicked:root.openDevice()
                 }
                 Label { text: root.usbStatus; color: root.palette.mid; font.pixelSize: 12 }
@@ -7483,7 +7456,7 @@ ApplicationWindow {
                         id:playlistMosaic
                         visible:root.playlistArtworkMode;Layout.preferredWidth:80;Layout.preferredHeight:80
                         color:root.palette.alternateBase;clip:true
-                        Label{anchors.centerIn:parent;text:"♫";font.pixelSize:34;color:root.palette.mid;visible:root.playlistRealCovers.length===0}
+                        Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-music.svg";width:38;height:width;visible:root.playlistRealCovers.length===0}
                         Repeater{
                             model:root.playlistRealCovers
                             delegate:Image{
@@ -7511,7 +7484,7 @@ ApplicationWindow {
                     ComboBox{id:recommendationSize;visible:!!root.currentRecommendation;model:[25,50,75,100];currentIndex:Math.max(0,model.indexOf(root.currentRecommendation?.limit||25));Layout.preferredWidth:70;ToolTip.text:qsTranslate("WapitituneUI", "Nombre maximum de morceaux")}
                     Button{text:qsTranslate("WapitituneUI", "Actualiser");visible:!!root.currentRecommendation;enabled:!backend.busy;onClicked:refreshRecommendationConfirm.open()}
                     Button{text:qsTranslate("WapitituneUI", "Lire");visible:backend.selectedPlaylist;enabled:root.trackRows.length>0;onClicked:{root.openPlaylist(backend.selectedOrdinal,backend.heading);root.chooseAndPlay(0)}}
-                    ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;text:root.playlistArtworkMode?"☷":"▣";ToolTip.text:root.playlistArtworkMode?qsTranslate("WapitituneUI", "Afficher comme morceaux"):qsTranslate("WapitituneUI", "Afficher comme liste avec pochettes");onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
+                    ToolButton{id:playlistViewToggle;visible:backend.selectedPlaylist;icon.source:"qrc:/wapititune/icons/"+(root.playlistArtworkMode?"list":"artwork-list")+".svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:ToolTip.text;ToolTip.text:root.playlistArtworkMode?qsTranslate("WapitituneUI", "Afficher comme morceaux"):qsTranslate("WapitituneUI", "Afficher comme liste avec pochettes");onClicked:root.choosePlaylistPresentation(root.playlistArtworkMode?"songs":"playlist")}
                     Button{visible:root.initialOwnedEmpty;text:qsTranslate("WapitituneUI", "Ajouter votre musique…");highlighted:true;enabled:!backend.busy;onClicked:experimentalItlSource.open()}
                     Label { visible:backend.experimentalItl;text:backend.nativeEditable?qsTranslate("WapitituneUI", "ITL D’ESSAI · ÉDITION LIMITÉE"):backend.directReadonly?qsTranslate("WapitituneUI", "ITL DIRECT · LECTURE SEULE"):qsTranslate("WapitituneUI", "ITL EXPÉRIMENTAL · SYNCHRO BLOQUÉE");font.bold:true;color:root.palette.mid }
                 }
@@ -7533,7 +7506,7 @@ ApplicationWindow {
                                 onClicked:root.activateFacet(index)
                                 contentItem:RowLayout{
                                     spacing:10
-                                    Rectangle{width:32;height:32;radius:16;color:root.palette.alternateBase;Label{anchors.centerIn:parent;text:"♫";color:root.palette.mid}}
+                                    Rectangle{width:32;height:32;radius:16;color:root.palette.alternateBase;Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-artists.svg";width:20;height:width}}
                                     Label{Layout.fillWidth:true;text:group.name||"";elide:Text.ElideRight;color:group.key===root.selectedArtistKey?root.palette.highlightedText:root.palette.text}
                                     Label{text:group.count||"";color:group.key===root.selectedArtistKey?root.palette.highlightedText:root.palette.mid;rightPadding:6}
                                 }
@@ -7598,7 +7571,7 @@ ApplicationWindow {
                         Rectangle{
                             Layout.preferredWidth:56;Layout.preferredHeight:56;color:root.palette.alternateBase;clip:true
                             Image{id:artistCover;anchors.fill:parent;asynchronous:true;source:root.albumThumbs[artistAlbumRoot.coverKey]||"";fillMode:Image.PreserveAspectCrop;cache:false}
-                            Label{anchors.centerIn:parent;text:"◉";visible:artistCover.status!==Image.Ready;color:root.palette.mid}
+                            Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-disc.svg";width:28;height:width;visible:artistCover.status!==Image.Ready}
                         }
                         ColumnLayout{Layout.fillWidth:true;Label{font.bold:true;font.pixelSize:19;text:artistAlbumRoot.entry.album||qsTranslate("WapitituneUI", "Album inconnu");elide:Text.ElideRight;Layout.fillWidth:true}
                             Label{text:(artistAlbumRoot.entry.genre||"")+(artistAlbumRoot.entry.year?" · "+artistAlbumRoot.entry.year:"");color:root.palette.mid}}
@@ -7686,7 +7659,7 @@ ApplicationWindow {
                                 Rectangle {
                                     id:albumCoverRect;width:facetTile.albumMode?parent.width:134;height:width;radius:2;color:root.palette.alternateBase;clip:true
                                     Image {id:albumArt;anchors.fill:parent;asynchronous:true;source:facetTile.albumMode?(root.albumThumbs[facetTile.coverKey]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
-                                    Label {anchors.centerIn:parent;visible:albumArt.status!==Image.Ready;text:backend.mediaCategory==="artists"?"♙":facetTile.albumMode?"◉":"♫";font.pixelSize:42;color:root.palette.mid}
+                                    Image{anchors.centerIn:parent;visible:albumArt.status!==Image.Ready;source:"qrc:/wapititune/icons/placeholder-"+(backend.mediaCategory==="artists"?"artists":facetTile.albumMode?"disc":"music")+".svg";width:Math.min(parent.width*.42,64);height:width;sourceSize.width:64;sourceSize.height:64}
                                 }
                                 Item{width:parent.width;height:4;visible:facetTile.albumMode}
                                 Label {
@@ -7810,7 +7783,7 @@ ApplicationWindow {
                                 RowLayout{anchors.fill:parent;spacing:8;visible:!root.groupedArtworkMode||rowItem.albumStart
                                     Rectangle{Layout.preferredWidth:43;Layout.preferredHeight:43;color:root.palette.alternateBase;clip:true
                                         Image{id:rowArt;anchors.fill:parent;source:root.groupedArtworkMode?(rowItem.albumStart?(root.albumThumbs["album:"+rowItem.rowData.track_id]||""):""):(root.albumThumbs[rowItem.rowData.track_id]||"");fillMode:Image.PreserveAspectCrop;cache:false;asynchronous:true}
-                                        Label{anchors.centerIn:parent;text:"♫";visible:rowArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:18}
+                                        Image{anchors.centerIn:parent;source:"qrc:/wapititune/icons/placeholder-music.svg";width:23;height:width;visible:rowArt.status!==Image.Ready}
                                     }
                                     ColumnLayout{visible:root.groupedArtworkMode;Layout.fillWidth:true;spacing:1
                                         Label{text:rowItem.rowData.album||qsTranslate("WapitituneUI", "Album inconnu");font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight;color:rowItem.color===root.palette.highlight?root.palette.highlightedText:root.palette.text}
@@ -8324,7 +8297,7 @@ ApplicationWindow {
                     Label{Layout.fillWidth:true;elide:Text.ElideRight;text:siwcPlaylist.authorized?(siwcModel.currentIndex>=0?siwcPlaylist.models[siwcModel.currentIndex].name:qsTranslate("WapitituneUI", "ChatGPT · modèle en attente"))+(siwcWeb.checked?qsTranslate("WapitituneUI", " · Web"):""):qsTranslate("WapitituneUI", "ChatGPT · compte à connecter");color:root.palette.text;opacity:.68}
                 }
                 Button{text:qsTranslate("WapitituneUI", "Nouvelle discussion");enabled:!siwcPlaylist.engaged;onClicked:siwcPlaylist.reset()}
-                ToolButton{text:"⚙";Accessible.name:qsTranslate("WapitituneUI", "Préférences Aide IA");onClicked:root.openAiPreferences()}
+                ToolButton{icon.source:"qrc:/wapititune/icons/settings.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Préférences Aide IA");onClicked:root.openAiPreferences()}
             }
             Rectangle{Layout.fillWidth:true;implicitHeight:1;color:root.palette.mid;opacity:.35}
             // Keep the original mode ID for the guarded internal logic; normal chat always uses /playlist.
@@ -8416,7 +8389,7 @@ ApplicationWindow {
         onOpenedChanged:if(opened){root.refreshRemoteDrafts();selectedId="";inboxConfirm.checked=false;message=""}
         ColumnLayout{
             anchors.fill:parent;anchors.margins:18;spacing:8
-            RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Boîte de propositions");font.pixelSize:24;font.bold:true;Layout.fillWidth:true} Label{text:root.remoteLease.active?qsTranslate("WapitituneUI", "● Distant actif"):qsTranslate("WapitituneUI", "Distant inactif");color:root.palette.mid} ToolButton{text:"⚙";Accessible.name:qsTranslate("WapitituneUI", "Paramètres de l’Aide IA");onClicked:root.openAiPreferences()}}
+            RowLayout{Layout.fillWidth:true;Label{text:qsTranslate("WapitituneUI", "Boîte de propositions");font.pixelSize:24;font.bold:true;Layout.fillWidth:true} Label{text:root.remoteLease.active?qsTranslate("WapitituneUI", "● Distant actif"):qsTranslate("WapitituneUI", "Distant inactif");color:root.palette.mid} ToolButton{icon.source:"qrc:/wapititune/icons/settings.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Paramètres de l’Aide IA");onClicked:root.openAiPreferences()}}
             Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Les propositions sont conservées sur cet ordinateur. Une approbation crée une nouvelle liste dans la bibliothèque; vous pouvez aussi les retirer.")}
             Label{visible:root.remoteDrafts.length===0;text:qsTranslate("WapitituneUI", "Aucune proposition en attente.");font.bold:true}
             RowLayout{Layout.fillWidth:true;Layout.fillHeight:true

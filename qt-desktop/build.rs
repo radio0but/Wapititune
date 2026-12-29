@@ -34,6 +34,8 @@ fn main() {
     // Explicit WAPITITUNE_KDE_SHADOW=0 disables this on any distro.
     println!("cargo:rerun-if-env-changed=WAPITITUNE_KDE_SHADOW");
     println!("cargo:rerun-if-changed=assets/wapititune.svg");
+    println!("cargo:rerun-if-changed=assets/icons");
+    println!("cargo:rerun-if-changed=assets/wapititune.qrc");
     println!("cargo:rerun-if-changed=src/mpris.h");
     println!("cargo:rerun-if-changed=src/wapitivisual.h");
     println!("cargo:rerun-if-changed=assets/shaders/wapitivisual.frag.qsb");

@@ -116,9 +116,9 @@ Window {
             RowLayout{
                 anchors{fill:parent;margins:16}
                 spacing:10
-                Button{text:"⏮";Accessible.name:qsTranslate("WapitituneUI", "Précédent");onClicked:visual.previousTrack()}
-                Button{text:visual.playing?"Ⅱ":"▶";Accessible.name:visual.playing?"Pause":qsTranslate("WapitituneUI", "Lecture");onClicked:visual.togglePlayback()}
-                Button{text:"⏭";Accessible.name:qsTranslate("WapitituneUI", "Suivant");onClicked:visual.nextTrack()}
+                Button{icon.source:"qrc:/wapititune/icons/previous.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Précédent");onClicked:visual.previousTrack()}
+                Button{icon.source:"qrc:/wapititune/icons/"+(visual.playing?"pause":"play")+".svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:visual.playing?"Pause":qsTranslate("WapitituneUI", "Lecture");onClicked:visual.togglePlayback()}
+                Button{icon.source:"qrc:/wapititune/icons/next.svg";icon.width:18;icon.height:18;display:AbstractButton.IconOnly;Accessible.name:qsTranslate("WapitituneUI", "Suivant");onClicked:visual.nextTrack()}
                 Label{text:qsTranslate("WapitituneUI", "Volume");color:"#c5d4e9"}
                 Slider{Layout.preferredWidth:114;from:0;to:1;value:visual.volume;onMoved:visual.setVolume(value);Accessible.name:qsTranslate("WapitituneUI", "Volume")}
                 Item{Layout.fillWidth:true}
