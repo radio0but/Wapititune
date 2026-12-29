@@ -675,6 +675,10 @@
         <source>Édition choisie · métadonnées modifiables; aucune extraction</source>
         <translation>Release selected · editable metadata; no ripping</translation>
     </message>
+    <message>
+        <source>Éditions MusicBrainz consultées · aucune modification automatique.</source>
+        <translation>MusicBrainz releases fetched · no automatic changes.</translation>
+    </message>
 </context>
 <context>
     <name>WapitituneUI</name>
@@ -5613,6 +5617,62 @@ Target action: </translation>
     <message>
         <source>Rendu shader</source>
         <translation>Shader Rendering</translation>
+    </message>
+    <message>
+        <source>Pochette de l’album</source>
+        <translation>Album artwork</translation>
+    </message>
+    <message>
+        <source>Glissez une image ici ou choisissez un fichier.</source>
+        <translation>Drop an image here or choose a file.</translation>
+    </message>
+    <message>
+        <source>Pochette en lecture seule</source>
+        <translation>Read-only artwork</translation>
+    </message>
+    <message>
+        <source>Gestion avancée du fichier</source>
+        <translation>Advanced file management</translation>
+    </message>
+    <message>
+        <source>Options de pochette</source>
+        <translation>Artwork options</translation>
+    </message>
+    <message>
+        <source>Rechercher sur MusicBrainz…</source>
+        <translation>Search MusicBrainz…</translation>
+    </message>
+    <message>
+        <source>Choisir une édition MusicBrainz</source>
+        <translation>Choose a MusicBrainz release</translation>
+    </message>
+    <message>
+        <source>Seuls le titre, l’artiste et l’album sont transmis à MusicBrainz. Aucun fichier audio n’est envoyé.</source>
+        <translation>Only the title, artist and album are submitted to MusicBrainz. No audio file is sent.</translation>
+    </message>
+    <message>
+        <source>Choisissez la bonne édition du disque.</source>
+        <translation>Choose the correct disc release.</translation>
+    </message>
+    <message>
+        <source>Aucune recherche lancée</source>
+        <translation>No search started</translation>
+    </message>
+    <message>
+        <source>Édition non précisée</source>
+        <translation>Release unspecified</translation>
+    </message>
+    <message>
+        <source>La sélection prépare les champs. Vérifiez-les puis cliquez OK dans Informations pour enregistrer.</source>
+        <translation>The selection fills the fields. Review them, then click OK in Get Info to save.</translation>
+    </message>
+    <message>
+        <source>Préparer les champs</source>
+        <translation>Fill fields</translation>
+    </message>
+    <message>
+        <source>Facultatif</source>
+        <translation>Optional</translation>
     </message>
 </context>
 </TS>

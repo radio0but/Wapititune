@@ -50,7 +50,7 @@ ApplicationWindow {
             appendReportDialog,nativeMediaReviewDialog,nativeStaticDialog,smartDialog,folderEditDialog,folderDeleteDialog,viewOptions,sectionDisplayOptions,removeMembersDialog,
             tagPreviewDialog,tagCopyExport,coverPicker,fileArtworkPicker,fileArtworkConfirm,fileArtworkResult,coverExport,fileTextDialog,
             playlistNameDialog,selectionPlaylistDialog,addTrackDialog,deletePlaylistDialog,triageSave,triageDialog,trackRemovalDialog,trackRemovalUndoDialog,
-            infoDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
+            infoDialog,metadataSearchDialog,videoWindow,playbackError,liveImport,appendFilePicker,appendFolderPicker,appendConfirm,
             experimentalItlSource,experimentalItlWarning,firstImportConfirm,experimentalItlDest,folderPicker,mediaParentPicker,folderImportOptions,
             itlPicker,itlRootPicker,itlOptions,xmlPicker,libraryChooser,customItlDirectory,newLibraryDialog,
             catalogPicker,nativeItlCopyPicker,directItlPicker,directItlFolderPicker,directItlOptions,directItlFailure,saveCatalog,optimizeSearchDialog,
@@ -755,11 +755,10 @@ ApplicationWindow {
         if(!root.libraryContentActive)root.openLibrary()
         backend.savePlaylistPresentation(mode==="songs")
     }
-    function requestPlaylistCovers(){
-        if(root.playlistArtworkMode)for(const id of root.playlistCoverIds)backend.requestThumbnail(id)
-    }
+    function requestPlaylistCovers(){if(root.playlistArtworkMode)root.scheduleAlbumPrefetch()}
     onPlaylistTotalsChanged:root.requestPlaylistCovers()
-    onPlaylistArtworkModeChanged:root.requestPlaylistCovers()
+    onPlaylistArtworkModeChanged:{root.requestPlaylistCovers();root.scheduleAlbumPrefetch()}
+    onGroupedArtworkModeChanged:root.scheduleAlbumPrefetch()
     Connections{target:backend;function onThumbEpochChanged(){root.requestPlaylistCovers()}}
     function playlistDurationText(ms){
         let sec=Math.round(Number(ms||0)/1000);let h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60
@@ -1155,7 +1154,10 @@ ApplicationWindow {
     property real previousAlbumY:0
     property real previousArtistY:0
     function scheduleAlbumPrefetch(){if(!albumPrefetch.running)albumPrefetch.start()}
+    property int trackScrollDirection:1
+    property real previousTrackY:0
     function updateAlbumPrefetch(){
+        if(root.artworkListMode&&root.libraryContentActive&&songTable.visible&&!root.artistView){root.updateTrackArtworkPrefetch();return}
         const ids=[],seen=new Set()
         function add(row){const id=row&&row.representative;if(id&&!seen.has(id)&&ids.length<192){seen.add(id);ids.push(String(id))}}
         if(root.flowActive&&wapitiFlow.visible&&backend.facetCount>0){
@@ -1190,6 +1192,21 @@ ApplicationWindow {
             ahead.forEach(add);behind.forEach(add)
         }
         backend.prioritizeAlbumThumbnails(JSON.stringify(ids))
+    }
+    function updateTrackArtworkPrefetch(){
+        const count=songTable.count;if(!count){backend.prioritizeTrackThumbnails("[]");return}
+        const h=54,top=Math.max(0,songTable.contentY-songTable.originY)
+        const first=Math.max(0,Math.min(count-1,Math.floor(top/h))),last=Math.min(count-1,Math.ceil((top+songTable.height)/h))
+        const visible=Math.max(1,last-first+1),ids=[],seen=new Set()
+        function addId(key){if(key&&!seen.has(key)&&ids.length<192){seen.add(key);ids.push(key)}}
+        function add(i){if(i<0||i>=count)return;let row=root.continuousTracks?root.virtualRow(i):root.trackRows[i];if(!row||!row.track_id)return;if(root.groupedArtworkMode){if(root.groupStarts(i,row))addId("album:"+String(row.track_id))}else addId(String(row.track_id))}
+        // Always resolve visible rows first. Then two viewport heights ahead
+        // and one behind, proportional to the actual window size.
+        for(let i=first;i<=last;i++)add(i)
+        for(let k=1;k<=2*visible;k++)add(root.trackScrollDirection>0?last+k:first-k)
+        for(let k=1;k<=visible;k++)add(root.trackScrollDirection>0?first-k:last+k)
+        if(root.playlistArtworkMode)for(const id of root.playlistCoverIds)addId(String(id))
+        backend.prioritizeTrackThumbnails(JSON.stringify(ids))
     }
     Timer{id:albumPrefetch;interval:24;onTriggered:root.updateAlbumPrefetch()}
     onAlbumThumbsChanged:scheduleAlbumPrefetch()
@@ -1271,6 +1288,7 @@ ApplicationWindow {
         let next={}
         for(let p=low;p<=high;p++)next[String(p)]=loadVirtualPage(p)
         trackWindows=next
+        if(root.artworkListMode)root.scheduleAlbumPrefetch()
     }
     Timer{id:virtualPrefetch;interval:12;repeat:false;onTriggered:root.prefetchTrackViewport()}
     Connections{target:backend;function onBrowseEpochChanged(){
@@ -1594,6 +1612,7 @@ ApplicationWindow {
         }
     }
     onTrackRowsChanged:{
+        if(root.artworkListMode)root.scheduleAlbumPrefetch()
         root.selectedTrackIds=[];root.selectedOccurrenceKeys=[];root.selectionAnchor=-1;root.selectionExplicit=false
         if(backend.smokeCaptureMode.indexOf("direct-itl")===0&&root.trackRows.length&&!root.directFirstData){
             root.directFirstData=true
@@ -1819,6 +1838,7 @@ ApplicationWindow {
 
     }
 
+    readonly property bool canEditLocalArtwork:root.infoIds.length===1&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
     property string coverData:""
     property string fileArtworkId:""
     property string fileArtworkImage:""
@@ -2282,15 +2302,15 @@ ApplicationWindow {
         }
     }
     Dialog {
-        id:infoDialog; anchors.centerIn:parent; modal:true; width:Math.min(root.width-36,580);height:Math.min(root.height-34,700)
+        id:infoDialog; parent:Overlay.overlay; anchors.centerIn:parent; modal:true; width:Math.min(parent.width-28,620);height:Math.min(parent.height-42,700)
         title:root.infoIds.length>1?qsTranslate("WapitituneUI", "Informations · ")+root.infoIds.length+qsTranslate("WapitituneUI", " morceaux"):qsTranslate("WapitituneUI", "Informations sur le morceau")
         ColumnLayout {
-            anchors.fill:parent;spacing:6
+            anchors.fill:parent;spacing:6;clip:true
             RowLayout {
-                Layout.fillWidth:true;Layout.preferredHeight:76;spacing:14
+                Layout.fillWidth:true;Layout.preferredHeight:76;Layout.minimumHeight:62;spacing:14
                 Rectangle{
                     Layout.preferredWidth:72;Layout.preferredHeight:72;color:root.palette.alternateBase;clip:true
-                    Image{id:infoHeaderArt;anchors.fill:parent;source:root.infoIds.length===1?(root.albumThumbs[root.infoIds[0]]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
+                    Image{id:infoHeaderArt;anchors.fill:parent;source:root.infoIds.length===1?(root.coverData||root.albumThumbs[root.infoIds[0]]||""):"";fillMode:Image.PreserveAspectCrop;cache:false}
                     Label{anchors.centerIn:parent;text:"♫";visible:infoHeaderArt.status!==Image.Ready;color:root.palette.mid;font.pixelSize:26}
                 }
                 ColumnLayout{
@@ -2305,13 +2325,19 @@ ApplicationWindow {
                 TabButton{text:qsTranslate("WapitituneUI", "Options")} TabButton{text:qsTranslate("WapitituneUI", "Tri")} TabButton{text:qsTranslate("WapitituneUI", "Fichier")}
                 onCurrentIndexChanged:if(currentIndex===1&&root.infoIds.length===1)root.coverData=backend.coverUri(root.infoIds[0])
             }
-            StackLayout {
-                Layout.fillWidth:true;Layout.fillHeight:true;currentIndex:infoTabs.currentIndex
+            Item {
+                Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:0;clip:true
+                StackLayout {
+                anchors.fill:parent;currentIndex:infoTabs.currentIndex;clip:true
                 ScrollView{
                     Layout.fillWidth:true;Layout.fillHeight:true;contentWidth:availableWidth
                     ColumnLayout{
                         width:infoDialog.availableWidth-18;spacing:3
                         Label{visible:root.infoIds.length>1;text:qsTranslate("WapitituneUI", "Valeurs communes affichées. Les champs différents restent inchangés sauf modification explicite (*). × efface un champ pour tous.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.text;opacity:0.78}
+                        RowLayout{Layout.fillWidth:true;visible:root.infoIds.length===1&&(!backend.directReadonly||backend.nativeEditable)
+                            Button{id:metadataSearchButton;text:qsTranslate("WapitituneUI", "Rechercher sur MusicBrainz…");enabled:!backend.busy&&String(root.infoValue("Name")||"").trim().length>0&&String(root.infoValue("Artist")||"").trim().length>0;onClicked:metadataSearchDialog.begin()}
+                            Item{Layout.fillWidth:true}
+                        }
                         InfoLine{id:infoNameLine;fieldKey:"Name";label:qsTranslate("WapitituneUI", "Titre")}
                         InfoLine{id:infoArtistLine;fieldKey:"Artist";label:qsTranslate("WapitituneUI", "Artiste")}
                         InfoLine{fieldKey:"Album";label:qsTranslate("WapitituneUI", "Album")}
@@ -2364,27 +2390,21 @@ ApplicationWindow {
                         InfoLine{fieldKey:"Comments";label:qsTranslate("WapitituneUI", "Commentaires")}
                     }
                 }
-                ColumnLayout {
-                    Label{text:root.infoIds.length===1?qsTranslate("WapitituneUI", "Pochette locale : intégrée, dossier cover/folder/album ou personnalisée · aucun téléchargement"):qsTranslate("WapitituneUI", "Sélectionnez un seul morceau pour gérer sa pochette.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                    Rectangle {
-                        Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(90,Math.min(240,infoDialog.height-320));Layout.preferredHeight:Math.max(90,Math.min(240,infoDialog.height-320))
-                        color:root.palette.alternateBase;border.color:root.palette.mid
-                        Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
-                        Label{anchors.centerIn:parent;text:root.coverData.length?qsTranslate("WapitituneUI", "Image non affichable"):qsTranslate("WapitituneUI", "Aucune pochette");visible:coverImage.status!==Image.Ready}
+                ScrollView {
+                    id:artworkScroll;Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth
+                    ColumnLayout {
+                        width:artworkScroll.availableWidth;spacing:10
+                        Label{Layout.fillWidth:true;text:qsTranslate("WapitituneUI", "Pochette de l’album");font.bold:true;wrapMode:Text.WordWrap}
+                        Rectangle {
+                            id:artworkWell;Layout.alignment:Qt.AlignHCenter;Layout.preferredWidth:Math.max(80,Math.min(artworkScroll.availableWidth-12,artworkScroll.availableHeight-105,320));Layout.preferredHeight:Layout.preferredWidth
+                            color:root.palette.alternateBase;border.color:root.palette.mid
+                            Image {id:coverImage;anchors.fill:parent;anchors.margins:3;source:root.coverData;fillMode:Image.PreserveAspectFit;cache:false;sourceSize.width:640;sourceSize.height:640}
+                            Label{anchors.centerIn:parent;text:root.coverData.length?qsTranslate("WapitituneUI", "Image non affichable"):qsTranslate("WapitituneUI", "Aucune pochette");visible:coverImage.status!==Image.Ready}
+                            DropArea{anchors.fill:parent;onDropped:drop=>{if(!root.canEditLocalArtwork||!drop.hasUrls||drop.urls.length!==1)return;let url=drop.urls[0].toString();if(!url.startsWith("file:"))return;if(backend.setCover(root.infoIds[0],url)){root.coverData=backend.coverUri(root.infoIds[0]);drop.acceptProposedAction()}else root.infoError=root.displayStatus}}
+                        }
+                        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter;color:root.palette.text;opacity:.75;text:root.infoIds.length===1?(root.canEditLocalArtwork?qsTranslate("WapitituneUI", "Glissez une image ici ou choisissez un fichier."):qsTranslate("WapitituneUI", "Pochette en lecture seule")):qsTranslate("WapitituneUI", "Sélectionnez un seul morceau pour gérer sa pochette.")}
+                        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter;font.pixelSize:11;text:qsTranslate("WapitituneUI", "Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.")}
                     }
-                    RowLayout {
-                        Layout.alignment:Qt.AlignHCenter
-                        Button{text:qsTranslate("WapitituneUI", "Ajouter une pochette…");enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:coverPicker.open()}
-                        Button{text:qsTranslate("WapitituneUI", "Retirer");enabled:root.coverData.length>0&&!backend.directReadonly;onClicked:if(backend.removeCover(root.infoIds[0]))root.coverData=""}
-                        Button{text:qsTranslate("WapitituneUI", "Exporter…");enabled:root.coverData.length>0;onClicked:coverExport.open()}
-                        Button{text:qsTranslate("WapitituneUI", "Rétablir automatique");enabled:root.infoIds.length===1&&!backend.directReadonly;onClicked:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}
-                    }
-                    Label{text:qsTranslate("WapitituneUI", "Les changements de pochette sont sauvegardés immédiatement dans Wapititune. Les fichiers audio restent intacts.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
-                    Button{id:fileArtworkOriginalButton;text:qsTranslate("WapitituneUI", "Incorporer une pochette au fichier original…");Layout.alignment:Qt.AlignHCenter
-                        enabled:root.fileArtworkSupported&&root.fileArtworkNotPlaying&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
-                        onClicked:{root.fileArtworkId=root.infoIds[0];fileArtworkPicker.open()}}
-                    Label{text:qsTranslate("WapitituneUI", "Option séparée MP3/FLAC : une confirmation et une sauvegarde sont requises.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid;font.pixelSize:11}
-                    Item{Layout.fillHeight:true}
                 }
                 ColumnLayout{
                     Layout.fillWidth:true;Layout.fillHeight:true
@@ -2453,6 +2473,15 @@ ApplicationWindow {
                         Label{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;text:qsTranslate("WapitituneUI", "Emplacement d’origine");font.bold:true}
                         TextField{visible:root.infoIds.length===1&&root.infoData["RockDock Original Location"]!==undefined;Layout.fillWidth:true;readOnly:true;selectByMouse:true;text:String(root.infoData["RockDock Original Location"]||"")}
                         Label{visible:root.infoData["RockDock Metadata Duration Verified"]===false;text:qsTranslate("WapitituneUI", "Durée estimée par le lecteur de secours MP3");wrapMode:Text.WordWrap;color:root.palette.mid}
+                        Label{text:qsTranslate("WapitituneUI", "Gestion avancée du fichier");font.bold:true;Layout.fillWidth:true}
+                        Button{id:fileTextOriginalButton;text:qsTranslate("WapitituneUI", "Balises physiques du fichier…");Layout.fillWidth:true;enabled:root.fileTextAvailable&&!backend.busy;onClicked:root.openFileText()}
+                        Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:.7;font.pixelSize:11;text:qsTranslate("WapitituneUI", "Expérimental : fichier original FLAC ou MP3 ID3v2 simple, hors ITL et copies organisées.")}
+                        Button{id:fileArtworkOriginalButton;text:qsTranslate("WapitituneUI", "Incorporer une pochette au fichier original…");Layout.fillWidth:true
+                            enabled:root.fileArtworkSupported&&root.fileArtworkNotPlaying&&(!backend.directReadonly||backend.nativeEditable)&&!backend.busy
+                            onClicked:{root.fileArtworkId=root.infoIds[0];fileArtworkPicker.open()}}
+                        Label{text:qsTranslate("WapitituneUI", "Option séparée MP3/FLAC : une confirmation et une sauvegarde sont requises.");wrapMode:Text.WordWrap;Layout.fillWidth:true;color:root.palette.mid;font.pixelSize:11}
+                        Button{text:qsTranslate("WapitituneUI", "Copie avec tags…");Layout.fillWidth:true;enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
+                        Button{text:root.infoIds.length>1?qsTranslate("WapitituneUI", "Annuler le lot"):qsTranslate("WapitituneUI", "Annuler modification");Layout.fillWidth:true;enabled:!backend.directReadonly&&root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=root.displayStatus}}
                         Label{text:qsTranslate("WapitituneUI", "Fichier audio actuel · lecture seule");font.bold:true;Layout.fillWidth:true}
                         Label{text:qsTranslate("WapitituneUI", "Vérifier les propriétés techniques directement dans un fichier local. Les valeurs de la bibliothèque et le fichier ITL restent inchangés.");wrapMode:Text.WordWrap;Layout.fillWidth:true}
                         Button{id:inspectLocalAudioButton;text:qsTranslate("WapitituneUI", "Inspecter le fichier audio…");enabled:root.infoIds.length===1&&!backend.busy;onClicked:{root.localAudioRequested=true;backend.inspectLocalAudio(String(root.infoIds[0]))}}
@@ -2470,22 +2499,73 @@ ApplicationWindow {
                     }
                 }
             }
-            Label{visible:root.infoError.length>0;text:root.infoError;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+qsTranslate("WapitituneUI", " champ(s) préparé(s) pour ")+root.infoIds.length+qsTranslate("WapitituneUI", " morceaux · "):"")+(backend.nativeEditable?qsTranslate("WapitituneUI", "Copie ITL d’essai uniquement · fichiers audio intacts"):backend.directReadonly?qsTranslate("WapitituneUI", "ITL source en consultation; créer une copie d’essai pour modifier"):qsTranslate("WapitituneUI", "Catalogue local uniquement · fichiers originaux intacts"));color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            RowLayout{
-                visible:root.infoIds.length===1;Layout.fillWidth:true
-                Button{id:fileTextOriginalButton;text:qsTranslate("WapitituneUI", "Balises physiques du fichier…");enabled:root.fileTextAvailable&&!backend.busy;onClicked:root.openFileText()}
-                Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;opacity:.7;font.pixelSize:11;text:qsTranslate("WapitituneUI", "Expérimental : fichier original FLAC ou MP3 ID3v2 simple, hors ITL et copies organisées.")}
             }
+            Label{visible:root.infoError.length>0;text:root.infoError;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight}
+            Label{text:(root.infoIds.length>1?Object.keys(root.infoPatch).length+qsTranslate("WapitituneUI", " champ(s) préparé(s) pour ")+root.infoIds.length+qsTranslate("WapitituneUI", " morceaux · "):"")+(backend.nativeEditable?qsTranslate("WapitituneUI", "Copie ITL d’essai uniquement · fichiers audio intacts"):backend.directReadonly?qsTranslate("WapitituneUI", "ITL source en consultation; créer une copie d’essai pour modifier"):qsTranslate("WapitituneUI", "Catalogue local uniquement · fichiers originaux intacts"));color:root.palette.text;opacity:0.78;font.pixelSize:12;Layout.fillWidth:true;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;Layout.maximumHeight:36}
+        }
+        footer: Item {
+            id:infoFooter;implicitHeight:54
+            Rectangle{anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:root.palette.mid;opacity:.45}
             RowLayout {
-                Layout.fillWidth:true
-                Button {text:qsTranslate("WapitituneUI", "Copie avec tags…");enabled:root.infoIds.length===1&&Object.keys(root.infoPatch).length===0&&!backend.busy;onClicked:root.showTaggedCopy()}
-                Button{text:root.infoIds.length>1?qsTranslate("WapitituneUI", "Annuler le lot"):qsTranslate("WapitituneUI", "Annuler modification");enabled:!backend.directReadonly&&root.infoIds.length>0&&Object.keys(root.infoPatch).length===0;onClicked:{const ok=root.infoIds.length>1?backend.undoTrackBatch(JSON.stringify(root.infoIds)):backend.undoTrackInfo(root.infoIds[0]);if(ok)infoDialog.close();else root.infoError=root.displayStatus}}
-                Item{Layout.fillWidth:true}
-                Button {id:infoCancelButton;text:qsTranslate("WapitituneUI", "Annuler");onClicked:infoDialog.close()}
-                Button {id:infoApplyButton;text:qsTranslate("WapitituneUI", "OK");onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=root.displayStatus}}
+                anchors.fill:parent;anchors.margins:10;spacing:6
+                Button{id:addCoverButton;visible:infoTabs.currentIndex===1;text:qsTranslate("WapitituneUI", "Ajouter une pochette…");enabled:root.canEditLocalArtwork;Layout.preferredHeight:32;onClicked:coverPicker.open()}
+                ToolButton{id:coverMore;visible:infoTabs.currentIndex===1;text:"⋯";Layout.preferredWidth:36;Layout.preferredHeight:32;Accessible.name:qsTranslate("WapitituneUI", "Options de pochette");onClicked:coverActions.open();Menu{id:coverActions;MenuItem{text:qsTranslate("WapitituneUI", "Retirer");enabled:root.coverData.length>0&&root.canEditLocalArtwork;onTriggered:if(backend.removeCover(root.infoIds[0]))root.coverData=""}MenuItem{text:qsTranslate("WapitituneUI", "Exporter…");enabled:root.coverData.length>0;onTriggered:coverExport.open()}MenuItem{text:qsTranslate("WapitituneUI", "Rétablir automatique");enabled:root.canEditLocalArtwork;onTriggered:if(backend.restoreCoverDefault(root.infoIds[0]))root.coverData=backend.coverUri(root.infoIds[0])}}}
+                Item{Layout.fillWidth:true;Layout.minimumWidth:0}
+                Button {id:infoCancelButton;text:qsTranslate("WapitituneUI", "Annuler");Layout.preferredWidth:88;Layout.preferredHeight:32;onClicked:infoDialog.close()}
+                Button {id:infoApplyButton;text:qsTranslate("WapitituneUI", "OK");Layout.preferredWidth:88;Layout.preferredHeight:32;onClicked:{if(Object.keys(root.infoPatch).length===0||backend.editTrackInfo(JSON.stringify(root.infoIds),JSON.stringify(root.infoPatch)))infoDialog.close();else root.infoError=root.displayStatus}}
             }
         }
+    }
+    Dialog {
+        id:metadataSearchDialog;parent:Overlay.overlay;anchors.centerIn:parent;modal:true;width:Math.min(parent.width-32,640);height:Math.min(parent.height-42,510)
+        title:qsTranslate("WapitituneUI", "Choisir une édition MusicBrainz")
+        property var fields:[];property string trackId:"";property string sourceCatalog:"";property bool requested:false;property int selected:-1
+        readonly property var response:backend.metadataCandidates.length?JSON.parse(backend.metadataCandidates):({})
+        readonly property var choices:{
+            if(!requested||response.track_id!==trackId||sourceCatalog!==backend.catalog)return []
+            let out=[];for(const recording of (response.candidates||[])){
+                const releases=recording.release_choices||[]
+                if(releases.length===0)out.push({recording:recording,release:null})
+                else for(const release of releases)out.push({recording:recording,release:release})
+            }return out
+        }
+        function begin(){
+            trackId=String(root.infoIds[0]);sourceCatalog=backend.catalog;fields=[String(root.infoValue("Name")||""),String(root.infoValue("Artist")||""),String(root.infoValue("Album")||"")];requested=false;selected=-1;open()
+        }
+        function request(){if(requested||backend.busy||sourceCatalog!==backend.catalog||root.infoIds.length!==1||String(root.infoIds[0])!==trackId)return;requested=true;selected=-1;backend.searchMetadataCandidates(trackId,JSON.stringify(fields))}
+        function prepare(){
+            if(backend.busy||selected<0||selected>=choices.length||!infoDialog.opened||sourceCatalog!==backend.catalog||root.infoIds.length!==1||String(root.infoIds[0])!==trackId)return
+            let v=choices[selected],r=v.release,rec=v.recording
+            let patch={"Name":r&&r.track_title?r.track_title:rec.title,"Artist":r&&r.track_artist?r.track_artist:rec.artist}
+            if(r){patch.Album=r.title;if(r.artist)patch["Album Artist"]=r.artist;if(/^\d{4}/.test(r.date))patch.Year=Number(r.date.slice(0,4));if(r.track_number)patch["Track Number"]=r.track_number;if(r.track_count)patch["Track Count"]=r.track_count;if(r.disc_number)patch["Disc Number"]=r.disc_number;if(r.disc_count)patch["Disc Count"]=r.disc_count}
+            for(const key of Object.keys(patch)){if(patch[key]!==root.infoValue(key))root.setInfoValue(key,patch[key])}
+            close()
+        }
+        ColumnLayout{anchors.fill:parent;spacing:10;clip:true
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "Seuls le titre, l’artiste et l’album sont transmis à MusicBrainz. Aucun fichier audio n’est envoyé.")}
+            GridLayout{visible:!metadataSearchDialog.requested;Layout.fillWidth:true;columns:2;columnSpacing:8
+                Label{text:qsTranslate("WapitituneUI", "Titre")}TextField{Layout.fillWidth:true;text:metadataSearchDialog.fields[0]||"";onTextEdited:{let f=metadataSearchDialog.fields.slice();f[0]=text;metadataSearchDialog.fields=f}}
+                Label{text:qsTranslate("WapitituneUI", "Artiste")}TextField{Layout.fillWidth:true;text:metadataSearchDialog.fields[1]||"";onTextEdited:{let f=metadataSearchDialog.fields.slice();f[1]=text;metadataSearchDialog.fields=f}}
+                Label{text:qsTranslate("WapitituneUI", "Album")}TextField{Layout.fillWidth:true;text:metadataSearchDialog.fields[2]||"";placeholderText:qsTranslate("WapitituneUI", "Facultatif");onTextEdited:{let f=metadataSearchDialog.fields.slice();f[2]=text;metadataSearchDialog.fields=f}}
+            }
+            Label{visible:metadataSearchDialog.requested;Layout.fillWidth:true;wrapMode:Text.WordWrap;textFormat:Text.PlainText;text:metadataSearchDialog.fields.join(" · ");font.bold:true;maximumLineCount:2;elide:Text.ElideRight}
+            Button{id:metadataSearchConfirm;text:qsTranslate("WapitituneUI", "Rechercher");visible:!metadataSearchDialog.requested;enabled:!backend.busy&&String(metadataSearchDialog.fields[0]||"").trim().length>0&&String(metadataSearchDialog.fields[1]||"").trim().length>0;Layout.alignment:Qt.AlignLeft;onClicked:metadataSearchDialog.request()}
+            BusyIndicator{visible:backend.busy&&metadataSearchDialog.requested;running:visible;Layout.alignment:Qt.AlignHCenter;Layout.preferredHeight:28}
+            Label{Layout.fillWidth:true;text:backend.busy?qsTranslate("WapitituneUI", "Recherche en cours…"):metadataSearchDialog.choices.length?qsTranslate("WapitituneUI", "Choisissez la bonne édition du disque."):metadataSearchDialog.requested?root.displayStatus:qsTranslate("WapitituneUI", "Aucune recherche lancée");wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight}
+            ListView{id:metadataEditionList;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:0;clip:true;model:metadataSearchDialog.choices;spacing:4
+                delegate:Rectangle{required property var modelData;required property int index;width:ListView.view.width;height:editionRow.implicitHeight+16;color:metadataSearchDialog.selected===index?root.palette.highlight:root.palette.alternateBase;radius:5
+                    ColumnLayout{id:editionRow;anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:8;spacing:3
+                        Label{Layout.fillWidth:true;font.bold:true;elide:Text.ElideRight;textFormat:Text.PlainText;color:metadataSearchDialog.selected===index?root.palette.highlightedText:root.palette.text;text:(modelData.release?modelData.release.title:qsTranslate("WapitituneUI", "Édition non précisée"))+" · "+modelData.recording.artist}
+                        Label{Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;color:metadataSearchDialog.selected===index?root.palette.highlightedText:root.palette.text;text:modelData.recording.title+(modelData.recording.duration_ms?" · "+root.timeText(modelData.recording.duration_ms):"")+(modelData.recording.disambiguation?" · "+modelData.recording.disambiguation:"")}
+                        Label{Layout.fillWidth:true;visible:!!modelData.release;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.PlainText;color:metadataSearchDialog.selected===index?root.palette.highlightedText:root.palette.text;opacity:.8;text:modelData.release?[modelData.release.date,modelData.release.country,modelData.release.format,modelData.release.disambiguation,modelData.release.barcode,modelData.release.disc_number?qsTranslate("WapitituneUI", "Disque")+" "+modelData.release.disc_number:"",modelData.release.track_number?qsTranslate("WapitituneUI", "Piste")+" "+modelData.release.track_number:""].filter(Boolean).join(" · "):""}
+                    }
+                    TapHandler{onTapped:metadataSearchDialog.selected=index}
+                }
+                ScrollBar.vertical:ScrollBar{}
+            }
+            Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:qsTranslate("WapitituneUI", "La sélection prépare les champs. Vérifiez-les puis cliquez OK dans Informations pour enregistrer.");font.pixelSize:11}
+        }
+        footer: Item{implicitHeight:54;RowLayout{anchors.fill:parent;anchors.margins:10;Item{Layout.fillWidth:true}Button{text:qsTranslate("WapitituneUI", "Annuler");Layout.preferredHeight:32;onClicked:{if(backend.busy&&metadataSearchDialog.requested)backend.cancel();metadataSearchDialog.close()}}Button{id:prepareMetadataButton;text:qsTranslate("WapitituneUI", "Préparer les champs");Layout.preferredHeight:32;enabled:metadataSearchDialog.selected>=0&&!backend.busy;onClicked:metadataSearchDialog.prepare()}}}
     }
     Menu {
         id: trackMenu
@@ -2966,7 +3046,7 @@ ApplicationWindow {
         id: backend
         Component.onCompleted: initialize()
     }
-    Connections{target:backend;function onThumbEpochChanged(){if(root.playingTrackId.length)backend.requestThumbnail(root.playingTrackId)}}
+    Connections{target:backend;function onThumbEpochChanged(){if(root.playingTrackId.length)backend.requestThumbnail(root.playingTrackId);if(infoDialog.opened&&root.infoIds.length===1)backend.requestThumbnail(root.infoIds[0])}}
     Timer{interval:60;repeat:true;running:backend.thumbsPending;onTriggered:backend.pollThumbnails()}
     Timer{interval:80;repeat:true;running:backend.playlistSummaryPending;onTriggered:backend.pollPlaylistSummary()}
     Timer { interval: 80; repeat: true; running: backend.busy; onTriggered: backend.poll() }
@@ -3512,6 +3592,83 @@ ApplicationWindow {
             const r=backend.appendReport.length?JSON.parse(backend.appendReport):({})
             if(r.added!==3||root.trackRows.length!==4){stop();Qt.exit(224);return}
             stop();root.endSmoke()
+        }
+    }
+    Timer{
+        id:playlistArtworkPrefetchSmoke;interval:140;repeat:true
+        running:backend.smokeCaptureMode==="playlist-artwork-prefetch"&&backend.smokeCapture.length>0
+        property int phase:0;property int tries:0;property int jumps:0
+        function fail(reason){backend.smokeLog("Playlist cover prefetch: "+reason);stop();Qt.exit(192)}
+        function loadedViewport(){
+            const first=Math.max(0,Math.floor(Math.max(0,songTable.contentY-songTable.originY)/54)),last=Math.min(songTable.count-1,first+Math.floor(songTable.height/54)-1)
+            if(last<=first)return false
+            for(let i=first;i<=last;i++){let row=root.virtualRow(i);if(!row||!String(root.albumThumbs[row.track_id]||"").startsWith("data:image/"))return false}
+            return true
+        }
+        onTriggered:{
+            if(++tries>240){fail("timeout "+phase+" keys "+Object.keys(root.albumThumbs).length);return}
+            if(backend.busy||!backend.catalog.length)return
+            if(phase===0){let p=root.playlistRows.find(v=>v.name==="Artwork prefetch fixture");if(!p)return;root.openPlaylist(Number(p.ordinal),p.name);root.choosePlaylistPresentation("playlist");phase=1}
+            else if(phase===1&&songTable.count===220&&root.playlistArtworkMode){songTable.positionViewAtIndex(100,ListView.Beginning);phase=2}
+            else if(phase===2){songTable.positionViewAtIndex([205,0,160,40,180][jumps],ListView.Beginning);if(++jumps===5)phase=3}
+            else if(phase===3&&loadedViewport()){if(root.playingTrackId.length){fail("playback occurred");return}songTable.positionViewAtIndex(0,ListView.Beginning);phase=4}
+            else if(phase===4&&loadedViewport()){if(root.playingTrackId.length||Object.keys(root.albumThumbs).length>256){fail("playback or cache bound");return}backend.smokeLog("WAPITITUNE_PLAYLIST_COVER_PREFETCH_OK");stop();root.endSmoke()}
+        }
+    }
+    Timer{
+        id:metadataWorkflowSmoke;interval:180;repeat:true
+        running:backend.smokeCapture.length>0&&["metadata-release-picker","metadata-artwork-owned","metadata-artwork-reopen","metadata-artwork-readonly","metadata-layout-small"].includes(backend.smokeCaptureMode)
+        property int phase:0;property int tries:0;property string trackKey:"";property var before:({})
+        function fail(reason){backend.smokeLog("Metadata workflow: "+reason+" "+backend.status);stop();Qt.exit(191)}
+        function footerOK(){let a=infoApplyButton.mapToItem(infoFooter,0,0),b=infoCancelButton.mapToItem(infoFooter,0,0);return a.y>=0&&b.y>=0&&a.y+infoApplyButton.height<=infoFooter.height&&b.y+infoCancelButton.height<=infoFooter.height&&a.x+infoApplyButton.width<=infoFooter.width&&b.x+infoCancelButton.width<=a.x&&Math.abs(a.y-b.y)<1&&Math.abs(infoApplyButton.height-infoCancelButton.height)<1&&infoApplyButton.mapToGlobal(0,0).y+infoApplyButton.height<=root.y+root.height-2}
+        onTriggered:{
+            if(++tries>160){fail("timeout phase "+phase);return}
+            if(backend.busy||!backend.catalog.length||!root.trackRows.length)return
+            let mode=backend.smokeCaptureMode
+            if(phase===0){
+                root.width=mode==="metadata-layout-small"?900:1360;root.height=mode==="metadata-layout-small"?600:780
+                root.selectTracks(0,"single");root.openTrackInfo();trackKey=String(root.infoIds[0]);before=JSON.parse(backend.trackInfo(trackKey));phase=1
+            }else if(phase===1&&infoDialog.opened){
+                if(mode==="metadata-release-picker"){
+                    if(!metadataSearchButton.enabled){fail("lookup button");return}
+                    metadataSearchButton.clicked();phase=2;return
+                }
+                infoTabs.currentIndex=1;phase=6
+            }else if(phase===2&&metadataSearchDialog.opened){
+                if(Object.keys(root.infoPatch).length!==0||metadataSearchDialog.choices.length!==0){fail("unsolicited draft");return}
+                metadataSearchConfirm.clicked();phase=3
+            }else if(phase===3&&metadataSearchDialog.choices.length===2){
+                if(metadataSearchDialog.selected!==-1||Object.keys(root.infoPatch).length!==0){fail("unreviewed changes");return}
+                metadataSearchDialog.selected=1;phase=4
+            }else if(phase===4){
+                if(!backend.captureSmoke()){fail("edition capture");return}
+                prepareMetadataButton.clicked();phase=5
+            }else if(phase===5&&!metadataSearchDialog.opened){
+                if(root.infoPatch.Album!=="Remaster edition"||root.infoPatch.Year!==2001||root.infoPatch["Track Number"]!==4||JSON.parse(backend.trackInfo(trackKey)).Album!==before.Album){fail("release draft or saved before OK");return}
+                infoApplyButton.clicked();phase=9
+            }else if(phase===9&&!infoDialog.opened){
+                const raw=JSON.parse(backend.trackInfo(trackKey));if(raw.Album!=="Remaster edition"||raw["Track Number"]!==4||raw.Name!=="Fictional recording"){fail("approved metadata not saved");return}
+                backend.smokeLog("WAPITITUNE_METADATA_EDITION_REVIEW_OK");stop();Qt.quit()
+            }else if(phase===6){
+                if(!footerOK()){fail("footer alignment");return}
+                if(mode==="metadata-artwork-readonly"){
+                    if(backend.nativeEditable||addCoverButton.enabled||backend.setCover(trackKey,backend.smokeCoverPath())){fail("historical artwork mutation admitted");return}
+                }else if(mode==="metadata-artwork-owned"){
+                    if(!backend.nativeEditable||!addCoverButton.enabled||!backend.setCover(trackKey,backend.smokeCoverPath())){fail("owned artwork refused");return}
+                    root.coverData=backend.coverUri(trackKey);if(!root.coverData.startsWith("data:image/png;base64,")){fail("missing local cover");return}
+                }else if(mode==="metadata-artwork-reopen"){
+                    if(!backend.nativeEditable||!root.coverData.startsWith("data:image/png;base64,")){fail("cover did not survive ITL reopen");return}
+                    if(!backend.removeCover(trackKey)||backend.coverUri(trackKey)!==""||!backend.restoreCoverDefault(trackKey)){fail("remove/restore");return}
+                    root.coverData=backend.coverUri(trackKey)
+                }else if(mode==="metadata-layout-small"){
+                    if(!addCoverButton.enabled||!backend.setCover(trackKey,backend.smokeCoverPath())){fail("local artwork refused");return}
+                    root.coverData=backend.coverUri(trackKey)
+                }
+                phase=7
+            }else if(phase===7){
+                if(!footerOK()){fail("footer realigned incorrectly");return}
+                backend.smokeLog("WAPITITUNE_METADATA_FOOTER_ARTWORK_OK "+mode);stop();root.endSmoke()
+            }
         }
     }
     Timer{
@@ -4728,7 +4885,7 @@ ApplicationWindow {
     // Headless verification/capture is opt-in through a controlled test path.
     Timer {
         interval: 1500; repeat: false
-        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="playlist-drag-drop" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-") && !backend.smokeCaptureMode.startsWith("i18n-")
+        running: backend.smokeCapture.length > 0 && !backend.busy && backend.catalog.length > 0 && backend.smokeCaptureMode!=="library-chooser" && backend.smokeCaptureMode!=="library-switch" && backend.smokeCaptureMode!=="library-cancel" && backend.smokeCaptureMode!=="itl-create" && backend.smokeCaptureMode!=="itl-oobe-default" && backend.smokeCaptureMode!=="itl-custom-empty" && backend.smokeCaptureMode!=="itl-first-managed" && backend.smokeCaptureMode!=="native-itl-edit" && backend.smokeCaptureMode!=="native-itl-undo" && backend.smokeCaptureMode!=="mpris-smoke" && !["metadata-release-picker","metadata-artwork-owned","metadata-artwork-reopen","metadata-artwork-readonly","metadata-layout-small","playlist-artwork-prefetch"].includes(backend.smokeCaptureMode) && backend.smokeCaptureMode!=="native-batch-metadata" && backend.smokeCaptureMode!=="native-batch-metadata-readonly" && backend.smokeCaptureMode!=="native-itl-folders" && backend.smokeCaptureMode!=="native-itl-folders-readonly" && backend.smokeCaptureMode!=="native-itl-static-smart" && backend.smokeCaptureMode!=="native-itl-static-smart-readonly" && backend.smokeCaptureMode!=="remote-assistant" && backend.smokeCaptureMode!=="siwc-browser" && backend.smokeCaptureMode!=="ai-catalog-bridge" && backend.smokeCaptureMode!=="ai-help-bridge" && backend.smokeCaptureMode!=="ai-help" && backend.smokeCaptureMode!=="native-recommendation-mock" && backend.smokeCaptureMode!=="native-recommendation-readonly" && backend.smokeCaptureMode!=="native-itl-append" && backend.smokeCaptureMode!=="native-itl-managed" && backend.smokeCaptureMode!=="progressive-import" && backend.smokeCaptureMode!=="mini-player" && backend.smokeCaptureMode!=="selection-playlist" && backend.smokeCaptureMode!=="playlist-drag-drop" && backend.smokeCaptureMode!=="native-aac-book" && backend.smokeCaptureMode!=="local-audio-details" && backend.smokeCaptureMode!=="local-audio-details-refuse" && backend.smokeCaptureMode!=="flac-file-text" && backend.smokeCaptureMode!=="mp3-file-text" && backend.smokeCaptureMode!=="native-mixed-review" && backend.smokeCaptureMode!=="section-views" && backend.smokeCaptureMode!=="section-views-reopen" && backend.smokeCaptureMode!=="wapitivisual-smoke" && backend.smokeCaptureMode!=="wapitivisual-central" && backend.smokeCaptureMode!=="central-playlists" && backend.smokeCaptureMode!=="central-playlists-reopen" && backend.smokeCaptureMode!=="smart-mix-mosaic" && backend.smokeCaptureMode!=="wapitiflow" && !backend.smokeCaptureMode.startsWith("itl-open-fallback-") && !backend.smokeCaptureMode.startsWith("i18n-")
         onTriggered: {
             if(backend.smokeCaptureMode.startsWith("large-library")&&largeLibrarySmoke.phase>0)return
             if(backend.smokeCaptureMode==="continuous-dialogs"&&(virtualDialogsSmoke.running||virtualDialogsSmoke.phase>0))return
@@ -5963,8 +6120,8 @@ ApplicationWindow {
                     for(const r of root.facetRows.slice(offset,offset+16))backend.requestAlbumThumbnail(r.representative)
                     offset+=16;return
                 }
-                if(phase===2){backend.next();phase=3;offset=0;facetGrid.positionViewAtBeginning();return}
-                if(Object.prototype.hasOwnProperty.call(root.albumThumbs,firstKey)){Qt.exit(249);return}
+                if(phase===2){backend.next();phase=3;offset=0;facetGrid.positionViewAtIndex(facetGrid.count-1,GridView.End);return}
+                if(Object.prototype.hasOwnProperty.call(root.albumThumbs,firstKey)){console.error("Offscreen first album not evicted",firstKey,Object.keys(root.albumThumbs).length,facetGrid.contentY);Qt.exit(249);return}
                 backend.previous();facetGrid.positionViewAtBeginning();phase=4;return
             }
             if(phase===4&&visibleLoaded()&&Object.prototype.hasOwnProperty.call(root.albumThumbs,firstKey)){
@@ -7609,8 +7766,10 @@ ApplicationWindow {
                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true; visible:!root.facetView
                     model: root.continuousTracks?backend.trackCount:root.trackRows
                     cacheBuffer: 120
-                    onContentYChanged:if(root.continuousTracks)virtualPrefetch.restart()
-                    onHeightChanged:if(root.continuousTracks)virtualPrefetch.restart()
+                    onContentYChanged:{if(root.continuousTracks)virtualPrefetch.restart();if(contentY!==root.previousTrackY)root.trackScrollDirection=contentY>root.previousTrackY?1:-1;root.previousTrackY=contentY;if(root.artworkListMode)root.scheduleAlbumPrefetch()}
+                    onHeightChanged:{if(root.continuousTracks)virtualPrefetch.restart();if(root.artworkListMode)root.scheduleAlbumPrefetch()}
+                    onCountChanged:if(root.artworkListMode)root.scheduleAlbumPrefetch()
+                    onVisibleChanged:if(visible&&root.artworkListMode)root.scheduleAlbumPrefetch()
                     Keys.priority:Keys.BeforeItem
                     Keys.onPressed:function(event){root.handleSongKey(event)}
                     contentWidth:root.artworkListMode?width:root.tableContentWidth;flickableDirection:root.artworkListMode?Flickable.VerticalFlick:Flickable.HorizontalAndVerticalFlick
@@ -7622,7 +7781,7 @@ ApplicationWindow {
                         width:root.artworkListMode?ListView.view.width:root.tableContentWidth;height:root.artworkListMode?54:Number(root.tableLayout.row_height||22)
                         color: root.isRowSelected(rowData,index) ? root.palette.highlight : (root.artworkListMode?root.palette.base:index % 2 ? root.palette.alternateBase : root.palette.base)
                         readonly property bool albumStart:root.groupedArtworkMode&&root.groupStarts(index,rowData)
-                        function requestCover(){if(!rowData.track_id)return;if(root.playlistArtworkMode)backend.requestThumbnail(rowData.track_id);else if(albumStart)backend.requestAlbumThumbnail(rowData.track_id)}
+                        function requestCover(){if(rowData.track_id&&root.artworkListMode)root.scheduleAlbumPrefetch()}
                         onAlbumStartChanged:requestCover()
                         Component.onCompleted:requestCover()
                         onRowDataChanged:requestCover()

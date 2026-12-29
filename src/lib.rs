@@ -121,6 +121,7 @@ pub mod cd_rip;
 pub mod cd_rip_execute;
 
 pub mod native_recording_ids;
+mod native_artwork;
 pub mod cd_musicbrainz;
 
 pub mod ai_help;

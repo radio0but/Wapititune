@@ -9,6 +9,32 @@ static NEXT_REQUEST:AtomicU64=AtomicU64::new(0);
 pub struct Candidate{
     pub mbid:String,pub title:String,pub artist:String,
     pub duration_ms:Option<u64>,pub disambiguation:String,pub releases:Vec<String>,
+    #[serde(default)] pub release_choices:Vec<ReleaseChoice>,
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct ReleaseChoice{
+    pub release_id:String,pub title:String,pub date:String,pub country:String,pub artist:String,pub format:String,pub track_title:String,pub track_artist:String,pub track_number:Option<u64>,pub track_count:Option<u64>,pub disc_number:Option<u64>,pub disc_count:Option<u64>,pub barcode:String,pub disambiguation:String,
+}
+fn credits(v:&Value)->String{v.get("artist-credit").and_then(Value::as_array).map(|a|a.iter().take(16).map(|v|{let name=if v.get("name").is_some(){field(v,"name")}else{field(v.get("artist").unwrap_or(&Value::Null),"name")};name+&field(v,"joinphrase")}).collect::<String>().chars().take(512).collect()).unwrap_or_default()}
+fn index(v:&Value,k:&str)->Option<u64>{v.get(k).and_then(Value::as_u64).filter(|n|*n>0&&*n<=9999)}
+fn release_choices(r:&Value)->Vec<ReleaseChoice>{
+    let mut out=Vec::new();let mut seen=std::collections::HashSet::new();
+    let Some(releases)=r.get("releases").and_then(Value::as_array)else{return out};
+    for v in releases.iter().take(12){
+        let Some(id)=v.get("id").and_then(Value::as_str).and_then(crate::recommendations::mbid)else{continue};
+        let title=field(v,"title");if title.is_empty(){continue}
+        let mut base=ReleaseChoice{release_id:id,title,date:field(v,"date"),country:field(v,"country"),artist:credits(v),format:String::new(),track_title:String::new(),track_artist:String::new(),track_number:None,track_count:None,disc_number:None,disc_count:index(v,"media-count"),barcode:field(v,"barcode"),disambiguation:field(v,"disambiguation")};
+        // The search endpoint may include media with just one matching track.
+        // Never infer a position or number of discs from a partial listing.
+        let media=v.get("media").and_then(Value::as_array);
+        if let Some(m)=media.filter(|m|m.len()==1).and_then(|m|m.first()){
+            base.format=field(m,"format");
+            if let Some(tr)=m.get("track").or_else(||m.get("tracks")).and_then(Value::as_array).filter(|a|a.len()==1).and_then(|a|a.first()){
+                base.track_title=field(tr,"title");base.track_artist=credits(tr);base.track_number=index(tr,"position").or_else(||field(tr,"number").parse::<u64>().ok().filter(|n|*n>0&&*n<=9999));base.track_count=index(m,"track-count");base.disc_number=index(m,"position");
+            }
+        }
+        if seen.insert(base.release_id.clone()){out.push(base)}
+    }out
 }
 fn field(v:&Value,k:&str)->String{
     v.get(k).and_then(Value::as_str).unwrap_or("").chars().take(512).collect()
@@ -23,7 +49,7 @@ fn query(title:&str,artist:&str,album:&str)->Result<String,String>{
     if !album.trim().is_empty(){q.push_str(" AND release:");q.push_str(&phrase(album)?);}
     Ok(q)
 }
-fn parse(body:&[u8])->Result<Vec<Candidate>,String>{
+pub fn parse(body:&[u8])->Result<Vec<Candidate>,String>{
     if body.len()>MAX_BODY{return Err("Réponse MusicBrainz trop volumineuse".into())}
     let value:Value=serde_json::from_slice(body).map_err(|_|"Réponse MusicBrainz invalide")?;
     let rows=value.get("recordings").and_then(Value::as_array).ok_or("Résultats MusicBrainz absents")?;
@@ -42,7 +68,7 @@ fn parse(body:&[u8])->Result<Vec<Candidate>,String>{
         }).collect()).unwrap_or_default();
         let title=field(r,"title");if title.is_empty()||artist.is_empty(){continue}
         out.push(Candidate{mbid,title,artist,duration_ms:r.get("length").and_then(Value::as_u64),
-            disambiguation:field(r,"disambiguation"),releases});
+            disambiguation:field(r,"disambiguation"),releases,release_choices:release_choices(r)});
     }
     Ok(out)
 }
@@ -62,7 +88,12 @@ pub fn search(path:&Path,id:&str,cancel:&AtomicBool)->Result<Vec<Candidate>,Stri
     let raw=crate::catalog::track_metadata(path,id)?;
     // Whitelist only these three fields. Length, other tags, local paths and
     // listening history are deliberately absent from the network request.
-    let q=query(&field(&raw,"Name"),&field(&raw,"Artist"),&field(&raw,"Album"))?;
+    search_fields(&field(&raw,"Name"),&field(&raw,"Artist"),&field(&raw,"Album"),cancel)
+}
+/// Explicit reviewed edit-dialog lookup: exactly title, artist and optional album.
+pub fn search_fields(title:&str,artist:&str,album:&str,cancel:&AtomicBool)->Result<Vec<Candidate>,String>{
+    if cancel.load(Ordering::Relaxed){return Err("Recherche annulée".into())}
+    let q=query(title,artist,album)?;
     reserve_request()?;
     let out=Command::new("/usr/bin/curl").args(["--disable","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","12",
         "--max-filesize","1048576","--silent","--show-error","--user-agent","RockDock/0.2.0-alpha.1 (https://github.com/radio0but)",
@@ -95,5 +126,8 @@ mod tests{
         assert_eq!(candidates[0].releases,vec!["First · 1990"]);
         assert_eq!(candidates[1].disambiguation,"live");
         assert!(parse(b"{}").is_err());
+        let releases=serde_json::json!({"recordings":[{"id":"11111111-1111-1111-1111-111111111111","title":"Fictional","artist-credit":[{"name":"Artist"}],"releases":[{"id":"22222222-2222-2222-2222-222222222222","title":"Edition","date":"1978","country":"CA","media-count":1,"media":[{"position":1,"format":"CD","track-count":8,"track":[{"position":2,"title":"Fictional"}]}]},{"id":"33333333-3333-3333-3333-333333333333","title":"Edition","date":"2001","country":"US"},{"id":"invalid","title":"Rejected"}]}]});
+        let values=parse(releases.to_string().as_bytes()).unwrap();let ids=&values[0].release_choices;assert_eq!(ids.len(),2);assert_ne!(ids[0].release_id,ids[1].release_id);assert_eq!(ids[0].track_number,Some(2));assert_eq!(ids[0].track_count,Some(8));assert_eq!(ids[1].track_number,None);assert_eq!(ids[1].country,"US");
+
     }
 }

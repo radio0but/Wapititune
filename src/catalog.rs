@@ -1662,6 +1662,9 @@ pub fn recent_page(path:&Path,limit:usize,offset:usize,query:&str)->Result<Value
 pub fn library_metadata(path: &Path) -> Result<Value, String> {
     let db = Db::open(path, 1)?;
     verify_catalog(&db)?;
+    library_metadata_from_db(&db)
+}
+fn library_metadata_from_db(db:&Db)->Result<Value,String>{
     let rows = db
         .prepare("SELECT value FROM metadata WHERE key='library_metadata'")?
         .run(&[], 1)?;
@@ -1905,7 +1908,7 @@ pub fn undo_track_metadata_batch(path:&Path,ids:&[String])->Result<usize,String>
     Ok(restore.len())
 }
 const ART_MAX: usize = 8 * 1024 * 1024;
-fn art_dimensions(bytes: &[u8]) -> Result<&'static str, String> {
+pub(crate) fn art_dimensions(bytes: &[u8]) -> Result<&'static str, String> {
     let (mime, w, h) = if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         && bytes.len() >= 33
         && &bytes[12..16] == b"IHDR"
@@ -2041,6 +2044,7 @@ pub fn set_artwork(path: &Path, id: &str, image: &Path) -> Result<(), String> {
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     art_dimensions(&data)?;
+    if library_metadata(path)?["Wapititune Direct ITL Source"].is_string(){return crate::native_artwork::edit(path,id,crate::native_artwork::Edit::Set(&data))}
     let sha = format!("{:x}", Sha256::digest(&data));
     let hex = hex_art(&data);
     let db = Db::open(path, 2)?;
@@ -2057,6 +2061,7 @@ pub fn set_artwork(path: &Path, id: &str, image: &Path) -> Result<(), String> {
 }
 /// Empty link is an explicit local hide. Never removes embedded media artwork.
 pub fn remove_artwork(path: &Path, id: &str) -> Result<(), String> {
+    if library_metadata(path)?["Wapititune Direct ITL Source"].is_string(){return crate::native_artwork::edit(path,id,crate::native_artwork::Edit::Hide)}
     let db = Db::open(path, 2)?;
     verify_catalog(&db)?;
     db.exec("BEGIN IMMEDIATE")?;
@@ -2070,6 +2075,7 @@ pub fn remove_artwork(path: &Path, id: &str) -> Result<(), String> {
 /// Remove only the local override/hide marker. Embedded images and any
 /// album sidecar remain untouched and become visible again.
 pub fn restore_artwork_default(path:&Path,id:&str)->Result<(),String>{
+    if library_metadata(path)?["Wapititune Direct ITL Source"].is_string(){return crate::native_artwork::edit(path,id,crate::native_artwork::Edit::Restore)}
     let db=Db::open(path,2)?;verify_catalog(&db)?;db.exec("BEGIN IMMEDIATE")?;ensure_art(&db)?;
     if !track_exists(&db,id)?{return Err("Track not found".into())}
     db.prepare("DELETE FROM artwork_links WHERE track_id=?")?.run(&[id],0)?;
@@ -2201,6 +2207,12 @@ fn get_artwork_cached(path:&Path,id:&str,cache:&mut SidecarCache)->Result<Option
         }
     }
     let raw=metadata_raw(&db,id)?;
+    if crate::native_artwork::registry_exists(){
+        let meta=library_metadata_from_db(&db)?;
+        if meta["Wapititune Direct ITL Source"].is_string(){
+            if let Some(override_image)=crate::native_artwork::read(&meta,&raw)?{return Ok(override_image)}
+        }
+    }
     let fallback=||Ok(legacy_cache_artwork(path,&db,&raw));
     let Some(uri)=raw["Location"].as_str()else{return fallback()};
     let Ok(media)=decode_local_file_uri(uri)else{return fallback()};

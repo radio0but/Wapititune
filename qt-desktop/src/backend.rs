@@ -60,6 +60,7 @@ pub mod qobject {
         #[qproperty(QString, playlist_import_report, cxx_name = "playlistImportReport")]
         #[qproperty(QString, recommendation_report, cxx_name="recommendationReport")]
         #[qproperty(QString, native_static_review, cxx_name="nativeStaticReview")]
+        #[qproperty(QString, metadata_candidates, cxx_name="metadataCandidates")]
         #[qproperty(QString, recording_candidates, cxx_name="recordingCandidates")]
         #[qproperty(QString, ios_route_report, cxx_name = "iosRouteReport")]
         #[qproperty(QString, ios_review_report, cxx_name = "iosReviewReport")]
@@ -188,6 +189,9 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name="createRecommendationPlaylist"]
         fn create_recommendation_playlist(self:Pin<&mut Self>,name:&QString)->bool;
+        #[qinvokable]
+        #[cxx_name="searchMetadataCandidates"]
+        fn search_metadata_candidates(self:Pin<&mut Self>,id:&QString,fields:&QString);
         #[qinvokable]
         #[cxx_name="searchRecordingCandidates"]
         fn search_recording_candidates(self:Pin<&mut Self>,seed:&QString);
@@ -541,6 +545,9 @@ pub mod qobject {
         #[cxx_name="requestAlbumThumbnail"]
         fn request_album_thumbnail(self:Pin<&mut Self>,id:&QString);
         #[qinvokable]
+        #[cxx_name = "prioritizeTrackThumbnails"]
+        fn prioritize_track_thumbnails(self:Pin<&mut Self>,ids:&QString);
+        #[qinvokable]
         #[cxx_name = "prioritizeAlbumThumbnails"]
         fn prioritize_album_thumbnails(self:Pin<&mut Self>,ids:&QString);
         #[qinvokable]
@@ -879,6 +886,7 @@ enum Outcome {
     TriageReport(PathBuf,rockdock::triage::Report),
     RecommendationReport(PathBuf,rockdock::recommendations::Report),
     RecommendationPlaylistChanged(PathBuf,usize),
+    MetadataCandidates(PathBuf,String,Vec<rockdock::musicbrainz::Candidate>),
     RecordingCandidates(PathBuf,String,Vec<rockdock::musicbrainz::Candidate>),
 }
 #[derive(Clone)]
@@ -1026,6 +1034,7 @@ pub struct Controller {
     recommendation_report:QString,
     native_static_review:QString,
     recording_candidates:QString,
+    metadata_candidates:QString,
     ai_help_enabled:bool,
     ai_help_session:Option<rockdock::ai_help::Session>,
     ai_help_snapshot:Option<Value>,
@@ -2817,10 +2826,17 @@ impl qobject::LibraryController {
         queue.push_back((id.clone(),false));r.thumb_waiting.insert(id);drop(queue);
         let _=r.thumb_tx.as_ref().unwrap().try_send(());self.as_mut().set_thumbs_pending(true)
     }
-    pub fn prioritize_album_thumbnails(mut self:Pin<&mut Self>,ids:&QString){
-        let Some(path)=self.rust().path.clone()else{return};
+    pub fn prioritize_album_thumbnails(self:Pin<&mut Self>,ids:&QString){
         let Ok(ids)=serde_json::from_str::<Vec<String>>(&ids.to_string())else{return};
-        if ids.len()>192{return}
+        self.prioritize_thumbnail_keys(ids.into_iter().filter(|s|!s.is_empty()).map(|id|format!("album:{id}")).collect())
+    }
+    pub fn prioritize_track_thumbnails(self:Pin<&mut Self>,ids:&QString){
+        let Ok(ids)=serde_json::from_str::<Vec<String>>(&ids.to_string())else{return};
+        self.prioritize_thumbnail_keys(ids)
+    }
+    fn prioritize_thumbnail_keys(mut self:Pin<&mut Self>,ids:Vec<String>){
+        let Some(path)=self.rust().path.clone()else{return};
+        if ids.len()>192||ids.iter().any(|id|id.len()>128||id.chars().any(char::is_control)){return}
         let r=self.as_mut().rust_mut().get_mut();
         if ids.is_empty()&&r.thumb_queue.is_none(){return}
         r.thumb_cache_limit=(ids.len()+32).clamp(128,256);
@@ -2830,9 +2846,8 @@ impl qobject::LibraryController {
         // completed but awaiting poll) is allowed to finish. Keep direct jobs.
         let mut direct=std::collections::VecDeque::new();
         while let Some((id,batch))=queue.pop_front(){if batch{r.thumb_waiting.remove(&id);}else{direct.push_back((id,false));}}
-        for rep in ids{
-            if rep.is_empty(){continue}
-            let id=format!("album:{rep}");
+        for id in ids{
+            if id.is_empty(){continue}
             if r.thumb_cache.contains_key(&id){r.thumb_order.retain(|old|old!=&id);r.thumb_order.push_back(id);continue}
             if r.thumb_waiting.contains(&id){
                 if let Some(i)=direct.iter().position(|(key,_)|key==&id){direct.remove(i);queue.push_back((id,true));}
@@ -3047,7 +3062,7 @@ impl qobject::LibraryController {
         self.as_mut().set_album_thumbs(q("{}"));self.as_mut().set_thumbs_pending(false);self.as_mut().set_thumb_epoch(epoch);
     }
     pub fn set_cover(mut self:Pin<&mut Self>,id:&QString,source:&QString)->bool{
-        if *self.direct_readonly(){return false}
+        if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::set_artwork(&path,&id.to_string(),&local_path(source)){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette locale ajoutée. Médias intacts."));true},
@@ -3055,7 +3070,7 @@ impl qobject::LibraryController {
         }
     }
     pub fn restore_cover_default(mut self:Pin<&mut Self>,id:&QString)->bool{
-        if *self.direct_readonly(){return false}
+        if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::restore_artwork_default(&path,&id.to_string()){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette d’origine ou de dossier rétablie. Fichiers intacts."));true},
@@ -3064,7 +3079,7 @@ impl qobject::LibraryController {
     }
     pub fn refresh_artwork(mut self:Pin<&mut Self>){self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochettes locales visibles actualisées, sans scan complet."));}
     pub fn remove_cover(mut self:Pin<&mut Self>,id:&QString)->bool{
-        if *self.direct_readonly(){return false}
+        if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return false}
         let Some(path)=self.rust().path.clone()else{return false};
         match rockdock::catalog::remove_artwork(&path,&id.to_string()){
             Ok(())=>{self.as_mut().reset_thumbnails();self.as_mut().set_local_status(q("Pochette masquée dans Wapititune. Média intact."));true},
@@ -3444,6 +3459,24 @@ impl qobject::LibraryController {
             }
             Err(e)=>{self.as_mut().set_local_status(q(&e));false}
         }
+    }
+    pub fn search_metadata_candidates(mut self:Pin<&mut Self>,id:&QString,fields:&QString){
+        if *self.busy()||(*self.direct_readonly()&&!*self.native_editable()){return}
+        let Some(path)=self.rust().path.clone()else{return};let id=id.to_string();
+        if rockdock::catalog::track_metadata(&path,&id).is_err(){return}
+        let Ok(fields)=serde_json::from_str::<Vec<String>>(&fields.to_string())else{return};
+        if fields.len()!=3{return}
+        self.as_mut().set_metadata_candidates(q(""));
+        let smoke=self.smoke_capture_mode().to_string()=="metadata-release-picker";
+        let fixture=crate::smoke_device_fixture::target("metadata-release-picker","metadata-target").is_some_and(|p|crate::smoke_device_fixture::catalog_matches(&p,&path));
+        self.start(move |cancel,_|{
+            let result=if smoke{
+                if !fixture{return Err("Invalid isolated metadata test fixture".into())}
+                let body=serde_json::json!({"recordings":[{"id":"11111111-1111-1111-1111-111111111111","title":"Fictional recording","artist-credit":[{"name":"Fictional artist"}],"length":3000,"releases":[{"id":"22222222-2222-2222-2222-222222222222","title":"First edition","date":"1978","country":"CA","media-count":1,"media":[{"format":"CD","position":1,"track-count":8,"track":[{"position":2,"title":"Fictional recording"}]}]},{"id":"33333333-3333-3333-3333-333333333333","title":"Remaster edition","date":"2001","country":"US","media":[{"format":"CD","position":1,"track-count":10,"track":[{"position":4,"title":"Fictional recording"}]}]}]}]});
+                rockdock::musicbrainz::parse(body.to_string().as_bytes())?
+            }else{rockdock::musicbrainz::search_fields(&fields[0],&fields[1],&fields[2],&cancel)?};
+            Ok(Outcome::MetadataCandidates(path,id,result))
+        })
     }
     pub fn search_recording_candidates(mut self:Pin<&mut Self>,seed:&QString){
         if *self.busy(){return}
@@ -4154,6 +4187,10 @@ impl qobject::LibraryController {
                             self.as_mut().set_removal_result(q(&serde_json::json!({"count":count,"undo":undo}).to_string()));
                         }
                         self.as_mut().set_format_status(q(&format!("{count} morceau(x) {} · fichiers et identités préservés.",if undo{crate::localization::status_template("rétabli(s)")}else{crate::localization::status_template("retiré(s) de la bibliothèque")})),crate::localization::status_template("%1 morceau(x) %2 · fichiers et identités préservés."),&[count.to_string(),crate::localization::status_fragment(if undo{crate::localization::status_template("rétabli(s)")}else{crate::localization::status_template("retiré(s) de la bibliothèque")})]);
+                    }
+                    Ok(Outcome::MetadataCandidates(path,id,values))=>{
+                        if self.rust().path.as_ref()==Some(&path){self.as_mut().set_metadata_candidates(q(&serde_json::json!({"track_id":id,"candidates":values}).to_string()));}
+                        self.as_mut().set_local_status(q("Éditions MusicBrainz consultées · aucune modification automatique."));
                     }
                     Ok(Outcome::RecordingCandidates(path,seed,values))=>{
                         if self.rust().path.as_ref()==Some(&path)&&self.rust().reviewed_recommendation.as_ref().is_some_and(|(_,report)|report.seed_id==seed){
