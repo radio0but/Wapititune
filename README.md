@@ -63,7 +63,7 @@ lists the working scope and the evidence/remaining gate.
 | USB device writing, Apple Music/iPod synchronization | **Not implemented for production** | **Apple-device synchronization is not available.** No device compatibility is claimed. Never erase or reset devices. |
 | Public distribution across Linux distributions | Source under AGPLv3-only; no stable binaries | Built on one Linux/Qt toolchain; seven synthetic runtime-advisory fixtures preserve mandatory ABI/QML preflight while reporting optional known plugins/helpers. Portability and packaging on other distributions or actual Plasma/audio hardware not yet certified. |
 
-No stable release is available. Apple Store and Apple account integration are not provided. The opt-in local assistant works offline; Experimental browser sign-in and explicitly scoped plan requests are distinct from the local assistant; live account and inference acceptance remain unverified. Wapititune is the project formerly developed
+Public development previews are available from [GitHub Releases](https://github.com/radio0but/Wapititune/releases). No stable release is available. Apple-device synchronization remains planned. Apple Store and Apple account integration are not provided. The opt-in local assistant works offline; Experimental browser sign-in and explicitly scoped plan requests are distinct from the local assistant; live account and inference acceptance remain unverified. Wapititune is the project formerly developed
 under the working name RockDock. Internal crate, CLI (`rockdock`),
 catalog data fields and existing paths are transitional compatibility names;
 they are intentionally retained so existing test catalogs keep working. Keep original libraries, devices and backups

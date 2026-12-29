@@ -139,7 +139,7 @@ pub fn lookup(toc:&Toc,confirmed:&str,cancel:&AtomicBool)->Result<Vec<ReleasePre
         crate::musicbrainz::reserve_request()?;
         cancelled(cancel)?;
         let url=format!("https://musicbrainz.org/ws/2/discid/{id}?inc=recordings+artist-credits+discids+labels&cdstubs=no&fmt=json");
-        let out=Command::new("/usr/bin/curl").args(["--disable","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","12","--max-filesize","1048576","--silent","--show-error","--user-agent","Wapititune/0.2.0-alpha.1 (https://github.com/radio0but)","--header","Accept: application/json","--write-out","\n%{http_code}\n",&url]).output().map_err(|_|"Client HTTPS curl indisponible")?;
+        let out=Command::new("/usr/bin/curl").args(["--disable","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","12","--max-filesize","1048576","--silent","--show-error","--user-agent","Wapititune/0.2.0-alpha.2 (https://github.com/radio0but)","--header","Accept: application/json","--write-out","\n%{http_code}\n",&url]).output().map_err(|_|"Client HTTPS curl indisponible")?;
         cancelled(cancel)?;
         if !out.status.success()||out.stdout.len()>MAX_BODY+16{return Err("MusicBrainz indisponible ou réponse trop volumineuse".into())}
         let response=std::str::from_utf8(&out.stdout).map_err(|_|"Réponse non UTF-8")?;

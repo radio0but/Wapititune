@@ -96,7 +96,7 @@ pub fn search_fields(title:&str,artist:&str,album:&str,cancel:&AtomicBool)->Resu
     let q=query(title,artist,album)?;
     reserve_request()?;
     let out=Command::new("/usr/bin/curl").args(["--disable","--proto","=https","--noproxy","*","--connect-timeout","5","--max-time","12",
-        "--max-filesize","1048576","--silent","--show-error","--user-agent","RockDock/0.2.0-alpha.1 (https://github.com/radio0but)",
+        "--max-filesize","1048576","--silent","--show-error","--user-agent","RockDock/0.2.0-alpha.2 (https://github.com/radio0but)",
         "--get","--data-urlencode",&format!("query={q}"),"--data-urlencode","fmt=json","--data-urlencode","limit=12",
         "--write-out","\n%{http_code}\n","https://musicbrainz.org/ws/2/recording/"]).output()
         .map_err(|_|"Client HTTPS curl indisponible")?;

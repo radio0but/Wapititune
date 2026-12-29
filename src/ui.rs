@@ -555,7 +555,7 @@ fn build_window(app: &gtk::Application, catalog: Option<&PathBuf>) {
         let q = Rc::clone(&v);
         about.connect_clicked(move |_|{
         let dialog=gtk::AboutDialog::builder().transient_for(&q.window).modal(true)
-            .program_name("RockDock").version("0.2.0-alpha.1").license_type(gtk::License::Agpl30Only)
+            .program_name("RockDock").version("0.2.0-alpha.2").license_type(gtk::License::Agpl30Only)
             .comments("Conçu par Marc-André Legault et développé avec l’assistance des outils d’IA d’OpenAI : ChatGPT, Codex et Dot.
 Projet indépendant, non affilié à Apple.").build();
         dialog.present();

@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "rockdock"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "flate2",
  "itl-rs",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "rockdock-qt"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 dependencies = [
  "cxx",
  "cxx-qt",

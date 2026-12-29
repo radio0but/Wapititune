@@ -19,6 +19,5 @@ Verified:
 - Light runtime screenshot inspected visually; dark icon samples inspected on
   the vector sheet. Real KDE dark theme / installed Flatpak not tested.
 
-Preview and reusable archive:
-`~/Captures/Wapititune/icones-20261228/`
+The reusable SVG kit is included in the source under `qt-desktop/assets/icons/`.
 No real library, device synchronization, package publication or system installation.
